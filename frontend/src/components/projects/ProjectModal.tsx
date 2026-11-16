@@ -1,6 +1,10 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import type { ProjectFilesystemService } from "../../services/projectFilesystem";
-import type { CreateProjectInput } from "../../types";
+import type {
+  CreateProjectInput,
+  ProjectSettingsSuggestion,
+  ProjectSettingsSuggestionRequest,
+} from "../../types";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { CloseIcon } from "../ui/Icons";
 import {
@@ -10,16 +14,31 @@ import {
 } from "./ProjectContextFields";
 
 type SubmissionStatus = "idle" | "submitting" | "success" | "error";
+const MAX_BRIEF_LENGTH = 1000;
+
+interface ModelTarget {
+  connectionId: number;
+  provider: string;
+  model: string;
+}
 
 interface ProjectModalProps {
   filesystemService: ProjectFilesystemService;
   onCreateProject: (input: CreateProjectInput) => Promise<void>;
+  /** The selected model, or null when none is ready; filling with AI needs one. */
+  modelTarget: ModelTarget | null;
+  onSuggestSettings: (
+    input: ProjectSettingsSuggestionRequest,
+    signal: AbortSignal,
+  ) => Promise<ProjectSettingsSuggestion>;
   onClose: () => void;
 }
 
 export function ProjectModal({
   filesystemService,
   onCreateProject,
+  modelTarget,
+  onSuggestSettings,
   onClose,
 }: ProjectModalProps) {
   const [name, setName] = useState("");
@@ -28,10 +47,15 @@ export function ProjectModal({
   const [status, setStatus] = useState<SubmissionStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [isSelectingDirectory, setIsSelectingDirectory] = useState(false);
+  const [brief, setBrief] = useState("");
+  const [isSuggesting, setIsSuggesting] = useState(false);
+  const [suggestionNote, setSuggestionNote] = useState<string | null>(null);
+  const suggestionControllerRef = useRef<AbortController | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
   const submissionInProgressRef = useRef(false);
   const submitting = status === "submitting";
+  const busy = submitting || isSuggesting;
 
   const closeModal = () => {
     if (!submitting) {
@@ -40,6 +64,8 @@ export function ProjectModal({
   };
 
   useDialogFocus(dialogRef, nameInputRef);
+
+  useEffect(() => () => suggestionControllerRef.current?.abort(), []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -52,7 +78,7 @@ export function ProjectModal({
   }, [submitting]);
 
   const selectDirectory = async () => {
-    if (isSelectingDirectory || submitting) {
+    if (isSelectingDirectory || busy) {
       return;
     }
     setIsSelectingDirectory(true);
@@ -69,9 +95,59 @@ export function ProjectModal({
     }
   };
 
+  const fillHint = !modelTarget
+    ? "Select a model in Settings to fill this in with AI."
+    : !brief.trim() && !directoryPath
+      ? "Pick a project folder or describe the project first."
+      : null;
+
+  const fillWithAi = async () => {
+    if (!modelTarget || fillHint || busy) {
+      return;
+    }
+    const controller = new AbortController();
+    suggestionControllerRef.current = controller;
+    setIsSuggesting(true);
+    setStatus("idle");
+    setError(null);
+    setSuggestionNote(null);
+    try {
+      const suggestion = await onSuggestSettings(
+        { ...modelTarget, brief: brief.trim() || null, path: directoryPath },
+        controller.signal,
+      );
+      if (suggestion.title) {
+        setName(suggestion.title.slice(0, 100));
+      }
+      // Only fill what the model gave; additional instructions always stay the user's.
+      const filled = Object.fromEntries(
+        Object.entries(suggestion.settings).filter(([, value]) => value !== null),
+      ) as Partial<ProjectContextValue>;
+      setContext((current) => ({
+        ...current,
+        ...filled,
+        additionalInstructions: current.additionalInstructions,
+      }));
+      setSuggestionNote(
+        suggestion.essayFile
+          ? `Filled from ${suggestion.essayFile}. Review the fields before continuing.`
+          : "Filled from your description. Review the fields before continuing.",
+      );
+    } catch (suggestionError) {
+      if (!controller.signal.aborted) {
+        setError(suggestionError instanceof Error ? suggestionError.message : "Could not fill in the project.");
+      }
+    } finally {
+      if (suggestionControllerRef.current === controller) {
+        suggestionControllerRef.current = null;
+        setIsSuggesting(false);
+      }
+    }
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submissionInProgressRef.current) {
+    if (submissionInProgressRef.current || isSuggesting) {
       return;
     }
     const normalizedName = name.trim();
@@ -122,7 +198,7 @@ export function ProjectModal({
               ref={nameInputRef}
               value={name}
               maxLength={100}
-              readOnly={submitting}
+              readOnly={busy}
               placeholder="Research Essay"
               aria-invalid={status === "error" && !name.trim() ? true : undefined}
               aria-errormessage={status === "error" && !name.trim() ? "project-modal-error" : undefined}
@@ -136,8 +212,6 @@ export function ProjectModal({
             />
           </label>
 
-          <ProjectContextFields value={context} disabled={submitting} onChange={setContext} />
-
           <section className="project-directory-field" aria-labelledby="project-directory-title">
             <div>
               <h2 id="project-directory-title">Project directory</h2>
@@ -145,7 +219,7 @@ export function ProjectModal({
             </div>
             {filesystemService.directorySelectionAvailable ? (
               <>
-                <button type="button" disabled={submitting || isSelectingDirectory} onClick={() => void selectDirectory()}>
+                <button type="button" disabled={busy || isSelectingDirectory} onClick={() => void selectDirectory()}>
                   {isSelectingDirectory ? "Selecting..." : directoryPath ? "Change folder" : "Select folder"}
                 </button>
                 {directoryPath && <p className="project-directory-path" title={directoryPath}>{directoryPath}</p>}
@@ -155,6 +229,35 @@ export function ProjectModal({
             )}
           </section>
 
+          <fieldset className="project-context-fields project-autofill" disabled={busy}>
+            <legend>Fill with AI</legend>
+            <p>
+              The selected model suggests the name and writing context from the folder&apos;s essay
+              and/or your description. Additional instructions are left to you.
+            </p>
+            <label>
+              <span>Describe the project (optional)</span>
+              <textarea
+                value={brief}
+                rows={2}
+                maxLength={MAX_BRIEF_LENGTH}
+                placeholder="A second-year sociology essay on how remote work changes city housing"
+                onChange={(event) => setBrief(event.target.value)}
+              />
+            </label>
+            <div className="project-autofill-actions">
+              <button type="button" disabled={Boolean(fillHint)} onClick={() => void fillWithAi()}>
+                {isSuggesting ? "Filling..." : "Fill with AI"}
+              </button>
+              {(fillHint || suggestionNote) && (
+                <p role="status">{fillHint ?? suggestionNote}</p>
+              )}
+            </div>
+          </fieldset>
+
+          <ProjectContextFields value={context} disabled={busy} onChange={setContext} />
+
+
           {error && <p id="project-modal-error" className="project-modal-error" role="alert">{error}</p>}
 
           <footer className="project-modal-actions">
@@ -162,8 +265,8 @@ export function ProjectModal({
             <button
               className="project-modal-continue"
               type="submit"
-              disabled={!name.trim()}
-              aria-disabled={submitting || !name.trim()}
+              disabled={!name.trim() || isSuggesting}
+              aria-disabled={busy || !name.trim()}
             >
               {submitting ? "Creating..." : status === "success" ? "Created" : "Continue"}
             </button>

@@ -187,6 +187,45 @@ class SystemPrompts:
         )
 
     @staticmethod
+    def project_suggestion(options: dict[str, tuple[str, ...]]):
+        """System prompt for filling a new project's title and writing settings."""
+        lines = "\n".join(
+            f'- {field_name}: one of {", ".join(values)}' for field_name, values in options.items()
+        )
+        return (
+            "You help a writer set up a new essay project. From what you are told about the essay, "
+            "suggest a short, specific title (at most 100 characters) and the writing settings that "
+            "fit it best.\n\n"
+            f"Settings and their allowed values:\n{lines}\n\n"
+            "Pick the language the essay is written in (or the brief, if there is no essay). "
+            "Use only the allowed values, spelled exactly as listed.\n\n"
+            "Respond with JSON only, no prose and no Markdown, in exactly this shape:\n"
+            '{"title": "<title>", '
+            + ", ".join(f'"{field_name}": "<value>"' for field_name in options)
+            + "}"
+        )
+
+    @staticmethod
+    def project_suggestion_message(
+        brief: str | None, essay: tuple[str, str, bool] | None = None
+    ) -> str:
+        """The user turn for a suggestion. Small models follow instructions placed after long context."""
+        parts = []
+        if essay:
+            essay_name, essay_text, essay_truncated = essay
+            parts.append(
+                f"Essay ({essay_name}, converted from LaTeX"
+                + (", cut off at the end because it is long" if essay_truncated else "")
+                + f"):\n<<<ESSAY\n{essay_text}\nESSAY>>>"
+            )
+        if brief:
+            parts.append(f"The writer describes the project like this:\n<<<BRIEF\n{brief}\nBRIEF>>>")
+        parts.append(
+            "Suggest the project's title and writing settings as JSON in the required shape."
+        )
+        return "\n\n".join(parts)
+
+    @staticmethod
     def writer():
         return """
         Dont write in markdown notation, write text directly.

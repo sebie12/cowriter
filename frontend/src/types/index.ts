@@ -108,6 +108,25 @@ export interface CreateProjectInput {
   path: string | null;
 }
 
+/** Asks the selected model to fill a new project's name and writing settings. */
+export interface ProjectSettingsSuggestionRequest {
+  connectionId: number;
+  provider: string;
+  model: string;
+  /** The user's short description of the project, if any. */
+  brief: string | null;
+  /** The chosen project folder; its main LaTeX essay is read when there is one. */
+  path: string | null;
+}
+
+/** The model's suggestions; fields it gave nothing usable for are null. Never includes additional instructions. */
+export interface ProjectSettingsSuggestion {
+  title: string | null;
+  settings: { [K in Exclude<keyof ProjectContextValue, "additionalInstructions">]: ProjectContextValue[K] | null };
+  /** Folder-relative path of the essay the suggestions were based on, if any. */
+  essayFile: string | null;
+}
+
 export interface ProjectFileEntry {
   name: string;
   kind: "file" | "directory";

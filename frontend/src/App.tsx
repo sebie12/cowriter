@@ -667,6 +667,8 @@ export default function App({ api }: { api: CowriterApi }) {
         <ProjectModal
           filesystemService={projectFilesystemService}
           onCreateProject={handleCreateProject}
+          modelTarget={proofreadTarget}
+          onSuggestSettings={(input, signal) => api.suggestProjectSettings(input, signal)}
           onClose={() => setIsProjectModalOpen(false)}
         />
       )}
