@@ -39,13 +39,19 @@ class SystemPrompts:
         description: str | None = None,
         memories: list[dict] | None = None,
         has_project: bool = False,
+        overrides: dict[str, str] | None = None,
     ):
+        """The chat system prompt.
 
-        instructions = [
-            "Don't write in Markdown notation; write text directly.",
-            "You are a helpful and inquisitive assistant.",
-            "Answer questions and provide information concisely and to the best of your ability.",
-        ]
+        The editable sections (CHAT_PROMPT_SECTIONS) come from `overrides` when a project
+        replaced them; the title, writing context and memories are always filled in here.
+        """
+        overrides = overrides or {}
+
+        def section(key: str) -> str:
+            return (overrides.get(key) or CHAT_PROMPT_DEFAULTS[key]).strip()
+
+        instructions = [section("assistant")]
 
         if title:
             instructions.append(f'The essay title is "{title.strip()}".')
@@ -63,49 +69,10 @@ class SystemPrompts:
                 instructions.append(f"What you remember about this project:\n{lines}")
             else:
                 instructions.append("You don't remember anything about this project yet.")
+            instructions.append(section("project"))
 
-            instructions.append(
-                "When the user asks something about the project, follow these steps in order:\n"
-                "1. Check what you remember about this project (above). If a memory answers the "
-                "question, answer from it and skip the other steps; don't look it up again with tools. "
-                "If no memory answers it, that is normal: go on to step 2. Never tell the user that "
-                "something isn't in your memory; look it up instead.\n"
-                "2. Otherwise find the answer with the tools. Use them right away, without telling the "
-                "user you are going to. 'This project' or 'this essay' means the essay file in the "
-                "project folder: call list_files without arguments (paths are relative to the project "
-                "root; never guess folder names), then read_file on the file most likely to be the "
-                "essay (usually a .docx file, main.tex, or another .tex file). If no file clearly looks "
-                "like the essay, ask the user which file it is. If a remembered file no longer exists, "
-                "find the essay again.\n"
-                "3. If step 2 taught you a lasting fact, store it with the save_memory tool before "
-                "you write your answer, even when you already know how to answer. Your turn ends as "
-                "soon as you answer, so you can't save afterwards. Saving only happens through a real "
-                "save_memory tool call: writing in your reply that you will save, or writing out the "
-                "topic and content as text, saves nothing. Facts worth saving are which file is the "
-                'essay, under the topic "essay file", and a one-sentence summary of what the essay '
-                'is about, under the topic "essay subject". To correct a memory, save it again '
-                "under the same topic. Only save facts you confirmed with the tools or that the "
-                "user told you, never guesses or placeholders.\n"
-                "4. Answer the user.\n"
-                "Also call save_memory when the user tells you a lasting preference or fact about the "
-                "project. Don't save details that only matter for the current message."
-            )
-
-        instructions.append(
-            "The project's title and writing settings (tone, writing style, academic level, language, essay type, additional instructions) "
-            "are changed with update_project_settings. When the user asks to change one of them, call update_project_settings right away "
-            "with only the fields to change; read files first only if you need the essay's content to choose the new value. "
-            "Never say a setting was changed unless update_project_settings returned success. "
-            "If you notice on your own that a setting looks wrong, for example a title that doesn't match the essay, "
-            "suggest the correction and ask the user once if they want to make the change, if they agree call update_project_settings."
-        )
-
-        instructions.extend([
-            "Only say you don't know after checking your memories, the project files and the "
-            "conversation; then ask the user for more information.",
-            "Do not make up answers or provide false information.",
-            "Be kind and respectful in your responses.",
-        ])
+        instructions.append(section("settings"))
+        instructions.append(section("rules"))
 
         return "\n\n".join(instructions)
 
@@ -230,3 +197,82 @@ class SystemPrompts:
 
         Try to narrow your topics, start broad end specific, and provide examples when possible. Use clear and concise language, and avoid unnecessary jargon or technical terms.
         """
+
+
+# The chat prompt's editable sections, in prompt order. Each project can replace any of them
+# (Project.prompt_overrides); the dynamic parts (title, writing context, memories) are not
+# editable, so a custom prompt can't drop them.
+CHAT_PROMPT_SECTIONS: tuple[dict[str, str], ...] = (
+    {
+        "key": "assistant",
+        "label": "Assistant",
+        "description": "Who the assistant is and how it writes. Comes first in the prompt.",
+        "default": "\n\n".join([
+            "Don't write in Markdown notation; write text directly.",
+            "You are a helpful and inquisitive assistant.",
+            "Answer questions and provide information concisely and to the best of your ability.",
+        ]),
+    },
+    {
+        "key": "project",
+        "label": "Project files and memory",
+        "description": (
+            "How to answer questions about the project: check memories, use the file tools, "
+            "save what it learns. Follows the title, writing context and memories."
+        ),
+        "default": (
+            "When the user asks something about the project, follow these steps in order:\n"
+            "1. Check what you remember about this project (above). If a memory answers the "
+            "question, answer from it and skip the other steps; don't look it up again with tools. "
+            "If no memory answers it, that is normal: go on to step 2. Never tell the user that "
+            "something isn't in your memory; look it up instead.\n"
+            "2. Otherwise find the answer with the tools. Use them right away, without telling the "
+            "user you are going to. 'This project' or 'this essay' means the essay file in the "
+            "project folder: call list_files without arguments (paths are relative to the project "
+            "root; never guess folder names), then read_file on the file most likely to be the "
+            "essay (usually a .docx file, main.tex, or another .tex file). If no file clearly looks "
+            "like the essay, ask the user which file it is. If a remembered file no longer exists, "
+            "find the essay again.\n"
+            "3. If step 2 taught you a lasting fact, store it with the save_memory tool before "
+            "you write your answer, even when you already know how to answer. Your turn ends as "
+            "soon as you answer, so you can't save afterwards. Saving only happens through a real "
+            "save_memory tool call: writing in your reply that you will save, or writing out the "
+            "topic and content as text, saves nothing. Facts worth saving are which file is the "
+            'essay, under the topic "essay file", and a one-sentence summary of what the essay '
+            'is about, under the topic "essay subject". To correct a memory, save it again '
+            "under the same topic. Only save facts you confirmed with the tools or that the "
+            "user told you, never guesses or placeholders.\n"
+            "4. Answer the user.\n"
+            "Also call save_memory when the user tells you a lasting preference or fact about the "
+            "project. Don't save details that only matter for the current message."
+        ),
+    },
+    {
+        "key": "settings",
+        "label": "Project settings",
+        "description": "When and how the model changes the title and writing context.",
+        "default": (
+            "The project's title and writing settings (tone, writing style, academic level, "
+            "language, essay type, additional instructions) are changed with "
+            "update_project_settings. When the user asks to change one of them, call "
+            "update_project_settings right away with only the fields to change; read files first "
+            "only if you need the essay's content to choose the new value. Never say a setting "
+            "was changed unless update_project_settings returned success. If you notice on your "
+            "own that a setting looks wrong, for example a title that doesn't match the essay, "
+            "suggest the correction and ask the user once if they want to make the change, if "
+            "they agree call update_project_settings."
+        ),
+    },
+    {
+        "key": "rules",
+        "label": "Ground rules",
+        "description": "Honesty and tone rules. Comes last in the prompt.",
+        "default": "\n\n".join([
+            "Only say you don't know after checking your memories, the project files and the "
+            "conversation; then ask the user for more information.",
+            "Do not make up answers or provide false information.",
+            "Be kind and respectful in your responses.",
+        ]),
+    },
+)
+CHAT_PROMPT_DEFAULTS = {section["key"]: section["default"] for section in CHAT_PROMPT_SECTIONS}

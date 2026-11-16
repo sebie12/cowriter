@@ -184,6 +184,33 @@ class ChatRouteTests(unittest.TestCase):
         self.client.post("/api/chat", json={**payload, "system_prompt": "Be concise."}).get_data()
         self.assertEqual(self.service.request.system_prompt, "Be concise.")
 
+    def test_uses_the_projects_prompt_overrides(self):
+        self.app.extensions["prompt_overrides_lookup"] = lambda project_id: (
+            {"assistant": "Talk like a librarian."} if project_id == 9 else {}
+        )
+
+        self.client.post("/api/chat", json={
+            "connection_id": 4,
+            "project_id": 9,
+            "provider": "openai",
+            "model": "gpt-test",
+            "message": "Hi",
+        }).get_data()
+
+        prompt = self.service.request.system_prompt
+        self.assertTrue(prompt.startswith("Talk like a librarian."))
+        self.assertNotIn("helpful and inquisitive", prompt)
+        self.assertIn("save_memory", prompt)
+
+    def test_lists_prompt_sections_with_defaults(self):
+        sections = self.client.get("/api/chat/prompt-sections").get_json()
+
+        self.assertEqual(
+            [section["key"] for section in sections],
+            ["assistant", "project", "settings", "rules"],
+        )
+        self.assertIn("helpful and inquisitive", sections[0]["default"])
+
     def test_projectless_prompt_has_no_memory_instructions(self):
         self.client.post("/api/chat", json={
             "connection_id": 4,

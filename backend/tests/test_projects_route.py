@@ -169,6 +169,65 @@ class ProjectRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.get_json(), {"error": "Project not found."})
 
+    def make_project(self):
+        with self.app.app_context():
+            db.session.add(Project(name="Taken"))
+            project = Project(name="Thesis")
+            db.session.add(project)
+            db.session.commit()
+            return project.id
+
+    def test_update_changes_name_settings_and_prompt_overrides(self):
+        from backend.prompts.System import CHAT_PROMPT_DEFAULTS
+
+        project_id = self.make_project()
+        response = self.app.test_client().put(f"/api/projects/{project_id}", json={
+            "name": " New title ",
+            "description": {
+                "tone": "Persuasive",
+                "writing_style": "Clear",
+                "academic_level": "Undergraduate",
+                "language": "Portuguese",
+                "essay_type": "Expository",
+                "additional_instructions": "APA",
+            },
+            "prompt_overrides": {
+                "assistant": "  Be brief.  ",
+                "rules": CHAT_PROMPT_DEFAULTS["rules"],
+                "settings": "   ",
+            },
+        })
+
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["name"], "New title")
+        self.assertEqual(body["settings"]["tone"], "Persuasive")
+        self.assertIn("Write in Portuguese.", body["description"])
+        # Blank and unchanged sections fall back to the default.
+        self.assertEqual(body["prompt_overrides"], {"assistant": "Be brief."})
+
+        cleared = self.app.test_client().put(
+            f"/api/projects/{project_id}", json={"prompt_overrides": None}
+        )
+        self.assertEqual(cleared.get_json()["prompt_overrides"], {})
+        self.assertEqual(cleared.get_json()["name"], "New title")
+
+    def test_update_rejects_bad_values_without_changing_anything(self):
+        project_id = self.make_project()
+        client = self.app.test_client()
+
+        for payload, status in (
+            ({"name": "Ok", "prompt_overrides": {"unknown": "x"}}, 400),
+            ({"name": "Ok", "prompt_overrides": {"assistant": "x" * 8001}}, 400),
+            ({"name": "Ok", "description": {"tone": "Loud"}}, 400),
+            ({"color": "red"}, 400),
+            ({"name": "Taken"}, 409),
+        ):
+            self.assertEqual(client.put(f"/api/projects/{project_id}", json=payload).status_code, status)
+
+        self.assertEqual(client.get(f"/api/projects/{project_id}").get_json()["name"], "Thesis")
+        self.assertEqual(client.put("/api/projects/999", json={"name": "x"}).status_code, 404)
+
     def test_project_resource_does_not_accept_bodyless_patch(self):
         response = self.app.test_client().patch("/api/projects/999")
 

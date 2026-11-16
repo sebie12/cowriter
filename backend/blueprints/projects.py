@@ -6,7 +6,12 @@ from backend.database import Conversation, Message, Project, Reference, db
 from backend.services.chat_history import ChatHistoryService
 from backend.services.memory_service import MemoryConflict, MemoryService
 from backend.services.project_service import ProjectService
-from backend.services.project_settings import parse_settings, parse_title, render_description
+from backend.services.project_settings import (
+    parse_prompt_overrides,
+    parse_settings,
+    parse_title,
+    render_description,
+)
 
 
 projects_bp = Blueprint(
@@ -118,6 +123,47 @@ def create_project():
     response = jsonify(project.to_dict())
     response.headers["Location"] = url_for("projects.get_project", project_id=project.id)
     return response, 201
+
+@projects_bp.route("/<int:project_id>", methods=["PUT"], strict_slashes=False)
+def update_project(project_id):
+    """Partial update of the title, writing settings (`description`) and prompt overrides."""
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
+        return jsonify({"error": "Project not found."}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    unknown = set(payload) - {"name", "description", "prompt_overrides"}
+    if unknown:
+        return jsonify({"error": f"Unknown field: {', '.join(sorted(unknown))}."}), 400
+
+    # Validate everything before touching the project so a rejected value changes nothing.
+    try:
+        name = parse_title(payload["name"]) if "name" in payload else None
+        if "description" in payload:
+            settings, description = parse_project_description(payload["description"])
+        overrides = (
+            parse_prompt_overrides(payload["prompt_overrides"])
+            if "prompt_overrides" in payload
+            else None
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
+    if name is not None:
+        project.name = name
+    if "description" in payload:
+        project.settings = settings
+        project.description = description
+    if overrides is not None:
+        project.prompt_overrides = overrides or None
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "Another project already uses this name."}), 409
+    return jsonify(project.to_dict()), 200
+
 
 @projects_bp.post("/<int:project_id>/open")
 def open_project(project_id):

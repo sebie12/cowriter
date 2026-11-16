@@ -33,11 +33,62 @@ export interface DraftDocument {
   [key: string]: unknown;
 }
 
+/** A project's structured writing settings; `Project.writingContext` is the prose rendered from them. */
+export interface ProjectContextValue {
+  tone:
+    | "Academic"
+    | "Neutral"
+    | "Persuasive"
+    | "Analytical"
+    | "Conversational";
+
+  writingStyle:
+    | "Formal"
+    | "Clear"
+    | "Concise"
+    | "Descriptive"
+    | "Creative";
+
+  academicLevel:
+    | "MiddleSchool"
+    | "HighSchool"
+    | "Undergraduate"
+    | "Graduate";
+
+  language: "Portuguese" | "English";
+
+  essayType:
+    | "Argumentative"
+    | "Expository"
+    | "Descriptive"
+    | "Narrative"
+    | "Analytical";
+
+  additionalInstructions?: string;
+}
+
+/** One replaceable section of the chat model's system prompt. */
+export interface PromptSection {
+  key: string;
+  label: string;
+  description: string;
+  defaultText: string;
+}
+
+export interface ProjectUpdate {
+  title?: string;
+  settings?: ProjectContextValue;
+  /** Replaced prompt sections by key; omitted sections use the default. */
+  promptOverrides?: Record<string, string>;
+}
+
 export interface Project {
   id: string;
   title: string;
   path: string | null;
   writingContext: string | null;
+  settings: ProjectContextValue | null;
+  promptOverrides: Record<string, string>;
   draft: DraftDocument | null;
   createdAt: string;
   updatedAt: string;

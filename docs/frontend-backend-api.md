@@ -121,6 +121,7 @@ Response: an array of project objects.
       "essay_type": "Argumentative",
       "additional_instructions": null
     },
+    "prompt_overrides": {},
     "path": "/home/user/thesis",
     "conversations": [
       { "id": 3, "project_id": 12, "messages": [], "tool_calls": [], "created_at": "...", "updated_at": "..." }
@@ -132,7 +133,7 @@ Response: an array of project objects.
 ]
 ```
 
-`settings` holds the structured writing settings and `description` is the prose prompt rendered from them; both, and `path`, may be `null`. The frontend merges each conversation's `messages` and `tool_calls` into its chat view, ordered by `created_at`.
+`settings` holds the structured writing settings and `description` is the prose prompt rendered from them; both, and `path`, may be `null`. `prompt_overrides` maps chat prompt section keys to the project's replacement text (`{}` when the project uses the default prompt). The frontend merges each conversation's `messages` and `tool_calls` into its chat view, ordered by `created_at`.
 
 ### Delete a project's chat
 
@@ -151,6 +152,22 @@ POST /api/projects
 Request: `{ "name": "Thesis", "description": { ... } | null, "path": "/abs/path" | null }`. `description` fields must use the allowed values in `SETTING_OPTIONS` (`backend/services/project_settings.py`); they are stored as `settings` and rendered into `description`.
 
 Response: `201` with the created project object. `400` on validation errors, `409` if the name or path already exists.
+
+### Update a project
+
+```text
+PUT /api/projects/:projectId
+```
+
+Partial update. The request may hold any of `name`, `description` (a settings object like in create, or `null` to clear the settings) and `prompt_overrides` (an object keyed by chat prompt section, or `null` to restore the whole default prompt). `prompt_overrides` replaces the stored overrides. Sections that are blank or equal to the default are dropped, so they follow later changes to the default prompt. Each section is at most 8,000 characters. Everything is validated before anything changes. Response: `200` with the project object; `400` for validation errors or unknown fields, `404` for an unknown project, `409` if another project has the name.
+
+### Chat prompt sections
+
+```text
+GET /api/chat/prompt-sections
+```
+
+The editable sections of the chat system prompt, in prompt order: `[{ "key", "label", "description", "default" }]`. The keys are `assistant`, `project`, `settings` and `rules`. When a chat request has no `system_prompt`, the backend builds the prompt from the project's overrides, using the default for any section that isn't overridden. The title, writing context and memories are always inserted between the sections and can't be overridden. The `project` section is only included in project chats.
 
 ### Mark a project opened
 

@@ -5,6 +5,7 @@ import type { CowriterApi } from "../services/backend/types";
 import type { DraftDocument, Project } from "../types";
 import type { ProviderModel } from "../types/providers";
 import { ChatTab } from "./chat/ChatTab";
+import { InstructionsTab } from "./instructions/InstructionsTab";
 import { MemoriesTab } from "./memories/MemoriesTab";
 import type { ProviderOption } from "./composer/ModelSelector";
 import type { ProjectView } from "./projectViews";
@@ -31,6 +32,7 @@ interface WorkspaceProps {
   onStopMessage: () => void;
   onDeleteChat: (projectId: string) => Promise<void>;
   onDraftChange: (projectId: string, draft: DraftDocument) => void;
+  onProjectUpdated: (project: Project) => void;
   onOpenSettings: () => void;
 }
 
@@ -54,6 +56,7 @@ export function Workspace({
   onStopMessage,
   onDeleteChat,
   onDraftChange,
+  onProjectUpdated,
   onOpenSettings,
 }: WorkspaceProps) {
   const references = useReferences(api, project.id);
@@ -118,6 +121,13 @@ export function Workspace({
             composer={composer}
           />
           <MemoriesTab isActive={activeView === "memories"} memories={memories} />
+          <InstructionsTab
+            key={`instructions-${project.id}`}
+            api={api}
+            project={project}
+            isActive={activeView === "instructions"}
+            onProjectUpdated={onProjectUpdated}
+          />
       </>
     </main>
   );

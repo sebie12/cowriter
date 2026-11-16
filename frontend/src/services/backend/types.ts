@@ -7,6 +7,8 @@ import type {
   Project,
   Memory,
   MemoryInput,
+  ProjectUpdate,
+  PromptSection,
   ProofreadIssue,
   ProofreadRequest,
   ProofreadResult,
@@ -40,6 +42,10 @@ export interface CowriterApi {
   listReferences(projectId: string, signal?: AbortSignal): Promise<Reference[]>;
   saveReference(projectId: string, paper: Paper, signal?: AbortSignal): Promise<Reference>;
   deleteReference(projectId: string, referenceId: number, signal?: AbortSignal): Promise<void>;
+  /** Partial update of the title, writing settings and prompt overrides. */
+  updateProject(projectId: string, update: ProjectUpdate, signal?: AbortSignal): Promise<Project>;
+  /** The chat prompt's replaceable sections and their default text. */
+  listPromptSections(signal?: AbortSignal): Promise<PromptSection[]>;
   listMemories(projectId: string, signal?: AbortSignal): Promise<Memory[]>;
   createMemory(projectId: string, input: MemoryInput, signal?: AbortSignal): Promise<Memory>;
   /** Partial update: only the given fields change. */

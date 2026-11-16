@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.database import Project, db
 from backend.llm.contracts import ToolDefinition
 from backend.prompts import SystemPrompts
+from backend.prompts.System import CHAT_PROMPT_DEFAULTS
 from backend.services.chat_service import LocalTool
 
 
@@ -29,6 +30,7 @@ DEFAULT_SETTINGS = {
 MAX_TITLE_LENGTH = 100
 MAX_ADDITIONAL_INSTRUCTIONS_LENGTH = 110
 MAX_DESCRIPTION_LENGTH = 255
+MAX_PROMPT_SECTION_LENGTH = 8000
 
 
 def parse_settings(settings: Any) -> dict[str, Any]:
@@ -81,6 +83,41 @@ def parse_title(title: Any) -> str:
     if len(title) > MAX_TITLE_LENGTH:
         raise ValueError(f"name must be {MAX_TITLE_LENGTH} characters or fewer.")
     return title
+
+
+def parse_prompt_overrides(overrides: Any) -> dict[str, str]:
+    """Validate replaced chat prompt sections.
+
+    Blank sections and sections equal to the default are dropped, so they follow future
+    changes to the default prompt.
+    """
+    if overrides is None:
+        return {}
+    if not isinstance(overrides, dict):
+        raise ValueError("prompt_overrides must be an object or null.")
+    unknown = set(overrides) - set(CHAT_PROMPT_DEFAULTS)
+    if unknown:
+        raise ValueError(f"Unknown prompt section: {', '.join(sorted(unknown))}.")
+
+    values: dict[str, str] = {}
+    for key, text in overrides.items():
+        if text is None:
+            continue
+        if not isinstance(text, str):
+            raise ValueError(f"prompt_overrides.{key} must be a string or null.")
+        text = text.strip()
+        if len(text) > MAX_PROMPT_SECTION_LENGTH:
+            raise ValueError(
+                f"prompt_overrides.{key} must be {MAX_PROMPT_SECTION_LENGTH} characters or fewer."
+            )
+        if text and text != CHAT_PROMPT_DEFAULTS[key].strip():
+            values[key] = text
+    return values
+
+
+def project_prompt_overrides(project_id: int) -> dict[str, str]:
+    project = db.session.get(Project, project_id)
+    return dict(project.prompt_overrides or {}) if project is not None else {}
 
 
 def update_project_settings(project_id: int, changes: dict[str, Any]) -> dict[str, Any]:

@@ -14,6 +14,8 @@ import type {
   Message,
   Paper,
   Project,
+  ProjectContextValue,
+  PromptSection,
   ProofreadIssue,
   Reference,
   ToolCall,
@@ -38,6 +40,8 @@ interface ProjectResponse {
   name?: unknown;
   description?: unknown;
   path?: unknown;
+  settings?: unknown;
+  prompt_overrides?: unknown;
   draft?: unknown;
   conversations?: unknown;
   created_at?: unknown;
@@ -124,6 +128,55 @@ function conversationItemTime(item: ConversationItem): string {
   return item.kind === "message" ? item.createdAt : item.calledAt;
 }
 
+/** Maps the backend's snake_case settings; the backend validated the values. */
+export function normalizeProjectSettings(value: unknown): ProjectContextValue | null {
+  if (
+    !isRecord(value)
+    || typeof value.tone !== "string"
+    || typeof value.writing_style !== "string"
+    || typeof value.academic_level !== "string"
+    || typeof value.language !== "string"
+    || typeof value.essay_type !== "string"
+  ) {
+    return null;
+  }
+  return {
+    tone: value.tone as ProjectContextValue["tone"],
+    writingStyle: value.writing_style as ProjectContextValue["writingStyle"],
+    academicLevel: value.academic_level as ProjectContextValue["academicLevel"],
+    language: value.language as ProjectContextValue["language"],
+    essayType: value.essay_type as ProjectContextValue["essayType"],
+    additionalInstructions:
+      typeof value.additional_instructions === "string" ? value.additional_instructions : "",
+  };
+}
+
+function normalizePromptOverrides(value: unknown): Record<string, string> {
+  if (!isRecord(value)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+}
+
+function normalizePromptSection(value: unknown): PromptSection {
+  if (
+    !isRecord(value)
+    || typeof value.key !== "string"
+    || typeof value.label !== "string"
+    || typeof value.default !== "string"
+  ) {
+    throw new Error("Backend returned an invalid prompt section.");
+  }
+  return {
+    key: value.key,
+    label: value.label,
+    description: typeof value.description === "string" ? value.description : "",
+    defaultText: value.default,
+  };
+}
+
 function normalizeProject(value: unknown): Project {
   if (!isRecord(value)) {
     throw new Error("Backend returned an invalid project.");
@@ -162,6 +215,8 @@ function normalizeProject(value: unknown): Project {
     title: project.name,
     path: project.path,
     writingContext: project.description,
+    settings: normalizeProjectSettings(project.settings),
+    promptOverrides: normalizePromptOverrides(project.prompt_overrides),
     draft: isRecord(project.draft) && project.draft.type === "doc" ? project.draft as DraftDocument : null,
     createdAt: project.created_at,
     updatedAt: project.updated_at,
@@ -455,6 +510,39 @@ export const cowriterApi: CowriterApi = {
       `/api/projects/${encodeURIComponent(projectId)}/references/${encodeURIComponent(referenceId)}`,
       { method: "DELETE", signal },
     );
+  },
+
+  async updateProject(projectId, update, signal) {
+    const body: Record<string, unknown> = {};
+    if (update.title !== undefined) {
+      body.name = update.title;
+    }
+    if (update.settings !== undefined) {
+      body.description = {
+        tone: update.settings.tone,
+        writing_style: update.settings.writingStyle,
+        academic_level: update.settings.academicLevel,
+        language: update.settings.language,
+        essay_type: update.settings.essayType,
+        additional_instructions: update.settings.additionalInstructions,
+      };
+    }
+    if (update.promptOverrides !== undefined) {
+      body.prompt_overrides = update.promptOverrides;
+    }
+    const project = await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      { method: "PUT", signal, body: JSON.stringify(body) },
+    );
+    return normalizeProject(project);
+  },
+
+  async listPromptSections(signal) {
+    const sections = await requestJson<unknown>("/api/chat/prompt-sections", { signal });
+    if (!Array.isArray(sections)) {
+      throw new Error("Backend returned an invalid prompt section list.");
+    }
+    return sections.map(normalizePromptSection);
   },
 
   async listMemories(projectId, signal) {

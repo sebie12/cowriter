@@ -8,6 +8,7 @@ import { WindowControls } from "./components/ui/WindowControls";
 import type { ProjectView } from "./components/projectViews";
 import { useProviders } from "./hooks/useProviders";
 import { projectFilesystemService } from "./services/projectFilesystem";
+import { normalizeProjectSettings } from "./services/backend/cowriterApi";
 import type { CowriterApi } from "./services/backend/types";
 import type { ConversationItem, CreateProjectInput, DraftDocument, Message, Project, ToolCall } from "./types";
 import type { ProviderModel } from "./types/providers";
@@ -319,12 +320,31 @@ export default function App({ api }: { api: CowriterApi }) {
     if (typeof output !== "object" || output === null) {
       return;
     }
-    const { name, description } = output as { name?: unknown; description?: unknown };
+    const { name, description, settings } = output as {
+      name?: unknown;
+      description?: unknown;
+      settings?: unknown;
+    };
     setProjects((currentProjects) => currentProjects.map((project) => project.id === projectId
       ? {
           ...project,
           title: typeof name === "string" ? name : project.title,
           writingContext: typeof description === "string" ? description : project.writingContext,
+          settings: normalizeProjectSettings(settings) ?? project.settings,
+        }
+      : project));
+  };
+
+  /** Apply a saved Instructions-tab update; the chat and draft stay as they are locally. */
+  const handleProjectUpdated = (updated: Project) => {
+    setProjects((currentProjects) => currentProjects.map((project) => project.id === updated.id
+      ? {
+          ...project,
+          title: updated.title,
+          writingContext: updated.writingContext,
+          settings: updated.settings,
+          promptOverrides: updated.promptOverrides,
+          updatedAt: updated.updatedAt,
         }
       : project));
   };
@@ -638,6 +658,7 @@ export default function App({ api }: { api: CowriterApi }) {
         onStopMessage={handleStopMessage}
         onDeleteChat={handleDeleteChat}
         onDraftChange={handleDraftChange}
+        onProjectUpdated={handleProjectUpdated}
         onOpenSettings={openSettings}
       />
       </>
