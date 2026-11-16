@@ -579,6 +579,38 @@ export const cowriterApi: CowriterApi = {
     );
   },
 
+  async suggestProjectSettings(input, signal) {
+    const response = await requestJson<unknown>("/api/projects/suggest-settings", {
+      method: "POST",
+      signal,
+      body: JSON.stringify({
+        connection_id: input.connectionId,
+        provider: input.provider,
+        model: input.model,
+        brief: input.brief,
+        path: input.path,
+      }),
+    });
+    if (!isRecord(response)) {
+      throw new Error("Backend returned invalid suggestions.");
+    }
+    // The backend only returns allowed values (or null), as for saved settings.
+    const setting = <K extends keyof ProjectContextValue>(key: string) => (
+      typeof response[key] === "string" ? response[key] as ProjectContextValue[K] : null
+    );
+    return {
+      title: optionalString(response.title),
+      settings: {
+        tone: setting<"tone">("tone"),
+        writingStyle: setting<"writingStyle">("writing_style"),
+        academicLevel: setting<"academicLevel">("academic_level"),
+        language: setting<"language">("language"),
+        essayType: setting<"essayType">("essay_type"),
+      },
+      essayFile: optionalString(response.essay_file),
+    };
+  },
+
   async proofread(input, signal) {
     const response = await requestJson<unknown>(
       `/api/projects/${encodeURIComponent(input.projectId)}/proofread`,

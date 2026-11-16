@@ -285,6 +285,34 @@ Response:
 
 The frontend builds `text` by joining text blocks with a blank line (`"\n\n"`), the same way as ProseMirror `textBetween`, and maps the offsets back to editor positions. The editor is read-only while a review runs.
 
+### Suggest a new project's settings
+
+```text
+POST /api/projects/suggest-settings
+```
+
+Used by the **Fill with AI** button in the New project dialog. Nothing is saved; the dialog shows the suggestions and the user still creates the project.
+
+Request: `{ "connection_id": 1, "provider": "ollama", "model": "qwen3:8b", "brief": "<optional description>" | null, "path": "<chosen folder>" | null }`. At least one of `brief` (at most 1,000 characters) and `path` is needed. With a `path`, the folder's essay is found and converted the same way as for proofreading.
+
+The model's reply is constrained to a JSON schema with `title` and the five writing settings. Additional instructions are never suggested.
+
+Response:
+
+```json
+{
+  "title": "Remote Work and Urban Housing",
+  "tone": "Analytical",
+  "writing_style": "Clear",
+  "academic_level": "Undergraduate",
+  "language": "English",
+  "essay_type": "Expository",
+  "essay_file": "main.tex"
+}
+```
+
+A field is `null` when the model gave no valid value for it (a title over 100 characters, or a value outside the allowed options). `essay_file` is the folder-relative essay used, or `null`. Errors: `400` for validation or when neither `brief` nor `path` is given, `422` when the folder has no essay and there is no `brief`, provider errors with their own status, and `502` when nothing usable can be read from the reply.
+
 ### List supported providers
 
 ```text

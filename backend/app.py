@@ -40,6 +40,7 @@ from backend.services import (
     ToolCallService,
 )
 from backend.services.chat_history import ChatHistoryService
+from backend.services.project_suggestions import ProjectSuggestionService
 from backend.prompts import SystemPrompts
 from backend.services.chat_service import FollowUp
 from backend.services.memory_service import SAVE_MEMORY_TOOL, MemoryService, save_memory_tool
@@ -77,6 +78,7 @@ app.extensions["chat_history"] = ChatHistoryService()
 app.extensions["memory_service"] = MemoryService()
 app.extensions["prompt_overrides_lookup"] = project_prompt_overrides
 app.extensions["proofread_service"] = ProofreadService(app.extensions["chat_service"])
+app.extensions["project_suggestions"] = ProjectSuggestionService(app.extensions["chat_service"])
 app.extensions["research_client"] = OpenAlexClient()
 
 # ===== BLUEPRINTS =====

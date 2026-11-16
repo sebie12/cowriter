@@ -391,3 +391,38 @@ def proofread(project_id):
     except LLMError as error:
         return jsonify({"error": error.message}), error.status_code
     return jsonify(review)
+
+
+@projects_bp.post("/suggest-settings")
+def suggest_settings():
+    """Ask the selected model for a new project's title and writing settings; nothing is saved."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    connection_id = payload.get("connection_id")
+    provider = payload.get("provider")
+    model = payload.get("model")
+    brief = payload.get("brief")
+    path = payload.get("path")
+    if isinstance(connection_id, bool) or not isinstance(connection_id, int) or connection_id < 1:
+        return jsonify({"error": "connection_id is required."}), 400
+    if not isinstance(provider, str) or not provider.strip():
+        return jsonify({"error": "provider is required."}), 400
+    if not isinstance(model, str) or not model.strip():
+        return jsonify({"error": "model is required."}), 400
+    if brief is not None and not isinstance(brief, str):
+        return jsonify({"error": "brief must be a string or null."}), 400
+    if path is not None and not isinstance(path, str):
+        return jsonify({"error": "path must be a string or null."}), 400
+
+    try:
+        suggestion = current_app.extensions["project_suggestions"].suggest(
+            connection_id=connection_id,
+            provider=provider.strip(),
+            model=model.strip(),
+            brief=brief,
+            project_path=path.strip() if isinstance(path, str) and path.strip() else None,
+        )
+    except LLMError as error:
+        return jsonify({"error": error.message}), error.status_code
+    return jsonify(suggestion)

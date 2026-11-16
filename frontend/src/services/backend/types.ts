@@ -7,6 +7,8 @@ import type {
   Project,
   Memory,
   MemoryInput,
+  ProjectSettingsSuggestion,
+  ProjectSettingsSuggestionRequest,
   ProjectUpdate,
   PromptSection,
   ProofreadIssue,
@@ -57,6 +59,11 @@ export interface CowriterApi {
   ): Promise<Memory>;
   deleteMemory(projectId: string, memoryId: number, signal?: AbortSignal): Promise<void>;
   proofread(input: ProofreadRequest, signal?: AbortSignal): Promise<ProofreadResult>;
+  /** Model suggestions for a new project's name and writing settings; nothing is saved. */
+  suggestProjectSettings(
+    input: ProjectSettingsSuggestionRequest,
+    signal?: AbortSignal,
+  ): Promise<ProjectSettingsSuggestion>;
   streamChat(
     input: ChatRequest,
     onEvent: (event: ChatStreamEvent) => void,
