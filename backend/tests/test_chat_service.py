@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from backend.llm import ChatRequest, ChatResult, LLMError, ModelTurn, ToolCall
 from backend.llm.contracts import ToolDefinition
 from backend.services import ChatService
-from backend.services.chat_service import LocalTool
+from backend.services.chat_service import FollowUp, LocalTool
 
 
 class FakeCredentialStore:
@@ -529,6 +529,149 @@ class ChatServiceTests(unittest.TestCase):
         self.assertEqual(self.provider.complete_chat_calls, [])
         self.assertEqual(chunks[1]["content"], "streamed ")
 
+
+    def make_follow_up_service(self, tool_call_service, saves):
+        def save(project_id, arguments):
+            saves.append((project_id, arguments))
+            return {"id": len(saves), **arguments}
+
+        save_tool = LocalTool(
+            definition=ToolDefinition("save_memory", "Remember a fact.", {"type": "object"}),
+            run=save,
+        )
+        return ChatService(
+            connection_lookup=lambda _connection_id: self.connection,
+            credential_store=self.credentials,
+            providers=[self.provider],
+            project_lookup=lambda _project_id: SimpleNamespace(path="/tmp/project"),
+            mcp_client_factory=lambda _project_path: FakeMCPClient(),
+            conversation_resolver=lambda _project_id: SimpleNamespace(id=12),
+            tool_call_service=tool_call_service,
+            local_tools=[save_tool],
+            follow_up=FollowUp("save_memory", "Save what you learned or reply DONE."),
+        )
+
+    def test_follow_up_saves_after_an_answer_that_used_file_tools(self):
+        tool_call_service = FakeToolCallService()
+        saves = []
+        self.provider.turns = [
+            ModelTurn("", (ToolCall("call-1", "read_file", {"path": "main.tex"}),)),
+            # Small models write the call as text here instead of making it.
+            ModelTurn("It is about batteries. save_memory topic: essay file"),
+            ModelTurn("Saving.", (ToolCall(
+                "call-2", "save_memory", {"topic": "essay file", "content": "main.tex"}
+            ),)),
+        ]
+        service = self.make_follow_up_service(tool_call_service, saves)
+
+        chunks = list(service.stream_chat(
+            ChatRequest(7, "openai", "gpt-test", "What is the essay about?", project_id=3)
+        ))
+
+        self.assertEqual(saves, [(3, {"topic": "essay file", "content": "main.tex"})])
+        self.assertEqual(
+            [
+                event["tool_call"]["tool_name"] + ":" + event["tool_call"]["status"]
+                if event["type"] == "tool_call" else event["type"]
+                for event in chunks
+            ],
+            [
+                "read_file:pending", "read_file:running", "read_file:completed",
+                "assistant_start", "assistant_delta", "assistant_end",
+                "save_memory:pending", "save_memory:running", "save_memory:completed",
+            ],
+        )
+        # The follow-up's own text is never shown.
+        self.assertNotIn(
+            "Saving.",
+            [event.get("content") for event in chunks if event["type"] == "assistant_delta"],
+        )
+        _request, _config, messages, tools = self.provider.complete_chat_calls[2]
+        self.assertEqual([tool.name for tool in tools], ["save_memory"])
+        self.assertEqual(messages[-2], {
+            "role": "assistant",
+            "content": "It is about batteries. save_memory topic: essay file",
+        })
+        self.assertEqual(messages[-1], {
+            "role": "user", "content": "Save what you learned or reply DONE.",
+        })
+
+    def test_no_follow_up_when_the_model_already_saved(self):
+        saves = []
+        self.provider.turns = [
+            ModelTurn("", (
+                ToolCall("call-1", "read_file", {"path": "main.tex"}),
+                ToolCall("call-2", "save_memory", {"topic": "essay file", "content": "main.tex"}),
+            )),
+            ModelTurn("It is main.tex."),
+        ]
+        service = self.make_follow_up_service(FakeToolCallService(), saves)
+
+        list(service.stream_chat(ChatRequest(7, "openai", "gpt-test", "Which file?", project_id=3)))
+
+        self.assertEqual(len(self.provider.complete_chat_calls), 2)
+        self.assertEqual(len(saves), 1)
+
+    def test_answer_with_only_save_calls_ends_the_turn(self):
+        saves = []
+        self.provider.turns = [
+            ModelTurn("", (ToolCall("call-1", "read_file", {"path": "main.tex"}),)),
+            ModelTurn("It is about batteries.", (
+                ToolCall("call-2", "save_memory", {"topic": "essay subject", "content": "Batteries."}),
+            )),
+        ]
+        service = self.make_follow_up_service(FakeToolCallService(), saves)
+
+        chunks = list(service.stream_chat(
+            ChatRequest(7, "openai", "gpt-test", "What is it about?", project_id=3)
+        ))
+
+        self.assertEqual(len(self.provider.complete_chat_calls), 2)
+        self.assertEqual(len(saves), 1)
+        self.assertEqual(
+            [event["content"] for event in chunks if event["type"] == "assistant_delta"],
+            ["It is about batteries."],
+        )
+
+    def test_no_follow_up_without_file_tools(self):
+        self.provider.turns = [ModelTurn("Hello!")]
+        service = self.make_follow_up_service(FakeToolCallService(), [])
+
+        list(service.stream_chat(ChatRequest(7, "openai", "gpt-test", "Hi", project_id=3)))
+
+        self.assertEqual(len(self.provider.complete_chat_calls), 1)
+
+    def test_follow_up_text_and_errors_are_dropped(self):
+        for follow_up_turn in (ModelTurn("DONE"), LLMError("Ollama returned an empty response.", 502)):
+            self.provider.turns = [
+                ModelTurn("", (ToolCall("call-1", "read_file", {"path": "main.tex"}),)),
+                ModelTurn("It is about batteries."),
+                follow_up_turn,
+            ]
+            self.provider.complete_chat_calls = []
+            original = self.provider.complete_chat
+
+            def complete_chat(*args, original=original):
+                turn = original(*args)
+                if isinstance(turn, Exception):
+                    raise turn
+                return turn
+
+            self.provider.complete_chat = complete_chat
+            saves = []
+            service = self.make_follow_up_service(FakeToolCallService(), saves)
+
+            chunks = list(service.stream_chat(
+                ChatRequest(7, "openai", "gpt-test", "What is it about?", project_id=3)
+            ))
+
+            self.provider.complete_chat = original
+            self.assertEqual(saves, [])
+            self.assertEqual(chunks[-1]["type"], "assistant_end")
+            self.assertEqual(
+                [event["content"] for event in chunks if event["type"] == "assistant_delta"],
+                ["It is about batteries."],
+            )
 
     def test_tool_loop_rebuilds_history_with_earlier_tool_calls(self):
         timeline = [

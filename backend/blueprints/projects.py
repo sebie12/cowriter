@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.llm import LLMError
 from backend.database import Conversation, Message, Project, Reference, db
 from backend.services.chat_history import ChatHistoryService
+from backend.services.memory_service import MemoryConflict, MemoryService
 from backend.services.project_service import ProjectService
 from backend.services.project_settings import parse_settings, parse_title, render_description
 
@@ -247,6 +248,64 @@ def delete_reference(project_id, reference_id):
         return jsonify({"error": "Reference not found."}), 404
     db.session.delete(reference)
     db.session.commit()
+    return ("", 204)
+
+
+@projects_bp.get("/<int:project_id>/memories")
+def list_memories(project_id):
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
+        return jsonify({"error": "Project not found."}), 404
+    return jsonify([memory.to_dict() for memory in MemoryService().for_project(project_id)])
+
+
+@projects_bp.post("/<int:project_id>/memories")
+def create_memory(project_id):
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
+        return jsonify({"error": "Project not found."}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    try:
+        memory = MemoryService().create(
+            project_id,
+            payload.get("topic"),
+            payload.get("content"),
+            payload.get("hidden", False),
+        )
+    except MemoryConflict as error:
+        return jsonify({"error": str(error)}), 409
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify(memory.to_dict()), 201
+
+
+@projects_bp.put("/<int:project_id>/memories/<int:memory_id>")
+def update_memory(project_id, memory_id):
+    service = MemoryService()
+    memory = service.get(project_id, memory_id)
+    if memory is None:
+        return jsonify({"error": "Memory not found."}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    try:
+        memory = service.update(memory, payload)
+    except MemoryConflict as error:
+        return jsonify({"error": str(error)}), 409
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify(memory.to_dict()), 200
+
+
+@projects_bp.delete("/<int:project_id>/memories/<int:memory_id>")
+def delete_memory(project_id, memory_id):
+    service = MemoryService()
+    memory = service.get(project_id, memory_id)
+    if memory is None:
+        return jsonify({"error": "Memory not found."}), 404
+    service.delete(memory)
     return ("", 204)
 
 

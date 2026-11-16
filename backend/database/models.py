@@ -1,3 +1,5 @@
+from sqlalchemy import false
+
 from .extensions import db
 
 
@@ -111,6 +113,14 @@ class Project(db.Model):
         cascade="all, delete-orphan",
         order_by=lambda: (Reference.created_at, Reference.id),
         passive_deletes=True,
+    )
+
+    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    memories = db.relationship(
+        "Memory",
+        back_populates="project",
+        cascade="all, delete-orphan",
+        order_by=lambda: (Memory.created_at, Memory.id),
     )
 
     created_at = db.Column(
@@ -340,4 +350,51 @@ class Reference(db.Model):
             "doi": self.doi,
             "citation_count": self.citation_count,
             "created_at": _isoformat(self.created_at),
+        }
+
+
+class Memory(db.Model):
+    """A fact the chat model (or the user) saved about a project, shown in its system prompt."""
+
+    __tablename__ = "memories"
+    __table_args__ = (
+        db.Index("uq_memories_project_topic", "project_id", "topic", unique=True),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project = db.relationship("Project", back_populates="memories")
+
+    topic = db.Column(db.String(100), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    # Hidden memories are kept but left out of the model's prompt.
+    hidden = db.Column(db.Boolean, nullable=False, default=False, server_default=false())
+
+    created_at = db.Column(
+        db.DateTime,
+        default=db.func.current_timestamp()
+    )
+    updated_at = db.Column(
+        db.DateTime,
+        default=db.func.current_timestamp(),
+        onupdate=db.func.current_timestamp()
+    )
+
+    def __str__(self):
+        return self.topic
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "project_id": self.project_id,
+            "topic": self.topic,
+            "content": self.content,
+            "hidden": bool(self.hidden),
+            "created_at": _isoformat(self.created_at),
+            "updated_at": _isoformat(self.updated_at),
         }

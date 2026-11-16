@@ -84,7 +84,7 @@ An error before streaming starts is a non-2xx JSON response:
 
 Streaming: required, using NDJSON over the Fetch response body. SSE and WebSocket support are not required.
 
-When the selected project has a filesystem path, the backend starts the bundled MCP server for that project, sends its `read_file` and `list_files` definitions to the model, and runs up to five tool rounds. Each tool call is persisted to the project's conversation and reported through `tool_call` events. In tool-enabled turns, model text is not streamed token by token: each model turn's text is sent as one complete `assistant_start`/`assistant_delta`/`assistant_end` segment. Paths accepted by the MCP tools are relative to the selected project root and cannot escape it. Every request with a `project_id` also gets the in-process `update_project_settings` tool, which changes the project's title and/or writing settings (only the fields it is given) and returns `{ "name", "description", "settings" }`; rejected values come back to the model as a tool error. Because of it, project chats always use the non-streamed tool loop, even without a filesystem path. When this tool call completes, the frontend applies the returned title and description to the open project. `read_file` returns `.tex` and `.docx` files as plain text (converted with pandoc) and returns long files in pages (`content`, `offset`, `next_offset`, `total_chars`, `truncated`). The backend limits each page to the context the selected model has left, and if no context is left the call is recorded as `failed` without reading the file.
+When the selected project has a filesystem path, the backend starts the bundled MCP server for that project, sends its `read_file` and `list_files` definitions to the model, and runs up to five tool rounds. Each tool call is persisted to the project's conversation and reported through `tool_call` events. In tool-enabled turns, model text is not streamed token by token: each model turn's text is sent as one complete `assistant_start`/`assistant_delta`/`assistant_end` segment. Paths accepted by the MCP tools are relative to the selected project root and cannot escape it. Every request with a `project_id` also gets the in-process `update_project_settings` tool, which changes the project's title and/or writing settings (only the fields it is given) and returns `{ "name", "description", "settings" }`; rejected values come back to the model as a tool error. Because of it, project chats always use the non-streamed tool loop, even without a filesystem path. When this tool call completes, the frontend applies the returned title and description to the open project. Project chats also get `save_memory` (`{ "topic", "content" }`), which saves a fact about the project, replacing the memory with the same topic (ignoring case), and returns `{ "id", "topic", "content" }`. When the client doesn't send its own `system_prompt`, the default prompt lists the project's memories that aren't hidden (newest first, up to about 4,000 characters) and tells the model to check them before using tools. Small models often write `save_memory` as plain text once they are mid-answer, so after a turn that used the project's file tools without calling `save_memory`, the backend sends one hidden follow-up message that offers only `save_memory` (the model calls it or replies `DONE`). Any `save_memory` calls arrive as `tool_call` events after `assistant_end`; the follow-up's text is never shown, and a provider error in it is ignored. `read_file` returns `.tex` and `.docx` files as plain text (converted with pandoc) and returns long files in pages (`content`, `offset`, `next_offset`, `total_chars`, `truncated`). The backend limits each page to the context the selected model has left, and if no context is left the call is recorded as `failed` without reading the file.
 
 Required: yes.
 
@@ -214,6 +214,17 @@ DELETE /api/projects/:projectId/references/:referenceId
 ```
 
 A reference is a paper (the same fields as a search result) plus `id`, `project_id` and `created_at`. `POST` takes a paper object and returns `201` with the reference. It returns `409` with `{ "error", "reference" }` if that `paper_id` is already saved for the project. `DELETE` returns `204`, or `404` if the reference belongs to another project. References are deleted along with their project.
+
+### Project memories
+
+```text
+GET    /api/projects/:projectId/memories
+POST   /api/projects/:projectId/memories
+PUT    /api/projects/:projectId/memories/:memoryId
+DELETE /api/projects/:projectId/memories/:memoryId
+```
+
+A memory is `{ "id", "project_id", "topic", "content", "hidden", "created_at", "updated_at" }`. `topic` is at most 100 characters and `content` at most 1,000. Topics are unique within a project, ignoring case. `hidden` memories are kept and listed, but they are left out of the chat model's prompt. `POST` takes `{ "topic", "content", "hidden"? }` and returns `201`. `PUT` takes any of `topic`, `content` and `hidden` and returns the updated memory. When the model saves over a hidden memory's topic, the memory stays hidden. `DELETE` returns `204`. Errors: `400` for validation, `404` when the memory belongs to another project, and `409` when the topic is already used. Clearing the chat keeps memories. Memories are deleted along with their project.
 
 ### Proofread a draft
 

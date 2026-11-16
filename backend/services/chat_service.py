@@ -53,6 +53,21 @@ class LocalTool:
     run: Callable[[int, dict[str, Any]], dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class FollowUp:
+    """A hidden extra model turn for a local tool that small models skip once they've answered.
+
+    When a turn used the project's file tools but never called `tool_name`, the model's answer
+    is followed by `message` with only that tool offered. Its calls run like any other tool
+    call; its text is discarded, because the user already has the answer. Small models write
+    the call as plain text once they are mid-answer, but make a real tool call when it is the
+    first thing in a turn.
+    """
+
+    tool_name: str
+    message: str
+
+
 class ChatService:
     def __init__(
         self,
@@ -65,6 +80,7 @@ class ChatService:
         tool_call_service: Any | None = None,
         local_tools: Sequence[LocalTool] = (),
         history_loader: Callable[[int], list[dict[str, Any]]] | None = None,
+        follow_up: FollowUp | None = None,
     ):
         self.connection_lookup = connection_lookup
         self.credential_store = credential_store or CredentialStore()
@@ -75,6 +91,7 @@ class ChatService:
         self.tool_call_service = tool_call_service
         self.local_tools = tuple(local_tools)
         self.history_loader = history_loader
+        self.follow_up = follow_up
 
     def chat(self, request: ChatRequest) -> ChatResult:
         provider, config = self.resolve_provider(
@@ -164,6 +181,8 @@ class ChatService:
             else:
                 messages.extend(request.model_messages())
             conversation_id = None
+            used_file_tools = False
+            called_tools: set[str] = set()
 
             for _ in range(MAX_TOOL_ROUNDS):
                 turn = provider.complete_chat(request, config, messages, tools)
@@ -185,30 +204,49 @@ class ChatService:
                         "finished_at": self._timestamp(),
                     }
                 if not turn.tool_calls:
+                    follow_up_tool = self._follow_up_tool(
+                        local_tools, used_file_tools, called_tools
+                    )
+                    if follow_up_tool is None:
+                        return
+                    messages.append({"role": "assistant", "content": turn.content})
+                    messages.append({"role": "user", "content": self.follow_up.message})
+                    try:
+                        follow_up_turn = provider.complete_chat(
+                            request, config, messages, (follow_up_tool.definition,)
+                        )
+                    except LLMError:
+                        # The answer is already sent; the follow-up is best effort.
+                        return
+                    messages.append(self._assistant_tool_message(follow_up_turn))
+                    for call in follow_up_turn.tool_calls:
+                        if call.name != follow_up_tool.definition.name:
+                            continue
+                        if conversation_id is None:
+                            conversation_id = self._resolve_conversation_id(request.project_id)
+                        record = self._start_recorded_call(conversation_id, call)
+                        yield self._tool_call_event(record)
+                        record = self._mark_running(record)
+                        yield self._tool_call_event(record)
+                        for event in self._run_recorded_local_call(
+                            record, follow_up_tool, call, request.project_id,
+                            call.arguments, messages,
+                        ):
+                            yield event
                     return
 
                 messages.append(self._assistant_tool_message(turn))
                 for call in turn.tool_calls:
-                    record = None
-                    if self.tool_call_service is not None:
-                        if conversation_id is None:
-                            conversation_id = self._resolve_conversation_id(
-                                request.project_id
-                            )
-                        record = self.tool_call_service.start_tool_call(
-                            conversation_id=conversation_id,
-                            provider_call_id=call.id,
-                            tool_name=call.name,
-                            input_data=call.arguments,
-                        )
-
-                    if record is None:
+                    called_tools.add(call.name)
+                    if call.name not in local_tools:
+                        used_file_tools = True
+                    if self.tool_call_service is None:
                         raise LLMError("Could not record the tool call.", 500)
+                    if conversation_id is None:
+                        conversation_id = self._resolve_conversation_id(request.project_id)
+                    record = self._start_recorded_call(conversation_id, call)
                     yield self._tool_call_event(record)
-
-                    record = self.tool_call_service.mark_tool_call_running(record.id)
-                    if record is None:
-                        raise LLMError("Could not update the tool call.", 500)
+                    record = self._mark_running(record)
                     yield self._tool_call_event(record)
 
                     arguments = self.budget_tool_arguments(
@@ -225,30 +263,10 @@ class ChatService:
 
                     local_tool = local_tools.get(call.name)
                     if local_tool is not None or client is None:
-                        try:
-                            output, is_error = self._run_local_tool(
-                                local_tool, call.name, request.project_id, arguments
-                            )
-                        except Exception as error:
-                            failed_record = self.tool_call_service.fail_tool_call(record.id, error)
-                            if failed_record is not None:
-                                yield self._tool_call_event(failed_record)
-                            raise
-                        completed_record = self.tool_call_service.complete_tool_call(
-                            record.id,
-                            output_data=output,
-                            is_error=is_error,
-                            error=output["error"] if is_error else None,
-                        )
-                        if completed_record is None:
-                            raise LLMError("Could not update the tool call.", 500)
-                        yield self._tool_call_event(completed_record)
-                        messages.append(self._tool_message(
-                            call,
-                            f"Tool error: {output['error']}"
-                            if is_error
-                            else json.dumps(output, ensure_ascii=True),
-                        ))
+                        for event in self._run_recorded_local_call(
+                            record, local_tool, call, request.project_id, arguments, messages
+                        ):
+                            yield event
                         continue
 
                     try:
@@ -275,7 +293,78 @@ class ChatService:
                         self._tool_message(call, self._serialize_mcp_result(result))
                     )
 
+                if turn.content and self._only_follow_up_calls(turn):
+                    # The model answered and saved in one reply; asking again would make it
+                    # repeat the answer.
+                    return
+
         raise LLMError("Maximum tool-call rounds exceeded.", 502)
+
+    def _follow_up_tool(
+        self,
+        local_tools: dict[str, LocalTool],
+        used_file_tools: bool,
+        called_tools: set[str],
+    ) -> LocalTool | None:
+        """The tool to offer in a follow-up turn, or None when no follow-up is due."""
+        if self.follow_up is None or self.tool_call_service is None or not used_file_tools:
+            return None
+        if self.follow_up.tool_name in called_tools:
+            return None
+        return local_tools.get(self.follow_up.tool_name)
+
+    def _only_follow_up_calls(self, turn: ModelTurn) -> bool:
+        return self.follow_up is not None and all(
+            call.name == self.follow_up.tool_name for call in turn.tool_calls
+        )
+
+    def _start_recorded_call(self, conversation_id: int, call: ToolCall) -> Any:
+        record = self.tool_call_service.start_tool_call(
+            conversation_id=conversation_id,
+            provider_call_id=call.id,
+            tool_name=call.name,
+            input_data=call.arguments,
+        )
+        if record is None:
+            raise LLMError("Could not record the tool call.", 500)
+        return record
+
+    def _mark_running(self, record: Any) -> Any:
+        record = self.tool_call_service.mark_tool_call_running(record.id)
+        if record is None:
+            raise LLMError("Could not update the tool call.", 500)
+        return record
+
+    def _run_recorded_local_call(
+        self,
+        record: Any,
+        local_tool: LocalTool | None,
+        call: ToolCall,
+        project_id: int,
+        arguments: dict[str, Any],
+        messages: list[dict[str, Any]],
+    ) -> Iterator[dict[str, Any]]:
+        """Run a local tool for a running record, emit its final state, and tell the model."""
+        try:
+            output, is_error = self._run_local_tool(local_tool, call.name, project_id, arguments)
+        except Exception as error:
+            failed_record = self.tool_call_service.fail_tool_call(record.id, error)
+            if failed_record is not None:
+                yield self._tool_call_event(failed_record)
+            raise
+        completed_record = self.tool_call_service.complete_tool_call(
+            record.id,
+            output_data=output,
+            is_error=is_error,
+            error=output["error"] if is_error else None,
+        )
+        if completed_record is None:
+            raise LLMError("Could not update the tool call.", 500)
+        yield self._tool_call_event(completed_record)
+        messages.append(self._tool_message(
+            call,
+            f"Tool error: {output['error']}" if is_error else json.dumps(output, ensure_ascii=True),
+        ))
 
     @staticmethod
     def history_messages(timeline: list[dict[str, Any]], max_chars: int) -> list[dict[str, Any]]:
