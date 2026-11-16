@@ -43,7 +43,10 @@ from backend.services.chat_history import ChatHistoryService
 from backend.prompts import SystemPrompts
 from backend.services.chat_service import FollowUp
 from backend.services.memory_service import SAVE_MEMORY_TOOL, MemoryService, save_memory_tool
-from backend.services.project_settings import update_project_settings_tool
+from backend.services.project_settings import (
+    project_prompt_overrides,
+    update_project_settings_tool,
+)
 
 app = Flask(__name__)
 
@@ -72,6 +75,7 @@ app.extensions["chat_service"] = ChatService(
 )
 app.extensions["chat_history"] = ChatHistoryService()
 app.extensions["memory_service"] = MemoryService()
+app.extensions["prompt_overrides_lookup"] = project_prompt_overrides
 app.extensions["proofread_service"] = ProofreadService(app.extensions["chat_service"])
 app.extensions["research_client"] = OpenAlexClient()
 

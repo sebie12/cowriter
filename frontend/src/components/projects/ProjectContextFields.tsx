@@ -1,35 +1,6 @@
-export interface ProjectContextValue {
-  tone:
-    | "Academic"
-    | "Neutral"
-    | "Persuasive"
-    | "Analytical"
-    | "Conversational";
+import type { ProjectContextValue } from "../../types";
 
-  writingStyle:
-    | "Formal"
-    | "Clear"
-    | "Concise"
-    | "Descriptive"
-    | "Creative";
-
-  academicLevel:
-    | "MiddleSchool"
-    | "HighSchool"
-    | "Undergraduate"
-    | "Graduate";
-
-  language: "Portuguese" | "English";
-
-  essayType:
-    | "Argumentative"
-    | "Expository"
-    | "Descriptive"
-    | "Narrative"
-    | "Analytical";
-
-  additionalInstructions?: string;
-}
+export type { ProjectContextValue };
 
 export const DEFAULT_PROJECT_CONTEXT: ProjectContextValue = {
   tone: "Academic",
@@ -73,13 +44,19 @@ interface ProjectContextFieldsProps {
   value: ProjectContextValue;
   disabled: boolean;
   onChange: (value: ProjectContextValue) => void;
+  description?: string;
 }
 
-export function ProjectContextFields({ value, disabled, onChange }: ProjectContextFieldsProps) {
+export function ProjectContextFields({
+  value,
+  disabled,
+  onChange,
+  description = "Set a lightweight starting point for Cowriter's project-specific guidance.",
+}: ProjectContextFieldsProps) {
   return (
     <fieldset className="project-context-fields" disabled={disabled}>
       <legend>Writing context</legend>
-      <p>Set a lightweight starting point for Cowriter&apos;s project-specific guidance.</p>
+      <p>{description}</p>
       <div className="project-context-selects">
         <label>
           <span>Tone</span>

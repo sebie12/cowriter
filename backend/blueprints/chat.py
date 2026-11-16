@@ -5,6 +5,7 @@ from flask import Blueprint, Response, current_app, jsonify, request, stream_wit
 
 from backend.llm import ChatRequest, LLMError
 from backend.prompts import SystemPrompts
+from backend.prompts.System import CHAT_PROMPT_SECTIONS
 from backend.services.chat_history import utc_from_iso
 
 chat_bp = Blueprint("chat", __name__, url_prefix="/api")
@@ -17,6 +18,14 @@ def project_memories(project_id: int | None) -> list[dict[str, str]]:
     if project_id is None or memory_service is None:
         return []
     return memory_service.prompt_memories(project_id)
+
+
+def project_prompt_overrides(project_id: int | None) -> dict[str, str]:
+    """The project's replaced chat prompt sections; none when the lookup isn't configured."""
+    lookup = current_app.extensions.get("prompt_overrides_lookup")
+    if project_id is None or lookup is None:
+        return {}
+    return lookup(project_id)
 
 
 def parse_chat_payload(payload):
@@ -56,6 +65,7 @@ def parse_chat_payload(payload):
             description=description.strip() if description else None,
             memories=project_memories(project_id),
             has_project=project_id is not None,
+            overrides=project_prompt_overrides(project_id),
         )
     if system_prompt is not None and not isinstance(system_prompt, str):
         raise LLMError("system_prompt must be a string.")
@@ -163,3 +173,9 @@ def chat():
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@chat_bp.get("/chat/prompt-sections")
+def chat_prompt_sections():
+    """The editable sections of the chat system prompt, with their default text."""
+    return jsonify([dict(section) for section in CHAT_PROMPT_SECTIONS])

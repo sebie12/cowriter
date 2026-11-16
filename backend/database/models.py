@@ -97,6 +97,8 @@ class Project(db.Model):
     language = db.Column(db.String(10), nullable=True, default="en")
     # Structured writing settings; `description` is the prose rendered from them.
     settings = db.Column(db.JSON, nullable=True)
+    # Replaced chat prompt sections, keyed like SystemPrompts' CHAT_PROMPT_SECTIONS.
+    prompt_overrides = db.Column(db.JSON, nullable=True)
     draft = db.Column(db.JSON, nullable=True)
 
     conversations = db.relationship(
@@ -148,6 +150,7 @@ class Project(db.Model):
             "name": self.name,
             "description": self.description,
             "settings": self.settings,
+            "prompt_overrides": self.prompt_overrides or {},
             "conversations": [
                 conversation.to_dict() for conversation in self.conversations
             ],
