@@ -40,7 +40,9 @@ from backend.services import (
     ToolCallService,
 )
 from backend.services.chat_history import ChatHistoryService
-from backend.services.memory_service import MemoryService, save_memory_tool
+from backend.prompts import SystemPrompts
+from backend.services.chat_service import FollowUp
+from backend.services.memory_service import SAVE_MEMORY_TOOL, MemoryService, save_memory_tool
 from backend.services.project_settings import update_project_settings_tool
 
 app = Flask(__name__)
@@ -66,6 +68,7 @@ app.extensions["chat_service"] = ChatService(
     tool_call_service=ToolCallService(),
     local_tools=[update_project_settings_tool(), save_memory_tool()],
     history_loader=lambda project_id: ChatHistoryService().timeline(project_id),
+    follow_up=FollowUp(SAVE_MEMORY_TOOL, SystemPrompts.memory_follow_up()),
 )
 app.extensions["chat_history"] = ChatHistoryService()
 app.extensions["memory_service"] = MemoryService()

@@ -174,8 +174,9 @@ def save_memory_tool() -> LocalTool:
             description=(
                 "Remember a lasting fact about this project that you discovered, so you don't "
                 "have to look it up again in later chats (for example which file is the essay, "
-                "what the essay argues, or a preference the user stated). Saving a topic that "
-                "already exists replaces its content. Returns the saved memory."
+                "what the essay is about, or a preference the user stated). Call it before you "
+                "answer the user, right after you find the fact. Saving a topic that already "
+                "exists replaces its content. Returns the saved memory."
             ),
             input_schema={
                 "type": "object",

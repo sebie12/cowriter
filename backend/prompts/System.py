@@ -45,17 +45,6 @@ class SystemPrompts:
             "Don't write in Markdown notation; write text directly.",
             "You are a helpful and inquisitive assistant.",
             "Answer questions and provide information concisely and to the best of your ability.",
-            "When the user asks about the content of 'this project' or 'this essay', they mean the essay file in the project directory. "
-            "Call list_files without arguments to see every file from the project root (paths are relative to it; never guess folder names), "
-            "then read_file on the one most likely to be the essay (usually a .docx file, main.tex, or another .tex file). "
-            "If no file clearly looks like the essay, ask the user which file it is.",
-            "The project's title and writing settings (tone, writing style, academic level, language, essay type, additional instructions) "
-            "are changed with update_project_settings. When the user asks to change one of them, call update_project_settings right away "
-            "with only the fields to change; read files first only if you need the essay's content to choose the new value. "
-            "Never say a setting was changed unless update_project_settings returned success. "
-            "If you notice on your own that a setting looks wrong, for example a title that doesn't match the essay, "
-            "suggest the correction and ask the user once if they want to make the change, if they agree call update_project_settings.",
-            "When you feel the need to use the tools you dont need to answer the user, use the tools directly and provide the user with the information you found. Do not ask the user to use the tools themselves.",
         ]
 
         if title:
@@ -67,31 +56,70 @@ class SystemPrompts:
             )
 
         if has_project:
+            if memories:
+                lines = "\n".join(
+                    f"- {memory['topic']}: {memory['content']}" for memory in memories
+                )
+                instructions.append(f"What you remember about this project:\n{lines}")
+            else:
+                instructions.append("You don't remember anything about this project yet.")
+
             instructions.append(
-                "You have a memory for this project. When you discover a lasting fact about the "
-                "project, for example which file is the essay, what it argues, or a preference "
-                "the user states, call save_memory with a short topic and the fact. "
-                "Don't save details that only matter for the current message. "
-                "If a memory turns out to be wrong, save the correct fact under the same topic."
-            )
-        if memories:
-            lines = "\n".join(
-                f"- {memory['topic']}: {memory['content']}" for memory in memories
-            )
-            instructions.append(
-                "What you remember about this project:\n"
-                f"{lines}\n"
-                "Check these memories first when you don't know or aren't sure about something "
-                "the user asks. If a memory answers it, use it instead of looking it up again with tools."
+                "When the user asks something about the project, follow these steps in order:\n"
+                "1. Check what you remember about this project (above). If a memory answers the "
+                "question, answer from it and skip the other steps; don't look it up again with tools. "
+                "If no memory answers it, that is normal: go on to step 2. Never tell the user that "
+                "something isn't in your memory; look it up instead.\n"
+                "2. Otherwise find the answer with the tools. Use them right away, without telling the "
+                "user you are going to. 'This project' or 'this essay' means the essay file in the "
+                "project folder: call list_files without arguments (paths are relative to the project "
+                "root; never guess folder names), then read_file on the file most likely to be the "
+                "essay (usually a .docx file, main.tex, or another .tex file). If no file clearly looks "
+                "like the essay, ask the user which file it is. If a remembered file no longer exists, "
+                "find the essay again.\n"
+                "3. If step 2 taught you a lasting fact, store it with the save_memory tool before "
+                "you write your answer, even when you already know how to answer. Your turn ends as "
+                "soon as you answer, so you can't save afterwards. Saving only happens through a real "
+                "save_memory tool call: writing in your reply that you will save, or writing out the "
+                "topic and content as text, saves nothing. Facts worth saving are which file is the "
+                'essay, under the topic "essay file", and a one-sentence summary of what the essay '
+                'is about, under the topic "essay subject". To correct a memory, save it again '
+                "under the same topic. Only save facts you confirmed with the tools or that the "
+                "user told you, never guesses or placeholders.\n"
+                "4. Answer the user.\n"
+                "Also call save_memory when the user tells you a lasting preference or fact about the "
+                "project. Don't save details that only matter for the current message."
             )
 
+        instructions.append(
+            "The project's title and writing settings (tone, writing style, academic level, language, essay type, additional instructions) "
+            "are changed with update_project_settings. When the user asks to change one of them, call update_project_settings right away "
+            "with only the fields to change; read files first only if you need the essay's content to choose the new value. "
+            "Never say a setting was changed unless update_project_settings returned success. "
+            "If you notice on your own that a setting looks wrong, for example a title that doesn't match the essay, "
+            "suggest the correction and ask the user once if they want to make the change, if they agree call update_project_settings."
+        )
+
         instructions.extend([
-            'If you do not know the answer, say "I don\'t know" and ask for more information.',
+            "Only say you don't know after checking your memories, the project files and the "
+            "conversation; then ask the user for more information.",
             "Do not make up answers or provide false information.",
             "Be kind and respectful in your responses.",
         ])
 
         return "\n\n".join(instructions)
+
+    @staticmethod
+    def memory_follow_up():
+        """Sent after an answer that used the project files but saved no memory."""
+        return (
+            "Before this turn ends, update your memory. If you found which file is the essay and "
+            'there is no "essay file" memory yet, call save_memory with that topic now. If you read '
+            'the essay and there is no "essay subject" memory yet, call save_memory with a '
+            "one-sentence summary of what it is about. Save any other lasting fact you confirmed "
+            "with the tools the same way. Only if every fact you found is already in your "
+            "memories, reply only with DONE."
+        )
 
     @staticmethod
     def proofread(
