@@ -159,6 +159,41 @@ class ChatRouteTests(unittest.TestCase):
             self.service.request.system_prompt,
         )
 
+    def test_adds_project_memories_to_the_default_system_prompt(self):
+        class FakeMemories:
+            def prompt_memories(self, project_id):
+                self.project_id = project_id
+                return [{"topic": "essay file", "content": "main.tex"}]
+
+        memories = FakeMemories()
+        self.app.extensions["memory_service"] = memories
+        payload = {
+            "connection_id": 4,
+            "project_id": 9,
+            "provider": "openai",
+            "model": "gpt-test",
+            "message": "What is the essay about?",
+        }
+
+        self.client.post("/api/chat", json=payload).get_data()
+
+        self.assertEqual(memories.project_id, 9)
+        self.assertIn("- essay file: main.tex", self.service.request.system_prompt)
+        self.assertIn("save_memory", self.service.request.system_prompt)
+
+        self.client.post("/api/chat", json={**payload, "system_prompt": "Be concise."}).get_data()
+        self.assertEqual(self.service.request.system_prompt, "Be concise.")
+
+    def test_projectless_prompt_has_no_memory_instructions(self):
+        self.client.post("/api/chat", json={
+            "connection_id": 4,
+            "provider": "openai",
+            "model": "gpt-test",
+            "message": "Hello",
+        }).get_data()
+
+        self.assertNotIn("save_memory", self.service.request.system_prompt)
+
     def test_returns_service_error(self):
         self.service.error = LLMError("Unsupported chat provider: unknown.", 400)
 

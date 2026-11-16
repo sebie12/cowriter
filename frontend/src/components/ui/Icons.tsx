@@ -78,6 +78,10 @@ export function PenIcon(props: IconProps) {
   return <Icon {...props}><path d="M10.5 2.5 13.5 5.5 5.5 13.5H2.5v-3l8-8Z" stroke="currentColor" strokeLinejoin="round" /><path d="m9 4 3 3" stroke="currentColor" /></Icon>;
 }
 
+export function MemoryIcon(props: IconProps) {
+  return <Icon {...props}><path d="M4 1.5h8a1 1 0 0 1 1 1V14l-5-3-5 3V2.5a1 1 0 0 1 1-1Z" stroke="currentColor" strokeLinejoin="round" /><path d="M6 5h4M6 7.5h2.5" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
 export function ChatIcon(props: IconProps) {
   return <Icon {...props}><path d="M3 2.5h10A1.5 1.5 0 0 1 14.5 4v6a1.5 1.5 0 0 1-1.5 1.5H7.5L4 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z" stroke="currentColor" strokeLinejoin="round" /></Icon>;
 }

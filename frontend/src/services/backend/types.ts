@@ -5,6 +5,8 @@ import type {
   Paper,
   PaperSearchResult,
   Project,
+  Memory,
+  MemoryInput,
   ProofreadIssue,
   ProofreadRequest,
   ProofreadResult,
@@ -38,6 +40,16 @@ export interface CowriterApi {
   listReferences(projectId: string, signal?: AbortSignal): Promise<Reference[]>;
   saveReference(projectId: string, paper: Paper, signal?: AbortSignal): Promise<Reference>;
   deleteReference(projectId: string, referenceId: number, signal?: AbortSignal): Promise<void>;
+  listMemories(projectId: string, signal?: AbortSignal): Promise<Memory[]>;
+  createMemory(projectId: string, input: MemoryInput, signal?: AbortSignal): Promise<Memory>;
+  /** Partial update: only the given fields change. */
+  updateMemory(
+    projectId: string,
+    memoryId: number,
+    changes: Partial<MemoryInput>,
+    signal?: AbortSignal,
+  ): Promise<Memory>;
+  deleteMemory(projectId: string, memoryId: number, signal?: AbortSignal): Promise<void>;
   proofread(input: ProofreadRequest, signal?: AbortSignal): Promise<ProofreadResult>;
   streamChat(
     input: ChatRequest,

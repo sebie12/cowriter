@@ -1,9 +1,11 @@
+import { useMemories } from "../hooks/useMemories";
 import { useReferences } from "../hooks/useReferences";
 import { handleWindowDragMouseDown } from "../services/appWindow";
 import type { CowriterApi } from "../services/backend/types";
 import type { DraftDocument, Project } from "../types";
 import type { ProviderModel } from "../types/providers";
 import { ChatTab } from "./chat/ChatTab";
+import { MemoriesTab } from "./memories/MemoriesTab";
 import type { ProviderOption } from "./composer/ModelSelector";
 import type { ProjectView } from "./projectViews";
 import { ResearchTab } from "./research/ResearchTab";
@@ -55,6 +57,7 @@ export function Workspace({
   onOpenSettings,
 }: WorkspaceProps) {
   const references = useReferences(api, project.id);
+  const memories = useMemories(api, project.id, activeView === "memories");
 
   const composer = {
     onSend: onSendMessage,
@@ -114,6 +117,7 @@ export function Workspace({
             onDeleteChat={() => onDeleteChat(project.id)}
             composer={composer}
           />
+          <MemoriesTab isActive={activeView === "memories"} memories={memories} />
       </>
     </main>
   );

@@ -34,7 +34,12 @@ class SystemPrompts:
         return "an" if value[:1].lower() in {"a", "e", "i", "o", "u"} else "a"
 
     @staticmethod
-    def chat(title: str | None = None, description: str | None = None):
+    def chat(
+        title: str | None = None,
+        description: str | None = None,
+        memories: list[dict] | None = None,
+        has_project: bool = False,
+    ):
 
         instructions = [
             "Don't write in Markdown notation; write text directly.",
@@ -59,6 +64,25 @@ class SystemPrompts:
         if description:
             instructions.append(
                 f"Follow these project instructions:\n{description.strip()}"
+            )
+
+        if has_project:
+            instructions.append(
+                "You have a memory for this project. When you discover a lasting fact about the "
+                "project, for example which file is the essay, what it argues, or a preference "
+                "the user states, call save_memory with a short topic and the fact. "
+                "Don't save details that only matter for the current message. "
+                "If a memory turns out to be wrong, save the correct fact under the same topic."
+            )
+        if memories:
+            lines = "\n".join(
+                f"- {memory['topic']}: {memory['content']}" for memory in memories
+            )
+            instructions.append(
+                "What you remember about this project:\n"
+                f"{lines}\n"
+                "Check these memories first when you don't know or aren't sure about something "
+                "the user asks. If a memory answers it, use it instead of looking it up again with tools."
             )
 
         instructions.extend([

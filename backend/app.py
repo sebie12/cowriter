@@ -40,6 +40,7 @@ from backend.services import (
     ToolCallService,
 )
 from backend.services.chat_history import ChatHistoryService
+from backend.services.memory_service import MemoryService, save_memory_tool
 from backend.services.project_settings import update_project_settings_tool
 
 app = Flask(__name__)
@@ -63,10 +64,11 @@ app.extensions["chat_service"] = ChatService(
     project_lookup=lambda project_id: db.session.get(Project, project_id),
     conversation_resolver=ConversationService().get_or_create_for_project,
     tool_call_service=ToolCallService(),
-    local_tools=[update_project_settings_tool()],
+    local_tools=[update_project_settings_tool(), save_memory_tool()],
     history_loader=lambda project_id: ChatHistoryService().timeline(project_id),
 )
 app.extensions["chat_history"] = ChatHistoryService()
+app.extensions["memory_service"] = MemoryService()
 app.extensions["proofread_service"] = ProofreadService(app.extensions["chat_service"])
 app.extensions["research_client"] = OpenAlexClient()
 

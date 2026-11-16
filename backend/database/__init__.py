@@ -4,6 +4,7 @@ from .extensions import admin, db, migrate
 from .models import (
     AuthMethod,
     Conversation,
+    Memory,
     Message,
     Project,
     Provider,
@@ -18,6 +19,7 @@ __all__ = [
     "migrate",
     "AuthMethod",
     "Conversation",
+    "Memory",
     "Message",
     "Project",
     "Provider",

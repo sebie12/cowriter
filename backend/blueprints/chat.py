@@ -11,6 +11,14 @@ chat_bp = Blueprint("chat", __name__, url_prefix="/api")
 ALLOWED_HISTORY_ROLES = {"user", "assistant"}
 
 
+def project_memories(project_id: int | None) -> list[dict[str, str]]:
+    """The project's memories for the system prompt; none when memory isn't configured."""
+    memory_service = current_app.extensions.get("memory_service")
+    if project_id is None or memory_service is None:
+        return []
+    return memory_service.prompt_memories(project_id)
+
+
 def parse_chat_payload(payload):
     if not isinstance(payload, dict):
         raise LLMError("Request body must be a JSON object.")
@@ -40,13 +48,15 @@ def parse_chat_payload(payload):
         raise LLMError("title must be a string.")
     if description is not None and not isinstance(description, str):
         raise LLMError("description must be a string.")
-    system_prompt = payload.get(
-        "system_prompt",
-        SystemPrompts.chat(
+    if "system_prompt" in payload:
+        system_prompt = payload["system_prompt"]
+    else:
+        system_prompt = SystemPrompts.chat(
             title=title.strip() if title else None,
             description=description.strip() if description else None,
-        ),
-    )
+            memories=project_memories(project_id),
+            has_project=project_id is not None,
+        )
     if system_prompt is not None and not isinstance(system_prompt, str):
         raise LLMError("system_prompt must be a string.")
     if not isinstance(history, list):

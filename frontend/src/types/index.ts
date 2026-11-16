@@ -105,6 +105,22 @@ export interface Reference extends Paper {
   createdAt: string;
 }
 
+/** A fact the chat model (or the user) saved about a project; hidden ones stay out of its prompt. */
+export interface Memory {
+  id: number;
+  topic: string;
+  content: string;
+  hidden: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryInput {
+  topic: string;
+  content: string;
+  hidden?: boolean;
+}
+
 export type ProofreadIssueType = "spelling" | "grammar" | "claim" | "style";
 
 export interface ProofreadIssue {

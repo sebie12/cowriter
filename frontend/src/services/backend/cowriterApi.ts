@@ -10,6 +10,7 @@ import type {
 import type {
   ConversationItem,
   DraftDocument,
+  Memory,
   Message,
   Paper,
   Project,
@@ -251,6 +252,27 @@ function normalizeReference(value: unknown): Reference {
   return { ...normalizePaper(value), id: value.id, createdAt: value.created_at };
 }
 
+function normalizeMemory(value: unknown): Memory {
+  if (
+    !isRecord(value)
+    || typeof value.id !== "number"
+    || typeof value.topic !== "string"
+    || typeof value.content !== "string"
+    || typeof value.hidden !== "boolean"
+    || typeof value.created_at !== "string"
+  ) {
+    throw new Error("Backend returned an invalid memory.");
+  }
+  return {
+    id: value.id,
+    topic: value.topic,
+    content: value.content,
+    hidden: value.hidden,
+    createdAt: value.created_at,
+    updatedAt: typeof value.updated_at === "string" ? value.updated_at : value.created_at,
+  };
+}
+
 const PROOFREAD_ISSUE_TYPES = new Set(["spelling", "grammar", "claim", "style"]);
 
 function normalizeProofreadIssue(value: unknown): ProofreadIssue {
@@ -431,6 +453,40 @@ export const cowriterApi: CowriterApi = {
   async deleteReference(projectId, referenceId, signal) {
     await request(
       `/api/projects/${encodeURIComponent(projectId)}/references/${encodeURIComponent(referenceId)}`,
+      { method: "DELETE", signal },
+    );
+  },
+
+  async listMemories(projectId, signal) {
+    const memories = await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/memories`,
+      { signal },
+    );
+    if (!Array.isArray(memories)) {
+      throw new Error("Backend returned an invalid memory list.");
+    }
+    return memories.map(normalizeMemory);
+  },
+
+  async createMemory(projectId, input, signal) {
+    const memory = await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/memories`,
+      { method: "POST", signal, body: JSON.stringify(input) },
+    );
+    return normalizeMemory(memory);
+  },
+
+  async updateMemory(projectId, memoryId, changes, signal) {
+    const memory = await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/memories/${encodeURIComponent(memoryId)}`,
+      { method: "PUT", signal, body: JSON.stringify(changes) },
+    );
+    return normalizeMemory(memory);
+  },
+
+  async deleteMemory(projectId, memoryId, signal) {
+    await request(
+      `/api/projects/${encodeURIComponent(projectId)}/memories/${encodeURIComponent(memoryId)}`,
       { method: "DELETE", signal },
     );
   },
