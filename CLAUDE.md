@@ -49,7 +49,11 @@ backend/.venv/bin/python -m unittest backend.tests.test_chat_route.ChatRouteTest
 backend/.venv/bin/python -m backend.evals.prepare_projects   # eval-sample-projects/{Latex/*.tar.gz,PDF/<lang>-*.pdf} -> projects/ + text/ (gitignored)
 backend/.venv/bin/python -m backend.evals.datasets check     # validate data/generated/*.jsonl (quotes/evidence must be verbatim)
 backend/.venv/bin/python -m backend.evals.validator          # review UI on 127.0.0.1:5050; verdicts go to data/validations/
+backend/.venv/bin/python -m backend.evals.runner connections [--models ID]
+backend/.venv/bin/python -m backend.evals.runner run --connection ID --model NAME [--dataset D] [--language pt] [--limit N] [--validated-only] [--judge-connection ID --judge-model NAME] [--run-dir DIR]
+backend/.venv/bin/python -m backend.evals.runner report RUN_DIR [RUN_DIR ...]   # compare runs side by side
 ```
+The runner copies the app DB into `backend/evals/runs/<run>/eval.db` (projects wiped, connections kept; gitignored) and imports `backend.app` against it, so it must run in its own process. Proofreading/autofill call their services; tool-loop and file-QA cases go through `POST /api/chat` with a throwaway project per example. Runs are resumable (same `--run-dir` skips finished examples and retries errors). File QA is only pass/fail-scored with a judge model. Scoring lives in `evals/scoring.py`.
 Validated answers override generated ones in `datasets.load_dataset`, rejected examples are dropped, and unvalidated ones are still used.
 
 No linter, formatter, frontend tests, or CI are configured — don't invent commands. `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.
