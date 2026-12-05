@@ -407,6 +407,27 @@ def load_results(run_dir: Path) -> list[dict[str, Any]]:
     return list(latest.values())
 
 
+def ollama_version(url: str | None) -> str | None:
+    """The version of the Ollama server a run uses (results can change between versions)."""
+    if not url:
+        return None
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/version", timeout=60) as response:
+            return json.loads(response.read()).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def connection_url(app, connection_id: int) -> str | None:
+    from backend.database import ProviderConnection, db
+
+    with app.app_context():
+        connection = db.session.get(ProviderConnection, connection_id)
+        return connection.endpoint_url if connection is not None and connection.provider == "ollama" else None
+
+
 def git_commit() -> str | None:
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT,
@@ -705,6 +726,7 @@ def command_run(args, log: Callable[[str], None] = print) -> int:
             "judge": {"connection": judge[0], "provider": judge[1], "model": judge[2]} if judge else None,
             "datasets": datasets, "language": args.language, "limit": args.limit,
             "validated_only": args.validated_only, "git_commit": git_commit(),
+            "ollama_version": ollama_version(args.ollama_url or connection_url(app, args.connection)),
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }, indent=2) + "\n", encoding="utf-8")
 

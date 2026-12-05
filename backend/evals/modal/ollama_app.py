@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import modal
 
 
-OLLAMA_VERSION = "0.32.15"  # keep equal to the local `ollama --version`
+OLLAMA_VERSION = "0.40.21"  # keep equal to the local `ollama --version`
 GPU = os.environ.get("COWRITER_MODAL_GPU", "L40S")
 CONTEXT = os.environ.get("COWRITER_OLLAMA_CONTEXT", "4096")
 MODELS_DIR = "/models"
