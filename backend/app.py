@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from flask import Flask, jsonify, request
+from werkzeug.exceptions import RequestEntityTooLarge
 from flask_admin.contrib.sqla import ModelView
 
 # Allow the documented `python backend/app.py` entry point to use package imports.
@@ -16,7 +17,6 @@ from backend.blueprints import (
     chat_bp,
     projects_bp,
     provider_connections_bp,
-    research_bp,
     providers_bp,
     tool_calls_bp,
 )
@@ -25,21 +25,21 @@ from backend.database.catalog import ensure_provider_catalog
 from backend.database.models import (
     AuthMethod,
     Conversation,
+    Document,
     Message,
     Project,
     Provider,
     ProviderConnection,
-    Reference,
     ToolCall,
 )
 from backend.services import (
     ChatService,
     ConversationService,
     ProofreadService,
-    OpenAlexClient,
     ToolCallService,
 )
 from backend.services.chat_history import ChatHistoryService
+from backend.services.document_store import DocumentStore
 from backend.services.project_suggestions import ProjectSuggestionService
 from backend.prompts import SystemPrompts
 from backend.services.chat_service import FollowUp
@@ -60,6 +60,8 @@ app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get(
     f"sqlite:///{default_database_path}",
 )
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = True
+MAX_UPLOAD_MEGABYTES = 50
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MEGABYTES * 1024 * 1024
 
 db.init_app(app)
 admin.init_app(app)
@@ -79,7 +81,9 @@ app.extensions["memory_service"] = MemoryService()
 app.extensions["prompt_overrides_lookup"] = project_prompt_overrides
 app.extensions["proofread_service"] = ProofreadService(app.extensions["chat_service"])
 app.extensions["project_suggestions"] = ProjectSuggestionService(app.extensions["chat_service"])
-app.extensions["research_client"] = OpenAlexClient()
+app.extensions["document_store"] = DocumentStore(
+    os.environ.get("COWRITER_DOCUMENTS_DIR") or default_database_path.parent / "documents"
+)
 
 # ===== BLUEPRINTS =====
 app.register_blueprint(provider_connections_bp)
@@ -87,7 +91,6 @@ app.register_blueprint(providers_bp)
 app.register_blueprint(auth_methods_bp)
 app.register_blueprint(chat_bp)
 app.register_blueprint(projects_bp)
-app.register_blueprint(research_bp)
 app.register_blueprint(tool_calls_bp)
 
 DEFAULT_ALLOWED_ORIGINS = {
@@ -115,6 +118,11 @@ def add_cors_headers(response):
     return response
 
 
+@app.errorhandler(RequestEntityTooLarge)
+def request_too_large(_error):
+    return jsonify({"error": f"The upload is larger than {MAX_UPLOAD_MEGABYTES} MB."}), 413
+
+
 @app.get("/api/health")
 def health():
     return jsonify({"status": "ok"})
@@ -127,7 +135,7 @@ admin.add_view(ModelView(Project, db))
 admin.add_view(ModelView(Conversation, db))
 admin.add_view(ModelView(Message, db))
 admin.add_view(ModelView(ToolCall, db))
-admin.add_view(ModelView(Reference, db))
+admin.add_view(ModelView(Document, db))
 
 if __name__ == "__main__":
     with app.app_context():

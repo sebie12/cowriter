@@ -36,9 +36,8 @@ REVIEW_SCHEMA: dict[str, Any] = {
                     "quote": {"type": "string"},
                     "explanation": {"type": "string"},
                     "suggestion": {"type": ["string", "null"]},
-                    "reference_ids": {"type": "array", "items": {"type": "integer"}},
                 },
-                "required": ["type", "quote", "explanation", "suggestion", "reference_ids"],
+                "required": ["type", "quote", "explanation", "suggestion"],
             },
         },
     },
@@ -90,7 +89,6 @@ class ProofreadService:
         model: str,
         text: str,
         description: str | None = None,
-        references: list[dict[str, Any]] | None = None,
         project_path: str | None = None,
     ) -> dict[str, Any]:
         """Return {"issues": [...], "topic": {...} | None, "essay_file": str | None, "essay_truncated": bool}.
@@ -115,7 +113,6 @@ class ProofreadService:
 
         system_prompt = SystemPrompts.proofread(
             description=description,
-            references=references or [],
             can_read_project_files=project_path is not None,
             essay=essay is not None,
         )
@@ -139,9 +136,8 @@ class ProofreadService:
         else:
             payload = self._run(self._review_with_tools(request, llm, config, project_path))
 
-        valid_reference_ids = {reference["id"] for reference in references or []}
         return {
-            "issues": locate_issues(text, payload["issues"], valid_reference_ids),
+            "issues": locate_issues(text, payload["issues"]),
             "topic": parse_topic(payload) if essay else None,
             "essay_file": essay.relative_path if essay else None,
             "essay_truncated": essay.truncated if essay else False,
@@ -292,7 +288,6 @@ def _narrow_spelling_span(
 def locate_issues(
     text: str,
     issues: list[dict[str, Any]],
-    valid_reference_ids: set[int],
 ) -> list[dict[str, Any]]:
     located: list[dict[str, Any]] = []
     next_search_by_quote: dict[str, int] = {}
@@ -317,11 +312,6 @@ def locate_issues(
             start, end = _narrow_spelling_span(text, start, end, suggestion)
         if suggestion is not None and suggestion == text[start:end]:
             suggestion = None
-        reference_ids = [
-            reference_id
-            for reference_id in issue.get("reference_ids") or ()
-            if isinstance(reference_id, int) and reference_id in valid_reference_ids
-        ]
         located.append({
             "id": f"issue-{uuid4()}",
             "type": issue_type,
@@ -330,7 +320,6 @@ def locate_issues(
             "quote": text[start:end],
             "explanation": explanation or "",
             "suggestion": suggestion,
-            "reference_ids": reference_ids,
         })
 
     located.sort(key=lambda issue: (issue["start"], issue["end"]))

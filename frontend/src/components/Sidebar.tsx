@@ -3,12 +3,12 @@ import type { Project } from "../types";
 import { handleWindowDragMouseDown } from "../services/appWindow";
 import { displayPath } from "../utils/paths";
 import { PROJECT_VIEWS, type ProjectView } from "./projectViews";
-import { BackIcon, ChatIcon, MemoryIcon, NewChatIcon, SlidersIcon, PanelIcon, PenIcon, SearchIcon, SettingsIcon } from "./ui/Icons";
+import { BackIcon, ChatIcon, MemoryIcon, NewChatIcon, SlidersIcon, PanelIcon, PenIcon, FileIcon, SettingsIcon } from "./ui/Icons";
 import { QuillMark } from "./ui/QuillMark";
 
 const VIEW_ICONS: Record<ProjectView, (size: number) => ReactNode> = {
   work: (size) => <PenIcon size={size} />,
-  research: (size) => <SearchIcon size={size} />,
+  documents: (size) => <FileIcon size={size} />,
   chat: (size) => <ChatIcon size={size} />,
   memories: (size) => <MemoryIcon size={size} />,
   instructions: (size) => <SlidersIcon size={size} />,

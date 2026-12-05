@@ -109,12 +109,12 @@ class Project(db.Model):
         passive_deletes=True,
     )
 
-    references = db.relationship(
-        "Reference",
+    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    documents = db.relationship(
+        "Document",
         back_populates="project",
         cascade="all, delete-orphan",
-        order_by=lambda: (Reference.created_at, Reference.id),
-        passive_deletes=True,
+        order_by=lambda: (Document.created_at, Document.id),
     )
 
     # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
@@ -297,13 +297,15 @@ class ToolCall(db.Model):
         }
 
 
-class Reference(db.Model):
-    __tablename__ = "references"
+class Document(db.Model):
+    """A source file the user uploaded to a project; the bytes live in the DocumentStore."""
+
+    __tablename__ = "documents"
     __table_args__ = (
         db.Index(
-            "uq_references_project_paper",
+            "uq_documents_project_sha256",
             "project_id",
-            "paper_id",
+            "sha256",
             unique=True,
         ),
     )
@@ -315,19 +317,14 @@ class Reference(db.Model):
         nullable=False,
         index=True,
     )
-    project = db.relationship("Project", back_populates="references")
+    project = db.relationship("Project", back_populates="documents")
 
-    paper_id = db.Column(db.String(100), nullable=False)
-    title = db.Column(db.String(1000), nullable=False)
-    year = db.Column(db.Integer, nullable=True)
-    authors = db.Column(db.JSON, nullable=False, default=list)
-    venue = db.Column(db.String(500), nullable=True)
-    abstract = db.Column(db.Text, nullable=True)
-    tldr = db.Column(db.Text, nullable=True)
-    url = db.Column(db.String(2048), nullable=True)
-    pdf_url = db.Column(db.String(2048), nullable=True)
-    doi = db.Column(db.String(255), nullable=True)
-    citation_count = db.Column(db.Integer, nullable=True)
+    filename = db.Column(db.String(255), nullable=False)
+    stored_name = db.Column(db.String(64), nullable=False, unique=True)
+    extension = db.Column(db.String(10), nullable=False)
+    content_type = db.Column(db.String(100), nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False)
 
     created_at = db.Column(
         db.DateTime,
@@ -335,23 +332,17 @@ class Reference(db.Model):
     )
 
     def __str__(self):
-        return self.title
+        return self.filename
 
     def to_dict(self):
         return {
             "id": self.id,
             "project_id": self.project_id,
-            "paper_id": self.paper_id,
-            "title": self.title,
-            "year": self.year,
-            "authors": list(self.authors or []),
-            "venue": self.venue,
-            "abstract": self.abstract,
-            "tldr": self.tldr,
-            "url": self.url,
-            "pdf_url": self.pdf_url,
-            "doi": self.doi,
-            "citation_count": self.citation_count,
+            "filename": self.filename,
+            "extension": self.extension,
+            "content_type": self.content_type,
+            "size_bytes": self.size_bytes,
+            "sha256": self.sha256,
             "created_at": _isoformat(self.created_at),
         }
 

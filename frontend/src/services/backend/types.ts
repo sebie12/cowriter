@@ -2,8 +2,6 @@ import type {
   ChatRequest,
   CreateProjectInput,
   DraftDocument,
-  Paper,
-  PaperSearchResult,
   Project,
   Memory,
   MemoryInput,
@@ -14,7 +12,7 @@ import type {
   ProofreadIssue,
   ProofreadRequest,
   ProofreadResult,
-  Reference,
+  ProjectDocument,
   ToolCall,
 } from "../../types";
 import type {
@@ -40,10 +38,10 @@ export interface CowriterApi {
   saveDraft(projectId: string, draft: DraftDocument | null, signal?: AbortSignal): Promise<void>;
   /** Deletes the project's chat (messages and tool calls); the next message starts a new one. */
   deleteChat(projectId: string, signal?: AbortSignal): Promise<void>;
-  searchPapers(query: string, offset: number, signal?: AbortSignal): Promise<PaperSearchResult>;
-  listReferences(projectId: string, signal?: AbortSignal): Promise<Reference[]>;
-  saveReference(projectId: string, paper: Paper, signal?: AbortSignal): Promise<Reference>;
-  deleteReference(projectId: string, referenceId: number, signal?: AbortSignal): Promise<void>;
+  listDocuments(projectId: string, signal?: AbortSignal): Promise<ProjectDocument[]>;
+  /** Uploads one file; rejects with DuplicateDocumentError when the project already has it. */
+  uploadDocument(projectId: string, file: File, signal?: AbortSignal): Promise<ProjectDocument>;
+  deleteDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<void>;
   /** Partial update of the title, writing settings and prompt overrides. */
   updateProject(projectId: string, update: ProjectUpdate, signal?: AbortSignal): Promise<Project>;
   /** The chat prompt's replaceable sections and their default text. */
@@ -81,4 +79,12 @@ export interface CowriterApi {
     attemptId: string,
     signal?: AbortSignal,
   ): Promise<OAuthConnectionStatus>;
+}
+
+/** The project already has a file with the same contents. */
+export class DuplicateDocumentError extends Error {
+  constructor(message: string, readonly existing: ProjectDocument | null) {
+    super(message);
+    this.name = "DuplicateDocumentError";
+  }
 }

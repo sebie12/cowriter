@@ -149,29 +149,14 @@ export interface ChatRequest {
   history?: Array<Pick<Message, "role" | "content">>;
 }
 
-export interface Paper {
-  paperId: string;
-  title: string;
-  year: number | null;
-  authors: string[];
-  venue: string | null;
-  abstract: string | null;
-  tldr: string | null;
-  citationCount: number | null;
-  doi: string | null;
-  url: string | null;
-  pdfUrl: string | null;
-}
-
-export interface PaperSearchResult {
-  total: number;
-  offset: number;
-  next: number | null;
-  papers: Paper[];
-}
-
-export interface Reference extends Paper {
+/** A source file the user uploaded to a project; stored raw for now. */
+export interface ProjectDocument {
   id: number;
+  filename: string;
+  /** Lower-case extension without the dot, e.g. "pdf". */
+  extension: string;
+  contentType: string;
+  sizeBytes: number;
   createdAt: string;
 }
 
@@ -201,7 +186,6 @@ export interface ProofreadIssue {
   quote: string;
   explanation: string;
   suggestion: string | null;
-  referenceIds: number[];
 }
 
 export interface ProofreadTopic {

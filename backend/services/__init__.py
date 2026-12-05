@@ -4,7 +4,6 @@ from .chat_service import ChatService
 from .conversation_service import ConversationService
 from .project_service import ProjectService
 from .proofread_service import ProofreadService
-from .openalex import OpenAlexClient
 from .tool_service import ToolCallService
 
 __all__ = [
@@ -12,6 +11,5 @@ __all__ = [
     "ConversationService",
     "ProjectService",
     "ProofreadService",
-    "OpenAlexClient",
     "ToolCallService",
 ]

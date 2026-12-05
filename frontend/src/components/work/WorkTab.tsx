@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState, type JSONContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import type { ReferencesState } from "../../hooks/useReferences";
 import type { CowriterApi } from "../../services/backend/types";
 import type { DraftDocument, Project, ProofreadIssue, ProofreadIssueType, ProofreadTopic } from "../../types";
 import type { ProviderModel } from "../../types/providers";
@@ -41,7 +40,6 @@ interface WorkTabProps {
   api: CowriterApi;
   project: Project;
   isActive: boolean;
-  references: ReferencesState;
   proofreadTarget: ProofreadTarget | null;
   modelSelection: ModelSelectionProps;
   onDraftChange: (projectId: string, draft: DraftDocument) => void;
@@ -57,7 +55,6 @@ export function WorkTab({
   api,
   project,
   isActive,
-  references,
   proofreadTarget,
   modelSelection,
   onDraftChange,
@@ -333,8 +330,6 @@ export function WorkTab({
           error={reviewError}
           activeId={activeId}
           filter={filter}
-          references={references.references}
-          hasReferences={references.references.length > 0}
           essay={essay}
           topic={topic}
           hasProjectFolder={Boolean(project.path)}

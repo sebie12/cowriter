@@ -1,15 +1,15 @@
 import { useMemories } from "../hooks/useMemories";
-import { useReferences } from "../hooks/useReferences";
+import { useDocuments } from "../hooks/useDocuments";
 import { handleWindowDragMouseDown } from "../services/appWindow";
 import type { CowriterApi } from "../services/backend/types";
 import type { DraftDocument, Project } from "../types";
 import type { ProviderModel } from "../types/providers";
 import { ChatTab } from "./chat/ChatTab";
+import { DocumentsTab } from "./documents/DocumentsTab";
 import { InstructionsTab } from "./instructions/InstructionsTab";
 import { MemoriesTab } from "./memories/MemoriesTab";
 import type { ProviderOption } from "./composer/ModelSelector";
 import type { ProjectView } from "./projectViews";
-import { ResearchTab } from "./research/ResearchTab";
 import { WorkTab, type ProofreadTarget } from "./work/WorkTab";
 
 interface WorkspaceProps {
@@ -59,7 +59,7 @@ export function Workspace({
   onProjectUpdated,
   onOpenSettings,
 }: WorkspaceProps) {
-  const references = useReferences(api, project.id);
+  const documents = useDocuments(api, project.id);
   const memories = useMemories(api, project.id, activeView === "memories");
 
   const composer = {
@@ -96,7 +96,6 @@ export function Workspace({
             api={api}
             project={project}
             isActive={activeView === "work"}
-            references={references}
             proofreadTarget={proofreadTarget}
             modelSelection={{
               providers,
@@ -111,7 +110,7 @@ export function Workspace({
             }}
             onDraftChange={onDraftChange}
           />
-          <ResearchTab api={api} isActive={activeView === "research"} references={references} />
+          <DocumentsTab isActive={activeView === "documents"} documents={documents} />
           <ChatTab
             project={project}
             isActive={activeView === "chat"}

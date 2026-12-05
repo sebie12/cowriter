@@ -91,7 +91,6 @@ class SystemPrompts:
     @staticmethod
     def proofread(
         description: str | None = None,
-        references: list[dict] | None = None,
         can_read_project_files: bool = False,
         essay: bool = False,
     ):
@@ -101,30 +100,12 @@ class SystemPrompts:
             "Report these issue types:\n"
             "- spelling: a misspelled word.\n"
             "- grammar: a grammatical error (agreement, tense, punctuation that changes meaning).\n"
-            "- claim: a factual claim that is false, that is not supported by the saved references, "
-            "or that contradicts the writer's essay. Cite the ids of the references that contradict "
-            "or relate to it in reference_ids.\n"
+            "- claim: a factual claim that is false, that needs a citation, "
+            "or that contradicts the writer's essay.\n"
             "- style: wording that is unclear, wordy, or does not fit the project instructions.",
         ]
         if description:
             sections.append(f"Project instructions:\n{description.strip()}")
-        if references:
-            lines = []
-            for reference in references:
-                authors = ", ".join(reference.get("authors") or [])
-                summary = reference.get("tldr") or (reference.get("abstract") or "")[:600]
-                year = reference.get("year") or "n.d."
-                lines.append(
-                    f"[id={reference['id']}] {reference['title']} ({year})"
-                    + (f" by {authors}" if authors else "")
-                    + (f"\n  Summary: {summary}" if summary else "")
-                )
-            sections.append("Saved references:\n" + "\n".join(lines))
-        else:
-            sections.append(
-                "The writer has not saved any references yet. Only flag claims that are clearly false "
-                "or that need a citation, and leave reference_ids empty."
-            )
         if essay:
             sections.append(
                 "The user message also contains the writer's essay. The draft is new writing for that "
@@ -148,8 +129,7 @@ class SystemPrompts:
             "{" + topic_field + '"issues": [{"type": "spelling|grammar|claim|style", '
             '"quote": "<exact text copied from the draft>", '
             '"explanation": "<one or two sentences>", '
-            '"suggestion": "<replacement text for the quote, or null>", '
-            '"reference_ids": [<ids>]}]}\n'
+            '"suggestion": "<replacement text for the quote, or null>"}]}\n'
             "The quote must be copied character for character from the draft and be as short as "
             "possible (only the misspelled word for spelling, a clause or sentence for claims). "
             "The suggestion replaces the whole quote, so it must be the complete corrected text "

@@ -1,0 +1,172 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from flask import Flask, jsonify
+from werkzeug.exceptions import RequestEntityTooLarge
+
+from backend.blueprints.projects import projects_bp
+from backend.database import Document, Project, db
+from backend.services.document_store import DocumentStore, display_filename
+
+PDF_BYTES = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+
+
+class DocumentRouteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = Flask(__name__)
+        cls.app.config.update(
+            SQLALCHEMY_DATABASE_URI="sqlite:///:memory:",
+            SQLALCHEMY_TRACK_MODIFICATIONS=False,
+            TESTING=True,
+            MAX_CONTENT_LENGTH=64 * 1024,
+        )
+        db.init_app(cls.app)
+        cls.app.register_blueprint(projects_bp)
+
+        @cls.app.errorhandler(RequestEntityTooLarge)
+        def too_large(_error):
+            return jsonify({"error": "too large"}), 413
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.app.extensions["document_store"] = DocumentStore(self.root)
+        with self.app.app_context():
+            db.drop_all()
+            db.create_all()
+            project = Project(name="Thesis")
+            db.session.add(project)
+            db.session.commit()
+            self.project_id = project.id
+        self.client = self.app.test_client()
+
+    def upload(self, data, filename, project_id=None):
+        return self.client.post(
+            f"/api/projects/{project_id or self.project_id}/documents",
+            data={"file": (io.BytesIO(data), filename)},
+            content_type="multipart/form-data",
+        )
+
+    def stored_files(self, project_id=None):
+        directory = self.root / str(project_id or self.project_id)
+        return sorted(path.name for path in directory.iterdir()) if directory.exists() else []
+
+    def test_uploads_lists_and_deletes_documents(self):
+        created = self.upload(PDF_BYTES, "Smith 2020.pdf")
+        self.assertEqual(created.status_code, 201, created.get_json())
+        document = created.get_json()
+        self.assertEqual(document["filename"], "Smith 2020.pdf")
+        self.assertEqual(document["extension"], "pdf")
+        self.assertEqual(document["content_type"], "application/pdf")
+        self.assertEqual(document["size_bytes"], len(PDF_BYTES))
+        self.assertNotIn("stored_name", document)
+        self.assertIsNotNone(document["created_at"])
+
+        files = self.stored_files()
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith(".pdf"))
+        self.assertEqual((self.root / str(self.project_id) / files[0]).read_bytes(), PDF_BYTES)
+
+        listed = self.client.get(f"/api/projects/{self.project_id}/documents").get_json()
+        self.assertEqual([item["id"] for item in listed], [document["id"]])
+
+        deleted = self.client.delete(f"/api/projects/{self.project_id}/documents/{document['id']}")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.client.get(f"/api/projects/{self.project_id}/documents").get_json(), [])
+        self.assertEqual(self.stored_files(), [])
+
+    def test_accepts_plain_text_types(self):
+        for name in ("notes.txt", "README.md", "essay.tex"):
+            response = self.upload(f"content of {name}".encode(), name)
+            self.assertEqual(response.status_code, 201, response.get_json())
+        response = self.upload(b"PK\x03\x04rest-of-zip", "paper.docx")
+        self.assertEqual(response.status_code, 201, response.get_json())
+
+    def test_duplicate_upload_returns_conflict_and_keeps_one_copy(self):
+        first = self.upload(PDF_BYTES, "a.pdf").get_json()
+        duplicate = self.upload(PDF_BYTES, "renamed.pdf")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.get_json()["document"]["id"], first["id"])
+        self.assertEqual(len(self.stored_files()), 1)
+
+    def test_rejects_unsupported_or_disguised_files(self):
+        for data, name in (
+            (b"MZ\x90\x00binary", "tool.exe"),
+            (b"MZ\x90\x00binary", "tool.pdf"),
+            (b"not a zip", "paper.docx"),
+            (b"", "empty.txt"),
+            (b"data", ""),
+        ):
+            response = self.upload(data, name)
+            self.assertEqual(response.status_code, 400, name)
+            self.assertIn("error", response.get_json())
+        self.assertEqual(self.stored_files(), [])
+
+    def test_missing_file_field_returns_400(self):
+        response = self.client.post(
+            f"/api/projects/{self.project_id}/documents",
+            data={"other": "x"},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_unknown_project_returns_404(self):
+        self.assertEqual(self.upload(PDF_BYTES, "a.pdf", project_id=999).status_code, 404)
+        self.assertEqual(self.client.get("/api/projects/999/documents").status_code, 404)
+
+    def test_oversized_upload_returns_413(self):
+        response = self.upload(b"x" * (128 * 1024), "big.txt")
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(self.stored_files(), [])
+
+    def test_delete_checks_project_ownership(self):
+        document_id = self.upload(PDF_BYTES, "a.pdf").get_json()["id"]
+        with self.app.app_context():
+            other = Project(name="Other")
+            db.session.add(other)
+            db.session.commit()
+            other_id = other.id
+        response = self.client.delete(f"/api/projects/{other_id}/documents/{document_id}")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(len(self.stored_files()), 1)
+
+    def test_deleting_project_removes_documents_and_files(self):
+        self.upload(PDF_BYTES, "a.pdf")
+        self.assertEqual(self.client.delete(f"/api/projects/{self.project_id}").status_code, 200)
+        with self.app.app_context():
+            self.assertEqual(Document.query.count(), 0)
+        self.assertFalse((self.root / str(self.project_id)).exists())
+
+    def test_saves_draft(self):
+        draft = {"type": "doc", "content": [{"type": "paragraph"}]}
+        response = self.client.put(f"/api/projects/{self.project_id}/draft", json={"draft": draft})
+        self.assertEqual(response.status_code, 200)
+        project = self.client.get(f"/api/projects/{self.project_id}").get_json()
+        self.assertEqual(project["draft"], draft)
+
+    def test_rejects_invalid_draft(self):
+        response = self.client.put(f"/api/projects/{self.project_id}/draft", json={"draft": "text"})
+        self.assertEqual(response.status_code, 400)
+        response = self.client.put(f"/api/projects/{self.project_id}/draft", json={})
+        self.assertEqual(response.status_code, 400)
+
+
+class DisplayFilenameTests(unittest.TestCase):
+    def test_strips_directories_and_control_characters(self):
+        self.assertEqual(display_filename("../../etc/passwd.txt"), "passwd.txt")
+        self.assertEqual(display_filename("C:\\Users\\me\\paper.pdf"), "paper.pdf")
+        self.assertEqual(display_filename("bad\x00name.md"), "badname.md")
+        self.assertEqual(display_filename(None), "")
+
+    def test_truncates_long_names_keeping_extension(self):
+        name = display_filename("a" * 400 + ".pdf")
+        self.assertEqual(len(name), 255)
+        self.assertTrue(name.endswith(".pdf"))
+
+
+if __name__ == "__main__":
+    unittest.main()
