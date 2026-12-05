@@ -116,6 +116,7 @@ class OpenAIProviderTests(unittest.TestCase):
                 },
             ],
             "stream": True,
+            "stream_options": {"include_usage": True},
         })
         self.assertEqual(clients[0].options["timeout"], 120.0)
 

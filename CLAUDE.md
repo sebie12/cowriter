@@ -54,6 +54,7 @@ backend/.venv/bin/python -m backend.evals.runner run --connection ID --model NAM
 backend/.venv/bin/python -m backend.evals.runner report RUN_DIR [RUN_DIR ...]   # compare runs side by side
 ```
 The runner copies the app DB into `backend/evals/runs/<run>/eval.db` (projects wiped, connections kept; gitignored) and imports `backend.app` against it, so it must run in its own process. Proofreading/autofill call their services; tool-loop and file-QA cases go through `POST /api/chat` with a throwaway project per example. Runs are resumable (same `--run-dir` skips finished examples and retries errors). File QA is only pass/fail-scored with a judge model. Scoring lives in `evals/scoring.py`.
+- Providers report each call's tokens and timings through `llm/usage.py` (`report_usage`; nothing in the app listens, the runner does via `listen`). Ollama gives server-side input/generation/load times but leaves thinking out of its token counts, so thinking time is derived from `total_duration`; OpenAI streams request `stream_options.include_usage`.
 Validated answers override generated ones in `datasets.load_dataset`, rejected examples are dropped, and unvalidated ones are still used.
 
 No linter, formatter, frontend tests, or CI are configured — don't invent commands. `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.

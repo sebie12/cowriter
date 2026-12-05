@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import ollama
 
 from backend.auth.connections import ProviderConnectionError, ProviderConnectionResult, ProviderConnector
+from backend.llm.usage import Stopwatch, ollama_usage, report_usage
 from backend.llm import (
     ChatRequest,
     ChatResult,
@@ -207,6 +208,7 @@ class OllamaProvider:
             messages.append({"role": "system", "content": request.system_prompt})
         messages.extend(request.model_messages())
 
+        stopwatch = Stopwatch()
         try:
             with self.client_factory(
                 host=normalized_url,
@@ -222,11 +224,16 @@ class OllamaProvider:
                     **_context_options(request),
                 )
                 has_content = False
+                last_chunk = None
+                thinking_chunks = 0
                 for chunk in response:
+                    last_chunk = chunk
+                    thinking_chunks += bool(getattr(chunk.message, "thinking", None))
                     content = chunk.message.content
                     if isinstance(content, str) and content:
                         if content.strip():
                             has_content = True
+                            stopwatch.first_token()
                         yield content
         except ollama.ResponseError as error:
             if error.status_code == 404:
@@ -239,6 +246,11 @@ class OllamaProvider:
 
         if not has_content:
             raise LLMError("Ollama returned an empty response.", 502)
+        # The final chunk carries Ollama's token counts and timings.
+        report_usage(ollama_usage(
+            last_chunk, model=request.model, kind="stream", stopwatch=stopwatch,
+            thinking_chunks=thinking_chunks,
+        ))
 
     def complete_chat(
         self,
@@ -270,6 +282,7 @@ class OllamaProvider:
             converted.pop("tool_call_id", None)
             ollama_messages.append(converted)
 
+        stopwatch = Stopwatch()
         try:
             with self.client_factory(
                 host=normalized_url,
@@ -306,6 +319,7 @@ class OllamaProvider:
         content = response.message.content or ""
         if not content.strip() and not tool_calls:
             raise LLMError("Ollama returned an empty response.", 502)
+        report_usage(ollama_usage(response, model=request.model, kind="complete", stopwatch=stopwatch))
         return ModelTurn(content=content, tool_calls=tool_calls)
 
 
