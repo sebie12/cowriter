@@ -4,6 +4,8 @@
     python -m backend.evals.runner connections --models 2           # ...and the models of one
     python -m backend.evals.runner run --connection 2 --model qwen3:8b [--dataset proofreading]
         [--language pt] [--limit 10] [--validated-only] [--judge-connection 1 --judge-model gpt-5-mini]
+    python -m backend.evals.runner run --ollama-url http://127.0.0.1:11435 --model gemma4:31b   # e.g. Modal proxy
+    python -m backend.evals.runner bench --ollama-url URL --model a --model b [run options]   # one run per model
     python -m backend.evals.runner report backend/evals/runs/<run> [<other run> ...]
 
 Proofreading and autofill call their services directly. Chat cases (tool loop, file QA) go
@@ -598,6 +600,36 @@ def format_report(runs: list[tuple[str, dict[str, Any]]]) -> str:
 # ---------------------------------------------------------------- commands
 
 
+def ollama_connection(app, url: str) -> int:
+    """Add (once) a connection to the Ollama server at ``url`` in the eval database copy.
+
+    Lets a run target another Ollama, such as the Modal proxy, without changing the app's own
+    connections. Cowriter only accepts Ollama on this computer, so the URL must be a loopback one.
+    """
+    from backend.auth.providers.Ollama import normalize_ollama_server_url
+    from backend.database import ProviderConnection, db
+    from backend.auth.connections import ProviderConnectionError
+
+    try:
+        url = normalize_ollama_server_url(url)
+    except ProviderConnectionError as error:
+        raise SystemExit(f"--ollama-url: {error}")
+    with app.app_context():
+        existing = ProviderConnection.query.filter_by(provider="ollama", endpoint_url=url).first()
+        if existing is not None:
+            return existing.id
+        template = ProviderConnection.query.filter_by(provider="ollama").first()
+        if template is None:
+            raise SystemExit("--ollama-url needs an Ollama connection in Cowriter to copy; connect Ollama once first.")
+        connection = ProviderConnection(
+            provider="ollama", account_id=f"eval:{url}", account_label=f"Ollama at {url} (eval)",
+            endpoint_url=url, status="connected", auth_method_id=template.auth_method_id,
+        )
+        db.session.add(connection)
+        db.session.commit()
+        return connection.id
+
+
 def resolve_connection(app, connection_id: int) -> str:
     from backend.database import ProviderConnection, db
 
@@ -632,6 +664,8 @@ def command_run(args, log: Callable[[str], None] = print) -> int:
     )).resolve()
     database = prepare_database(run_dir)
     app = load_app(database)
+    if args.ollama_url:
+        args.connection = ollama_connection(app, args.ollama_url)
     provider = resolve_connection(app, args.connection)
     judge = None
     if args.judge_connection is not None:
@@ -645,6 +679,7 @@ def command_run(args, log: Callable[[str], None] = print) -> int:
     if not meta_path.exists():
         meta_path.write_text(json.dumps({
             "connection": args.connection, "provider": provider, "model": args.model,
+            "ollama_url": args.ollama_url,
             "judge": {"connection": judge[0], "provider": judge[1], "model": judge[2]} if judge else None,
             "datasets": datasets, "language": args.language, "limit": args.limit,
             "validated_only": args.validated_only, "git_commit": git_commit(),
@@ -695,6 +730,42 @@ def command_run(args, log: Callable[[str], None] = print) -> int:
     return 0
 
 
+def bench_run_args(args, model: str, run_dir: Path) -> list[str]:
+    """The ``run`` arguments for one model of a bench (every bench option except the models)."""
+    argv = ["run", "--model", model, "--run-dir", str(run_dir)]
+    argv += ["--ollama-url", args.ollama_url] if args.ollama_url else ["--connection", str(args.connection)]
+    for dataset in args.dataset or []:
+        argv += ["--dataset", dataset]
+    for example_id in args.id or []:
+        argv += ["--id", example_id]
+    for flag, value in (("--language", args.language), ("--limit", args.limit),
+                        ("--judge-connection", args.judge_connection), ("--judge-model", args.judge_model)):
+        if value is not None:
+            argv += [flag, str(value)]
+    if args.validated_only:
+        argv.append("--validated-only")
+    return argv
+
+
+def command_bench(args) -> int:
+    """Run several models one after another (each in its own process), then compare them."""
+    bench_dir = (Path(args.run_dir) if args.run_dir else RUNS_DIR / (
+        "bench-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+    )).resolve()
+    run_dirs = [bench_dir / slug(model) for model in args.model]
+    for model, run_dir in zip(args.model, run_dirs):
+        print(f"\n=== {model} ===", flush=True)
+        # A fresh process per model: the app is imported once per process against one database.
+        code = subprocess.call([sys.executable, "-m", "backend.evals.runner", *bench_run_args(args, model, run_dir)], cwd=REPO_ROOT)
+        if code != 0:
+            print(f"{model}: run exited with {code}; continuing with the next model.", file=sys.stderr)
+    finished = [str(d) for d in run_dirs if (d / "results.jsonl").exists()]
+    if not finished:
+        return 1
+    print()
+    return command_report(argparse.Namespace(runs=finished))
+
+
 def command_report(args) -> int:
     runs = []
     for folder in args.runs:
@@ -716,17 +787,28 @@ def build_parser() -> argparse.ArgumentParser:
     connections = commands.add_parser("connections", help="list provider connections")
     connections.add_argument("--models", type=int, metavar="CONNECTION_ID", help="also list this connection's models")
 
-    run = commands.add_parser("run", help="run examples through a model and score them")
-    run.add_argument("--connection", type=int, required=True, help="provider connection id")
-    run.add_argument("--model", required=True)
-    run.add_argument("--dataset", action="append", choices=ds.DATASETS, help="repeatable; default all")
-    run.add_argument("--language", choices=sorted(ds.LANGUAGES))
-    run.add_argument("--limit", type=int, help="at most this many examples per dataset (validated first)")
-    run.add_argument("--validated-only", action="store_true", help="skip examples nobody has validated")
-    run.add_argument("--id", action="append", help="run only these example ids (repeatable)")
-    run.add_argument("--judge-connection", type=int, help="connection used to grade file QA answers")
-    run.add_argument("--judge-model")
-    run.add_argument("--run-dir", help="resume or name a run folder (default: runs/<time>-<model>)")
+    def add_run_options(command: argparse.ArgumentParser, *, bench: bool) -> None:
+        target = command.add_mutually_exclusive_group(required=True)
+        target.add_argument("--connection", type=int, help="provider connection id")
+        target.add_argument("--ollama-url", help="use the Ollama server at this loopback URL (e.g. the Modal proxy)")
+        if bench:
+            command.add_argument("--model", action="append", required=True, help="repeatable: the models to compare")
+        else:
+            command.add_argument("--model", required=True)
+        command.add_argument("--dataset", action="append", choices=ds.DATASETS, help="repeatable; default all")
+        command.add_argument("--language", choices=sorted(ds.LANGUAGES))
+        command.add_argument("--limit", type=int, help="at most this many examples per dataset (validated first)")
+        command.add_argument("--validated-only", action="store_true", help="skip examples nobody has validated")
+        command.add_argument("--id", action="append", help="run only these example ids (repeatable)")
+        command.add_argument("--judge-connection", type=int, help="connection used to grade file QA answers")
+        command.add_argument("--judge-model")
+        command.add_argument("--run-dir", help=(
+            "resume or name the bench folder; each model runs in <dir>/<model> (default: runs/bench-<time>)" if bench
+            else "resume or name a run folder (default: runs/<time>-<model>)"
+        ))
+
+    add_run_options(commands.add_parser("run", help="run examples through a model and score them"), bench=False)
+    add_run_options(commands.add_parser("bench", help="run several models in turn and compare them"), bench=True)
 
     report = commands.add_parser("report", help="print and compare run summaries")
     report.add_argument("runs", nargs="+", help="run folders")
@@ -735,7 +817,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return {"connections": command_connections, "run": command_run, "report": command_report}[args.command](args)
+    commands = {"connections": command_connections, "run": command_run, "bench": command_bench, "report": command_report}
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":
