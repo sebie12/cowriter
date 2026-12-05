@@ -72,6 +72,19 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 401)
 
 
+class TokenReloadTests(unittest.TestCase):
+    def test_reloads_the_token_from_env_only_when_asked(self):
+        env = {"MODAL_PROXY_KEY": "wk-new", "MODAL_PROXY_SECRET": "ws-new"}
+        with unittest.mock.patch("backend.evals.modal.proxy.load_env", return_value=env), \
+             unittest.mock.patch.dict("os.environ", {}, clear=True):
+            fixed = Upstream("https://x.modal.run", "wk-old", "ws-old")
+            fixed.refresh()
+            self.assertEqual(fixed.headers["Modal-Key"], "wk-old")
+            live = Upstream("https://x.modal.run", "wk-old", "ws-old", reload_env=True)
+            live.refresh()
+            self.assertEqual(live.headers, {"Modal-Key": "wk-new", "Modal-Secret": "ws-new"})
+
+
 class EnvFileTests(unittest.TestCase):
     def test_reads_values_skipping_comments_and_quotes(self):
         import tempfile

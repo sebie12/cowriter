@@ -15,6 +15,7 @@ import io
 import json
 import os
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -54,6 +55,7 @@ SUGGESTED_MODELS = {
 # The one number per dataset shown in the runs table.
 HEADLINE = {"proofreading": "f1", "autofill": "pass_rate", "tool_loop": "pass_rate", "file_qa": "correct"}
 LOG_LINES = 400
+PROXY_LOG = runner.RUNS_DIR / "modal-proxy.log"
 
 
 # ---------------------------------------------------------------- helpers
@@ -268,7 +270,32 @@ class Backends:
         self._modal_models = None
 
     def proxy_running(self) -> bool:
-        return reachable(PROXY_URL)
+        """Whether something listens on the proxy port (no request reaches Modal)."""
+        try:
+            with socket.create_connection(("127.0.0.1", PROXY_PORT), timeout=1):
+                return True
+        except OSError:
+            return False
+
+    def check_token(self, job: Job) -> None:
+        """Fail fast on a rejected token: Modal checks it before starting a container, so a bad
+        token answers 401 at once, while a good one just starts the container (the warm-up follows)."""
+        try:
+            http_json(PROXY_URL + "/api/version", timeout=10)
+        except urllib.error.HTTPError as error:
+            body = error.read().decode(errors="replace")
+            if error.code == 401:
+                raise RuntimeError(
+                    "Modal rejected the proxy token (" + body.strip() + "). Create a new one under Modal > "
+                    "Settings > Proxy Auth Tokens in the workspace that owns the server, and put it in .env as "
+                    "MODAL_PROXY_KEY/MODAL_PROXY_SECRET; the proxy picks it up without a restart."
+                )
+            raise RuntimeError(f"The Modal server answered {error.code}: {body[:300]}")
+        except (TimeoutError, socket.timeout):
+            pass  # authorized; the GPU container is starting
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, (TimeoutError, socket.timeout)):
+                raise RuntimeError(f"Could not reach the Modal server through the proxy: {error.reason}")
 
     def ensure_proxy(self, job: Job) -> None:
         with self.proxy_lock:
@@ -279,17 +306,20 @@ class Backends:
             if not self.modal_token_set():
                 raise RuntimeError("MODAL_PROXY_KEY/MODAL_PROXY_SECRET are not set in .env.")
             job.write(f"Starting the Modal proxy on {PROXY_URL}...")
-            self.proxy = subprocess.Popen(
-                [sys.executable, "-m", "backend.evals.modal.proxy", "--port", str(PROXY_PORT)],
-                cwd=REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-            )
+            PROXY_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with PROXY_LOG.open("a", encoding="utf-8") as log:
+                self.proxy = subprocess.Popen(
+                    [sys.executable, "-m", "backend.evals.modal.proxy", "--port", str(PROXY_PORT)],
+                    cwd=REPO_ROOT, stdout=log, stderr=log, start_new_session=True,
+                )
             for _ in range(40):
                 if self.proxy_running():
                     return
                 if self.proxy.poll() is not None:
-                    raise RuntimeError("The Modal proxy exited at start; run it by hand to see why.")
+                    tail = PROXY_LOG.read_text(encoding="utf-8").strip().splitlines()[-5:]
+                    raise RuntimeError("The Modal proxy exited at start:\n" + "\n".join(tail))
                 time.sleep(0.25)
-            raise RuntimeError("The Modal proxy did not start.")
+            raise RuntimeError(f"The Modal proxy did not start; see {PROXY_LOG}.")
 
     def warm(self, job: Job, model: str) -> None:
         """Start the GPU container and load the model, so the first example doesn't time out."""
@@ -726,6 +756,7 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
                     job.run_process(["ollama", "pull", model])
                 return
             backends.ensure_proxy(job)
+            backends.check_token(job)
             if model_key(model) not in {model_key(m) for m in backends.modal_models(refresh=True)}:
                 job.write(f"{model} is not in the Modal volume; downloading it there first (CPU only).")
                 pull_step([model])(job)

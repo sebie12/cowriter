@@ -1,5 +1,7 @@
 import csv
 import io
+import unittest.mock
+import urllib.error
 import json
 import tempfile
 import unittest
@@ -113,6 +115,32 @@ class DashboardTests(unittest.TestCase):
             response = self.client.post("/api/jobs", json=body)
             self.assertEqual(response.status_code, 400)
             self.assertIn("error", response.get_json())
+
+
+class TokenCheckTests(unittest.TestCase):
+    def check(self, error):
+        backends = dashboard.Backends()
+        job = dashboard.Job("run", "modal", "x", [])
+        with unittest.mock.patch.object(dashboard, "http_json", side_effect=error):
+            backends.check_token(job)
+
+    def test_rejected_token_gives_a_clear_error(self):
+        error = urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b"modal-http: invalid credentials"))
+        with self.assertRaises(RuntimeError) as caught:
+            self.check(error)
+        self.assertIn("Modal rejected the proxy token", str(caught.exception))
+
+    def test_a_timeout_means_the_container_is_starting(self):
+        self.check(urllib.error.URLError(TimeoutError("timed out")))
+        self.check(TimeoutError("timed out"))
+
+    def test_proxy_running_checks_the_local_port_only(self):
+        import socket
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            with unittest.mock.patch.object(dashboard, "PROXY_PORT", server.getsockname()[1]):
+                self.assertTrue(dashboard.Backends().proxy_running())
 
 
 class HelperTests(unittest.TestCase):
