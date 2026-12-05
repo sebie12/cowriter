@@ -187,50 +187,26 @@ Request: `{ "draft": { "type": "doc", ... } | null }`, the TipTap/ProseMirror JS
 
 Response: `200` with `{ "draft", "updated_at" }`. `400` if `draft` is missing or not a `doc` node, `413` if the body is larger than 2 MB, `404` for an unknown project.
 
-### Search papers
+### Project documents
 
 ```text
-GET /api/research/search?q=<query>&offset=<n>
+GET    /api/projects/:projectId/documents
+POST   /api/projects/:projectId/documents
+DELETE /api/projects/:projectId/documents/:documentId
 ```
 
-Proxies the OpenAlex works search (`https://api.openalex.org/works?search=…`, 20 results per page). `offset` is rounded down to a page boundary, and OpenAlex only pages through the first 10,000 results. The backend sends `OPENALEX_API_KEY` as `api_key` when that variable is set. Without a key, requests share a small free daily budget per IP address. OpenAlex returns abstracts as an inverted index, which the backend turns back into text. OpenAlex has no TLDRs, so `tldr` is always `null`.
+Source files the user uploads to a project (papers, notes). They are stored raw: nothing is extracted or sent to a model yet. Retrieval over them is still being designed.
 
-Response:
+A document is `{ "id", "project_id", "filename", "extension", "content_type", "size_bytes", "sha256", "created_at" }`. `filename` is the client's file name reduced to a display base name. `extension` is lower-case and has no dot.
 
-```json
-{
-  "total": 1234,
-  "offset": 0,
-  "next": 20,
-  "papers": [
-    {
-      "paper_id": "W2741809807",
-      "title": "Attention Is All You Need",
-      "year": 2017,
-      "authors": ["Ashish Vaswani", "Noam Shazeer"],
-      "venue": "Neural Information Processing Systems",
-      "abstract": "...",
-      "tldr": null,
-      "citation_count": 100000,
-      "doi": "10.48550/arXiv.1706.03762",
-      "url": "https://openalex.org/W2741809807",
-      "pdf_url": "https://arxiv.org/pdf/1706.03762"
-    }
-  ]
-}
-```
+`POST` takes `multipart/form-data` with the file in the `file` field and returns `201` with the document. Allowed types are `.pdf`, `.docx`, `.tex`, `.txt` and `.md`. PDF and DOCX files must also start with their file signature (`%PDF-`, or the `PK` zip header). Errors:
+- `400` for a missing or empty file, an unsupported extension, or a signature mismatch.
+- `409` with `{ "error", "document" }` when the project already has a file with the same SHA-256. The upload is discarded.
+- `413` when the request is larger than 50 MB (Flask `MAX_CONTENT_LENGTH`).
 
-`next` is `null` on the last page. Errors: `400` for an empty or over-300-character query or an invalid offset, `429` when OpenAlex rate-limits, and `502` when it is unreachable.
+`DELETE` returns `204`, or `404` if the document belongs to another project.
 
-### Saved references
-
-```text
-GET    /api/projects/:projectId/references
-POST   /api/projects/:projectId/references
-DELETE /api/projects/:projectId/references/:referenceId
-```
-
-A reference is a paper (the same fields as a search result) plus `id`, `project_id` and `created_at`. `POST` takes a paper object and returns `201` with the reference. It returns `409` with `{ "error", "reference" }` if that `paper_id` is already saved for the project. `DELETE` returns `204`, or `404` if the reference belongs to another project. References are deleted along with their project.
+Files are stored at `<documents dir>/<project_id>/<uuid><ext>`. The documents dir defaults to `<repo>/instance/documents/` and can be overridden with `COWRITER_DOCUMENTS_DIR`. The client's file name is never used on disk. Deleting a document removes its file, and deleting a project removes its documents and its folder.
 
 ### Project memories
 
@@ -253,7 +229,6 @@ Request: `{ "connection_id": 1, "provider": "ollama", "model": "qwen3:8b", "text
 
 The selected model reviews `text` using:
 - the project's writing instructions
-- its saved references (title, authors, year, and TLDR or abstract excerpt)
 - the project's files, via the read-only MCP tools, when the project has a folder. These tool calls are not recorded in the chat history.
 - the project's essay, when the project has a folder. The backend picks the `.tex` file that contains `\begin{document}` (or the largest `.tex` file), inlines its `\input`/`\include` chapters (skipping preambles and anything outside the folder), converts it to plain text with pandoc, and caps it at 24,000 characters. The essay is placed in the user message, followed by an instruction to check the draft sentence by sentence and report contradictions as `claim` issues.
 
@@ -274,14 +249,13 @@ Response:
       "end": 3,
       "quote": "teh",
       "explanation": "Misspelling of “the”.",
-      "suggestion": "the",
-      "reference_ids": []
+      "suggestion": "the"
     }
   ]
 }
 ```
 
-`essay_file` is the project-relative essay the draft was compared with (`null` when there is no folder or no `.tex` file), and `essay_truncated` says whether it was cut. With an essay, the model also judges whether the draft is about the essay's topic at all: `topic.on_topic` is `false` only when the draft has nothing to do with it (a new angle or section of the same subject counts as on topic). The schema then asks for `topic` before `issues`. `topic` is `null` without an essay, or when the model gives no readable verdict (the review doesn't fail over it); the Feedback panel shows an "Off topic" note when it is `false`. For Ollama, the request sets `num_ctx` to fit the prompt (about 3 characters per token plus 2,048 tokens for the answer, between 4,096 and 32,768). `suggestion` is replacement text for `quote`, or `null`. `reference_ids` only contains ids of the project's saved references. Errors: `400` for validation, `413` for drafts over 60,000 characters, provider errors with their own status, and `502` when the model's reply is not valid JSON.
+`essay_file` is the project-relative essay the draft was compared with (`null` when there is no folder or no `.tex` file), and `essay_truncated` says whether it was cut. With an essay, the model also judges whether the draft is about the essay's topic at all: `topic.on_topic` is `false` only when the draft has nothing to do with it (a new angle or section of the same subject counts as on topic). The schema then asks for `topic` before `issues`. `topic` is `null` without an essay, or when the model gives no readable verdict (the review doesn't fail over it); the Feedback panel shows an "Off topic" note when it is `false`. For Ollama, the request sets `num_ctx` to fit the prompt (about 3 characters per token plus 2,048 tokens for the answer, between 4,096 and 32,768). `suggestion` is replacement text for `quote`, or `null`. Errors: `400` for validation, `413` for drafts over 60,000 characters, provider errors with their own status, and `502` when the model's reply is not valid JSON.
 
 The frontend builds `text` by joining text blocks with a blank line (`"\n\n"`), the same way as ProseMirror `textBetween`, and maps the offsets back to editor positions. The editor is read-only while a review runs.
 
@@ -668,7 +642,7 @@ The following Harness experiences were not preserved because the existing Cowrit
 - Durable conversation history, including message append/update (projects themselves are persisted).
 - Conversation search, rename, delete, fork, and archive.
 - History pagination for long conversations.
-- Image or document attachments.
+- Image or document attachments in chat messages.
 - Server-provided citations, structured writing artifacts, reasoning sections, token usage, or finish reasons.
 - Message feedback persistence.
 - Server-side cancellation confirmation. Client cancellation is available now through request abort.

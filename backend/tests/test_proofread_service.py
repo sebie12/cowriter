@@ -6,7 +6,7 @@ from pathlib import Path
 from flask import Flask
 
 from backend.blueprints.projects import projects_bp
-from backend.database import Project, Reference, db
+from backend.database import Project, db
 from backend.llm.contracts import ChatResult, LLMError, ModelTurn, ToolCall
 from backend.services.proofread_service import (
     REVIEW_SCHEMA,
@@ -59,40 +59,38 @@ class ProofreadParsingTests(unittest.TestCase):
         issues = locate_issues(
             text,
             [
-                {"type": "claim", "quote": "Water boils at 50 degrees", "explanation": "False.", "reference_ids": [1, 99, "x"]},
+                {"type": "claim", "quote": "Water boils at 50 degrees", "explanation": "False."},
                 {"type": "spelling", "quote": "Teh", "suggestion": "The"},
                 {"type": "spelling", "quote": "not in text"},
                 {"type": "unknown", "quote": "cat"},
             ],
-            valid_reference_ids={1},
         )
         self.assertEqual([issue["type"] for issue in issues], ["spelling", "claim"])
         spelling, claim = issues
         self.assertEqual((spelling["start"], spelling["end"]), (0, 3))
         self.assertEqual(spelling["suggestion"], "The")
         self.assertEqual(text[claim["start"]:claim["end"]], "Water boils at 50 degrees")
-        self.assertEqual(claim["reference_ids"], [1])
+        self.assertNotIn("reference_ids", claim)
 
     def test_repeated_quotes_map_in_order(self):
         text = "recieve this and recieve that"
         issues = locate_issues(
             text,
             [{"type": "spelling", "quote": "recieve"}, {"type": "spelling", "quote": "recieve"}],
-            set(),
         )
         self.assertEqual([issue["start"] for issue in issues], [0, 17])
 
     def test_narrows_phrase_spelling_quote_to_the_corrected_word(self):
         text = "This is a well knwon fact."
         issues = locate_issues(
-            text, [{"type": "spelling", "quote": "well knwon", "suggestion": "known"}], set()
+            text, [{"type": "spelling", "quote": "well knwon", "suggestion": "known"}]
         )
         self.assertEqual(issues[0]["quote"], "knwon")
         self.assertEqual(issues[0]["suggestion"], "known")
 
     def test_matches_quotes_with_different_whitespace(self):
         text = "A long\nsentence here."
-        issues = locate_issues(text, [{"type": "style", "quote": "long sentence"}], set())
+        issues = locate_issues(text, [{"type": "style", "quote": "long sentence"}])
         self.assertEqual(issues[0]["quote"], "long\nsentence")
 
 
@@ -248,10 +246,8 @@ class ProofreadServiceTests(unittest.TestCase):
             provider="openai",
             model="m",
             text="teh end",
-            references=[{"id": 4, "title": "Paper", "authors": ["A"], "year": 2020, "tldr": "Summary"}],
         )["issues"]
         self.assertEqual(issues[0]["start"], 0)
-        self.assertIn("[id=4] Paper (2020)", provider.requests[0].system_prompt)
         self.assertEqual(provider.requests[0].json_schema, REVIEW_SCHEMA)
 
     def test_empty_text_skips_the_model(self):
@@ -275,11 +271,11 @@ class ProofreadRouteTests(unittest.TestCase):
         )
         db.init_app(self.app)
         self.app.register_blueprint(projects_bp)
-        self.provider = FakeProvider(review_reply({"type": "claim", "quote": "Moon is cheese", "reference_ids": []}))
+        self.provider = FakeProvider(review_reply({"type": "claim", "quote": "Moon is cheese"}))
         self.app.extensions["proofread_service"] = ProofreadService(FakeChatService(self.provider))
         with self.app.app_context():
             db.create_all()
-            project = Project(name="Thesis", references=[Reference(paper_id="p", title="Lunar geology", authors=[])])
+            project = Project(name="Thesis")
             db.session.add(project)
             db.session.commit()
             self.project_id = project.id
@@ -292,7 +288,6 @@ class ProofreadRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
         issues = response.get_json()["issues"]
         self.assertEqual((issues[0]["start"], issues[0]["end"]), (4, 18))
-        self.assertIn("Lunar geology", self.provider.requests[0].system_prompt)
 
     def test_validates_payload(self):
         response = self.app.test_client().post(

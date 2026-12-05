@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { ProofreadIssue, ProofreadIssueType, ProofreadTopic, Reference } from "../../types";
+import type { ProofreadIssue, ProofreadIssueType, ProofreadTopic } from "../../types";
 
 export const ISSUE_LABELS: Record<ProofreadIssueType, { label: string; plural: string; mark: string }> = {
   spelling: { label: "Spelling", plural: "Spelling", mark: "Aa" },
@@ -17,8 +17,6 @@ interface FeedbackPanelProps {
   error: string | null;
   activeId: string | null;
   filter: ProofreadIssueType | null;
-  references: Reference[];
-  hasReferences: boolean;
   essay: { file: string; truncated: boolean } | null;
   topic: ProofreadTopic | null;
   hasProjectFolder: boolean;
@@ -40,8 +38,6 @@ export function FeedbackPanel({
   error,
   activeId,
   filter,
-  references,
-  hasReferences,
   essay,
   topic,
   hasProjectFolder,
@@ -56,7 +52,6 @@ export function FeedbackPanel({
     ISSUE_ORDER.map((type) => [type, issues.filter((issue) => issue.type === type).length]),
   ) as Record<ProofreadIssueType, number>;
   const visibleIssues = filter ? issues.filter((issue) => issue.type === filter) : issues;
-  const referenceById = new Map(references.map((reference) => [reference.id, reference]));
 
   useEffect(() => {
     if (activeId) {
@@ -109,11 +104,6 @@ export function FeedbackPanel({
       {status === "reviewed" && !essay && hasProjectFolder && (
         <p className="feedback-context">No LaTeX essay found in the project folder, so the draft was not compared with one.</p>
       )}
-      {!hasReferences && (
-        <p className="feedback-note">
-          No references saved. Claims are only checked against general knowledge. Save papers in Research to check claims against them.
-        </p>
-      )}
 
       <div className="feedback-list" aria-live="polite">
         {status === "idle" && (
@@ -150,9 +140,6 @@ export function FeedbackPanel({
           <div className="feedback-empty"><p>No issues of this type.</p></div>
         )}
         {visibleIssues.map((issue) => {
-          const citedReferences = issue.referenceIds
-            .map((id) => referenceById.get(id))
-            .filter((reference): reference is Reference => reference !== undefined);
           return (
             <article
               key={issue.id}
@@ -195,16 +182,6 @@ export function FeedbackPanel({
                   <span>Suggestion</span>
                   {issue.suggestion ? issue.suggestion : <em>Remove this text</em>}
                 </p>
-              )}
-              {citedReferences.length > 0 && (
-                <ul className="feedback-references" aria-label="Related references">
-                  {citedReferences.map((reference) => (
-                    <li key={reference.id}>
-                      {truncate(reference.title, 80)}
-                      {reference.year ? ` (${reference.year})` : ""}
-                    </li>
-                  ))}
-                </ul>
               )}
               <div className="feedback-actions">
                 {issue.suggestion !== null && (

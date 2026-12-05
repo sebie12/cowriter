@@ -12,17 +12,16 @@ import type {
   DraftDocument,
   Memory,
   Message,
-  Paper,
   Project,
   ProjectContextValue,
   PromptSection,
+  ProjectDocument,
   ProofreadIssue,
-  Reference,
   ToolCall,
   ToolCallStatus,
 } from "../../types";
-import { request, requestJson } from "./http";
-import type { ChatStreamEvent, CowriterApi } from "./types";
+import { HttpError, request, requestJson } from "./http";
+import { DuplicateDocumentError, type ChatStreamEvent, type CowriterApi } from "./types";
 
 interface ProviderConnectionResponse {
   id?: unknown;
@@ -281,30 +280,23 @@ function optionalInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) ? value : null;
 }
 
-function normalizePaper(value: unknown): Paper {
-  if (!isRecord(value) || typeof value.paper_id !== "string" || typeof value.title !== "string") {
-    throw new Error("Backend returned an invalid paper.");
+function normalizeDocument(value: unknown): ProjectDocument {
+  if (
+    !isRecord(value)
+    || typeof value.id !== "number"
+    || typeof value.filename !== "string"
+    || typeof value.created_at !== "string"
+  ) {
+    throw new Error("Backend returned an invalid document.");
   }
   return {
-    paperId: value.paper_id,
-    title: value.title,
-    year: optionalInteger(value.year),
-    authors: normalizeStringList(value.authors),
-    venue: optionalString(value.venue),
-    abstract: optionalString(value.abstract),
-    tldr: optionalString(value.tldr),
-    citationCount: optionalInteger(value.citation_count),
-    doi: optionalString(value.doi),
-    url: optionalString(value.url),
-    pdfUrl: optionalString(value.pdf_url),
+    id: value.id,
+    filename: value.filename,
+    extension: typeof value.extension === "string" ? value.extension : "",
+    contentType: typeof value.content_type === "string" ? value.content_type : "",
+    sizeBytes: optionalInteger(value.size_bytes) ?? 0,
+    createdAt: value.created_at,
   };
-}
-
-function normalizeReference(value: unknown): Reference {
-  if (!isRecord(value) || typeof value.id !== "number" || typeof value.created_at !== "string") {
-    throw new Error("Backend returned an invalid reference.");
-  }
-  return { ...normalizePaper(value), id: value.id, createdAt: value.created_at };
 }
 
 function normalizeMemory(value: unknown): Memory {
@@ -351,9 +343,6 @@ function normalizeProofreadIssue(value: unknown): ProofreadIssue {
     quote: value.quote,
     explanation: typeof value.explanation === "string" ? value.explanation : "",
     suggestion: typeof value.suggestion === "string" ? value.suggestion : null,
-    referenceIds: Array.isArray(value.reference_ids)
-      ? value.reference_ids.filter((id): id is number => typeof id === "number")
-      : [],
   };
 }
 
@@ -449,53 +438,35 @@ export const cowriterApi: CowriterApi = {
     });
   },
 
-  async searchPapers(query, offset, signal) {
-    const params = new URLSearchParams({ q: query, offset: String(offset) });
-    const response = await requestJson<unknown>(`/api/research/search?${params.toString()}`, { signal });
-    if (!isRecord(response) || !Array.isArray(response.papers)) {
-      throw new Error("Backend returned an invalid search result.");
-    }
-    return {
-      total: optionalInteger(response.total) ?? 0,
-      offset: optionalInteger(response.offset) ?? offset,
-      next: optionalInteger(response.next),
-      papers: response.papers.map(normalizePaper),
-    };
-  },
-
-  async listReferences(projectId, signal) {
-    const references = await requestJson<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/references`,
+  async listDocuments(projectId, signal) {
+    const documents = await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents`,
       { signal },
     );
-    if (!Array.isArray(references)) {
-      throw new Error("Backend returned an invalid reference list.");
+    if (!Array.isArray(documents)) {
+      throw new Error("Backend returned an invalid document list.");
     }
-    return references.map(normalizeReference);
+    return documents.map(normalizeDocument);
   },
 
-  async saveReference(projectId, paper, signal) {
-    const reference = await requestJson<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/references`,
-      {
-        method: "POST",
-        signal,
-        body: JSON.stringify({
-          paper_id: paper.paperId,
-          title: paper.title,
-          year: paper.year,
-          authors: paper.authors,
-          venue: paper.venue,
-          abstract: paper.abstract,
-          tldr: paper.tldr,
-          citation_count: paper.citationCount,
-          doi: paper.doi,
-          url: paper.url,
-          pdf_url: paper.pdfUrl,
-        }),
-      },
-    );
-    return normalizeReference(reference);
+  async uploadDocument(projectId, file, signal) {
+    const body = new FormData();
+    body.append("file", file, file.name);
+    try {
+      const document = await requestJson<unknown>(
+        `/api/projects/${encodeURIComponent(projectId)}/documents`,
+        { method: "POST", signal, body },
+      );
+      return normalizeDocument(document);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 409) {
+        const existing = isRecord(error.body) && error.body.document !== undefined
+          ? normalizeDocument(error.body.document)
+          : null;
+        throw new DuplicateDocumentError(error.message, existing);
+      }
+      throw error;
+    }
   },
 
   async deleteChat(projectId, signal) {
@@ -505,9 +476,9 @@ export const cowriterApi: CowriterApi = {
     });
   },
 
-  async deleteReference(projectId, referenceId, signal) {
+  async deleteDocument(projectId, documentId, signal) {
     await request(
-      `/api/projects/${encodeURIComponent(projectId)}/references/${encodeURIComponent(referenceId)}`,
+      `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}`,
       { method: "DELETE", signal },
     );
   },

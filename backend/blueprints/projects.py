@@ -2,7 +2,8 @@ from flask import Blueprint, current_app, jsonify, request, url_for
 from sqlalchemy.exc import IntegrityError
 
 from backend.llm import LLMError
-from backend.database import Conversation, Message, Project, Reference, db
+from backend.database import Conversation, Document, Message, Project, db
+from backend.services.document_store import DocumentError
 from backend.services.chat_history import ChatHistoryService
 from backend.services.memory_service import MemoryConflict, MemoryService
 from backend.services.project_service import ProjectService
@@ -106,6 +107,9 @@ def delete_project(project_id):
         return jsonify({"error": "Project not found."}), 404
 
     ProjectService().delete_project(project_id)
+    store = current_app.extensions.get("document_store")
+    if store is not None:
+        store.delete_project(project_id)
     return jsonify({"message": "Project deleted successfully."}), 200
 
 @projects_bp.route("", methods=["POST"], strict_slashes=False)
@@ -206,94 +210,70 @@ def save_draft(project_id):
     return jsonify({"draft": project.draft, "updated_at": project.to_dict()["updated_at"]})
 
 
-def _optional_string(payload, field_name, max_length):
-    value = payload.get(field_name)
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string or null.")
-    value = value.strip()
-    if len(value) > max_length:
-        raise ValueError(f"{field_name} must be {max_length} characters or fewer.")
-    return value or None
+def _document_store():
+    return current_app.extensions["document_store"]
 
 
-def _optional_int(payload, field_name):
-    value = payload.get(field_name)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{field_name} must be an integer or null.")
-    return value
-
-
-def parse_reference_payload(payload):
-    if not isinstance(payload, dict):
-        raise ValueError("Request body must be a JSON object.")
-    paper_id = _optional_string(payload, "paper_id", 100)
-    title = _optional_string(payload, "title", 1000)
-    if not paper_id:
-        raise ValueError("paper_id is required.")
-    if not title:
-        raise ValueError("title is required.")
-    authors = payload.get("authors", [])
-    if not isinstance(authors, list) or not all(isinstance(author, str) for author in authors):
-        raise ValueError("authors must be an array of strings.")
-
-    return {
-        "paper_id": paper_id,
-        "title": title,
-        "year": _optional_int(payload, "year"),
-        "authors": [author.strip() for author in authors if author.strip()][:200],
-        "venue": _optional_string(payload, "venue", 500),
-        "abstract": _optional_string(payload, "abstract", 20_000),
-        "tldr": _optional_string(payload, "tldr", 5_000),
-        "url": _optional_string(payload, "url", 2048),
-        "pdf_url": _optional_string(payload, "pdf_url", 2048),
-        "doi": _optional_string(payload, "doi", 255),
-        "citation_count": _optional_int(payload, "citation_count"),
-    }
-
-
-@projects_bp.get("/<int:project_id>/references")
-def list_references(project_id):
+@projects_bp.get("/<int:project_id>/documents")
+def list_documents(project_id):
     project = ProjectService().get_project_by_id(project_id)
     if not project:
         return jsonify({"error": "Project not found."}), 404
-    return jsonify([reference.to_dict() for reference in project.references])
+    return jsonify([document.to_dict() for document in project.documents])
 
 
-@projects_bp.post("/<int:project_id>/references")
-def save_reference(project_id):
+@projects_bp.post("/<int:project_id>/documents")
+def upload_document(project_id):
     project = ProjectService().get_project_by_id(project_id)
     if not project:
         return jsonify({"error": "Project not found."}), 404
+    upload = request.files.get("file")
+    if upload is None:
+        return jsonify({"error": "file is required."}), 400
+
+    store = _document_store()
     try:
-        values = parse_reference_payload(request.get_json(silent=True))
-    except ValueError as error:
+        stored = store.save(project_id, upload.stream, upload.filename)
+    except DocumentError as error:
         return jsonify({"error": str(error)}), 400
 
-    existing = Reference.query.filter_by(project_id=project_id, paper_id=values["paper_id"]).first()
+    existing = Document.query.filter_by(project_id=project_id, sha256=stored.sha256).first()
     if existing is not None:
-        return jsonify({"error": "This paper is already saved.", "reference": existing.to_dict()}), 409
+        store.delete(project_id, stored.stored_name)
+        return jsonify({"error": "This document is already uploaded.", "document": existing.to_dict()}), 409
 
-    reference = Reference(project_id=project_id, **values)
-    db.session.add(reference)
+    document = Document(
+        project_id=project_id,
+        filename=stored.filename,
+        stored_name=stored.stored_name,
+        extension=stored.extension,
+        content_type=stored.content_type,
+        size_bytes=stored.size_bytes,
+        sha256=stored.sha256,
+    )
+    db.session.add(document)
     try:
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
-        return jsonify({"error": "This paper is already saved."}), 409
-    return jsonify(reference.to_dict()), 201
+        store.delete(project_id, stored.stored_name)
+        return jsonify({"error": "This document is already uploaded."}), 409
+    except Exception:
+        db.session.rollback()
+        store.delete(project_id, stored.stored_name)
+        raise
+    return jsonify(document.to_dict()), 201
 
 
-@projects_bp.delete("/<int:project_id>/references/<int:reference_id>")
-def delete_reference(project_id, reference_id):
-    reference = db.session.get(Reference, reference_id)
-    if reference is None or reference.project_id != project_id:
-        return jsonify({"error": "Reference not found."}), 404
-    db.session.delete(reference)
+@projects_bp.delete("/<int:project_id>/documents/<int:document_id>")
+def delete_document(project_id, document_id):
+    document = db.session.get(Document, document_id)
+    if document is None or document.project_id != project_id:
+        return jsonify({"error": "Document not found."}), 404
+    stored_name = document.stored_name
+    db.session.delete(document)
     db.session.commit()
+    _document_store().delete(project_id, stored_name)
     return ("", 204)
 
 
@@ -385,7 +365,6 @@ def proofread(project_id):
             model=model.strip(),
             text=text,
             description=project.description,
-            references=[reference.to_dict() for reference in project.references],
             project_path=project_path,
         )
     except LLMError as error:
