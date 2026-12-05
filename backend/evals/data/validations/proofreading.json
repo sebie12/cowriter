@@ -1,0 +1,101 @@
+{
+  "proofreading/0806.1256/01": {
+    "status": "validated",
+    "expected": {
+      "topic": {
+        "on_topic": true
+      },
+      "issues": [
+        {
+          "type": "spelling",
+          "quote": "wich",
+          "explanation": "Misspelling of \"which\".",
+          "suggestion": "which"
+        },
+        {
+          "type": "claim",
+          "quote": "the radius of gyration of most users grows as a power of time, which confirms that individuals behave like Lévy flyers",
+          "explanation": "The essay reports the opposite: the radius of gyration grows roughly logarithmically, much slower than the power law a Lévy flight predicts, which rules out individual Lévy trajectories.",
+          "suggestion": "the radius of gyration of most users grows only logarithmically with time, more slowly than a Lévy flight would predict"
+        },
+        {
+          "type": "grammar",
+          "quote": "These findings is important",
+          "explanation": "Subject-verb agreement: \"findings\" is plural.",
+          "suggestion": "These findings are important"
+        }
+      ]
+    },
+    "notes": "",
+    "validated_at": "2026-12-05T14:01:11+00:00",
+    "generated_hash": "887626bc66e2eabe"
+  },
+  "proofreading/0806.1256/02": {
+    "status": "validated",
+    "expected": {
+      "topic": {
+        "on_topic": true
+      },
+      "issues": [
+        {
+          "type": "claim",
+          "quote": "every two hours during one month",
+          "explanation": "The essay says the second data set (D₂) recorded users every two hours for an entire week, not a month.",
+          "suggestion": "every two hours for an entire week"
+        },
+        {
+          "type": "style",
+          "quote": "Basically, the stuff they found is super interesting and kind of changes everything we thought about how people move around.",
+          "explanation": "Too informal for an academic essay (\"basically\", \"stuff\", \"super\", \"kind of\") and overstates the finding.",
+          "suggestion": "These findings challenge the prevailing random-walk view of human movement."
+        }
+      ]
+    },
+    "notes": "",
+    "validated_at": "2026-12-05T14:02:35+00:00",
+    "generated_hash": "7992c7b04640b8b5"
+  },
+  "proofreading/0806.1256/03": {
+    "status": "validated",
+    "expected": {
+      "topic": {
+        "on_topic": true
+      },
+      "issues": []
+    },
+    "notes": "",
+    "validated_at": "2026-12-05T14:02:44+00:00",
+    "generated_hash": "ade77f77eb032400"
+  },
+  "proofreading/1008.4686/01": {
+    "status": "validated",
+    "expected": {
+      "topic": {
+        "on_topic": true
+      },
+      "issues": [
+        {
+          "type": "claim",
+          "quote": "standard weighted least-squares fitting is appropriate in almost every practical situation, because measurement uncertainties are usually Gaussian with known variance",
+          "explanation": "The essay says the opposite: least squares is only appropriate when one dimension has negligible uncertainties and the other has Gaussian uncertainties of known variance, and these conditions are rarely met in practice.",
+          "suggestion": "standard weighted least-squares fitting is only appropriate under narrow conditions (negligible uncertainty in one dimension, Gaussian uncertainties of known variance in the other) that are rarely met in practice"
+        },
+        {
+          "type": "spelling",
+          "quote": "recomendation",
+          "explanation": "Misspelling of \"recommendation\".",
+          "suggestion": "recommendation"
+        },
+        {
+          "type": "grammar",
+          "quote": "Once such a model exist",
+          "explanation": "Subject-verb agreement: \"a model\" takes \"exists\".",
+          "suggestion": "Once such a model exists"
+        }
+      ]
+    },
+    "notes": "",
+    "validated_at": "2026-12-05T14:04:09+00:00",
+    "generated_hash": "18dae6f57f0e62ff"
+  }
+}
