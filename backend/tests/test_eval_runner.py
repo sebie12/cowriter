@@ -156,6 +156,33 @@ class ChatStreamTests(unittest.TestCase):
         self.assertEqual(parsed["error"], "Maximum tool-call rounds exceeded.")
 
 
+class UsageSummaryTests(unittest.TestCase):
+    def test_uses_server_timings_for_input_and_output_speed(self):
+        from backend.llm.usage import Usage
+        calls = [
+            Usage(provider="ollama", model="m", kind="complete", seconds=3.0, prompt_tokens=1000, completion_tokens=100,
+                  prompt_seconds=0.5, generation_seconds=2.0, load_seconds=1.0),
+            Usage(provider="ollama", model="m", kind="stream", seconds=2.0, first_token_seconds=0.4, prompt_tokens=500,
+                  completion_tokens=50, prompt_seconds=0.5, generation_seconds=1.0, load_seconds=0.0),
+        ]
+        usage = runner.summarize_usage(calls)
+        self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (1500, 150))
+        self.assertEqual(usage["input_seconds"], 1.0)
+        self.assertEqual(usage["input_tokens_per_second"], 1500.0)
+        self.assertEqual(usage["output_tokens_per_second"], 50.0)
+        self.assertEqual(usage["first_token_seconds"], 0.4)
+        self.assertFalse(usage["output_speed_estimated"])
+
+    def test_without_server_timings_output_speed_is_estimated_and_input_time_unknown(self):
+        from backend.llm.usage import Usage
+        usage = runner.summarize_usage([Usage(provider="openai", model="m", kind="complete", seconds=2.0,
+                                              prompt_tokens=300, completion_tokens=40)])
+        self.assertIsNone(usage["input_seconds"])
+        self.assertEqual(usage["output_tokens_per_second"], 20.0)
+        self.assertTrue(usage["output_speed_estimated"])
+        self.assertIsNone(runner.summarize_usage([]))
+
+
 class StorageAndReportTests(unittest.TestCase):
     def test_retried_example_replaces_its_error(self):
         with tempfile.TemporaryDirectory() as directory:

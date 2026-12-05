@@ -6,6 +6,7 @@ from typing import Any
 import openai
 
 from backend.auth.connections import ProviderConnectionError, ProviderConnectionResult, ProviderConnector
+from backend.llm.usage import Stopwatch, openai_usage, report_usage
 from backend.llm import (
     ChatRequest,
     ChatResult,
@@ -115,20 +116,26 @@ class OpenAIProvider:
             messages.append({"role": "system", "content": request.system_prompt})
         messages.extend(request.model_messages())
 
+        stopwatch = Stopwatch()
         try:
             with self.client_factory(api_key=api_key, timeout=120.0, max_retries=0) as client:
                 response = client.chat.completions.create(
                     model=request.model,
                     messages=messages,
                     stream=True,
+                    # The last chunk then carries the token counts (with no choices).
+                    stream_options={"include_usage": True},
                     **({"response_format": {"type": "json_object"}} if request.json_schema else {}),
                 )
                 has_content = False
+                usage = None
                 for chunk in response:
+                    usage = getattr(chunk, "usage", None) or usage
                     content = chunk.choices[0].delta.content if chunk.choices else None
                     if isinstance(content, str) and content:
                         if content.strip():
                             has_content = True
+                            stopwatch.first_token()
                         yield content
         except openai.AuthenticationError as error:
             raise LLMError("OpenAI credentials are invalid.", 401) from error
@@ -145,6 +152,7 @@ class OpenAIProvider:
 
         if not has_content:
             raise LLMError("OpenAI returned an empty response.", 502)
+        report_usage(openai_usage(usage, model=request.model, kind="stream", stopwatch=stopwatch))
 
     def complete_chat(
         self,
@@ -159,6 +167,7 @@ class OpenAIProvider:
             converted = dict(message)
             converted.pop("tool_name", None)
             openai_messages.append(converted)
+        stopwatch = Stopwatch()
         try:
             with self.client_factory(api_key=api_key, timeout=120.0, max_retries=0) as client:
                 options: dict[str, Any] = {}
@@ -202,6 +211,7 @@ class OpenAIProvider:
         content = message.content or ""
         if not content.strip() and not tool_calls:
             raise LLMError("OpenAI returned an empty response.", 502)
+        report_usage(openai_usage(getattr(response, "usage", None), model=request.model, kind="complete", stopwatch=stopwatch))
         return ModelTurn(content=content, tool_calls=tuple(tool_calls))
 
     def _api_key(self, config: ProviderConfig) -> str:

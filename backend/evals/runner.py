@@ -35,6 +35,7 @@ if __package__ in (None, ""):
 from backend.evals import datasets as ds
 from backend.evals.prepare_projects import REPO_ROOT, TEXT_DIR
 from backend.evals.scoring import SCORERS, score_file_qa
+from backend.llm.usage import Usage, listen
 
 
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
@@ -233,6 +234,50 @@ class ChatFixture:
         db.session.commit()
 
 
+# ---------------------------------------------------------------- token usage
+
+
+def _total(calls: list[Usage], name: str) -> float | None:
+    values = [getattr(call, name) for call in calls]
+    return round(sum(values), 4) if values and all(v is not None for v in values) else None
+
+
+def summarize_usage(calls: list[Usage]) -> dict[str, Any] | None:
+    """Token counts and timings of one example's model calls.
+
+    Input (prompt-reading) and output (generation) speeds use the provider's own timings when it
+    reports them (Ollama); otherwise output speed is estimated from wall-clock time and input
+    time is unknown. Ollama reuses cached prompt prefixes, so repeated context can show up as
+    fewer input tokens rather than a faster speed.
+    """
+    if not calls:
+        return None
+    prompt, completion = _total(calls, "prompt_tokens"), _total(calls, "completion_tokens")
+    input_seconds, generation = _total(calls, "prompt_seconds"), _total(calls, "generation_seconds")
+    wall = round(sum(call.seconds for call in calls), 4)
+    streamed = [call.first_token_seconds for call in calls if call.first_token_seconds is not None]
+    return {
+        "calls": len(calls),
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "reasoning_tokens": _total(calls, "reasoning_tokens"),
+        "llm_seconds": wall,
+        "input_seconds": input_seconds,
+        "generation_seconds": generation,
+        "load_seconds": _total(calls, "load_seconds"),
+        "thinking_seconds": _total(calls, "thinking_seconds"),
+        "thinking_tokens": sum(call.thinking_tokens or 0 for call in calls) or None,
+        "first_token_seconds": streamed[0] if streamed else None,
+        "input_tokens_per_second": round(prompt / input_seconds, 1) if prompt and input_seconds else None,
+        "output_tokens_per_second": (
+            round(completion / generation, 1) if completion and generation
+            else round(completion / wall, 1) if completion and wall else None
+        ),
+        "output_speed_estimated": not generation,
+        "call_seconds": [call.seconds for call in calls],
+    }
+
+
 # ---------------------------------------------------------------- runner
 
 
@@ -403,6 +448,7 @@ def _metrics(dataset: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         "pass_rate": _ratio(sum(item["score"]["passed"] for item in passed), len(passed)),
         "mean_seconds": _ratio(sum(item.get("seconds", 0) for item in items), len(items)),
     }
+    metrics.update(_usage_metrics([item.get("usage") for item in items if item.get("usage")]))
     scores = [item["score"] for item in scored]
     if dataset == "proofreading":
         tp = sum(s["true_positives"] for s in scores)
@@ -464,6 +510,54 @@ def _metrics(dataset: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     return metrics
 
 
+def _percentile(values: list[float], share: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, int(share * len(ordered)))], 2)
+
+
+def _usage_metrics(usages: list[dict[str, Any]]) -> dict[str, Any]:
+    """Speed and token use over a group: sums over sums, so long examples weigh more."""
+    if not usages:
+        return {}
+
+    def total(key):
+        values = [u[key] for u in usages if u.get(key) is not None]
+        return sum(values) if values else None
+
+    prompt, completion = total("prompt_tokens"), total("completion_tokens")
+    timed = [u for u in usages if u.get("input_seconds") and u.get("prompt_tokens")]
+    generated = [u for u in usages if u.get("generation_seconds") and u.get("completion_tokens")]
+    calls = [seconds for u in usages for seconds in u.get("call_seconds", [])]
+    first_tokens = [u["first_token_seconds"] for u in usages if u.get("first_token_seconds") is not None]
+    return {
+        "llm_calls_per_example": _ratio(sum(u["calls"] for u in usages), len(usages)),
+        "input_tokens_per_example": _ratio(prompt, len(usages)) if prompt is not None else None,
+        "output_tokens_per_example": _ratio(completion, len(usages)) if completion is not None else None,
+        "reasoning_tokens_per_example": _ratio(total("reasoning_tokens"), len(usages)) if total("reasoning_tokens") else None,
+        "input_seconds_per_example": _ratio(sum(u["input_seconds"] for u in timed), len(timed)) if timed else None,
+        "thinking_seconds_per_example": _ratio(total("thinking_seconds"), len(usages)) if total("thinking_seconds") else None,
+        "thinking_tokens_per_example": _ratio(total("thinking_tokens"), len(usages)) if total("thinking_tokens") else None,
+        "input_tokens_per_second": _ratio(sum(u["prompt_tokens"] for u in timed), sum(u["input_seconds"] for u in timed)) if timed else None,
+        "output_tokens_per_second": (
+            _ratio(sum(u["completion_tokens"] for u in generated), sum(u["generation_seconds"] for u in generated))
+            if generated else _ratio(completion, sum(u["llm_seconds"] for u in usages)) if completion else None
+        ),
+        "first_token_seconds": _ratio(sum(first_tokens), len(first_tokens)) if first_tokens else None,
+        "model_load_seconds": round(total("load_seconds"), 2) if total("load_seconds") else None,
+        "call_seconds_p50": _percentile(calls, 0.5),
+        "call_seconds_p95": _percentile(calls, 0.95),
+    }
+
+
+SPEED_METRICS = (
+    "input_tokens_per_example", "output_tokens_per_example", "input_seconds_per_example",
+    "thinking_seconds_per_example", "thinking_tokens_per_example",
+    "input_tokens_per_second", "output_tokens_per_second", "first_token_seconds",
+    "call_seconds_p50", "call_seconds_p95",
+)
+
 HEADLINES = {
     "proofreading": ("f1", "precision", "recall", "topic_accuracy"),
     "autofill": ("pass_rate", "title_present"),
@@ -483,7 +577,10 @@ def format_report(runs: list[tuple[str, dict[str, Any]]]) -> str:
         lines.append(f"\n{dataset}")
         for group in groups:
             # Splits show only the headline metric; the full set is in summary.json.
-            metrics = ("examples", "errors", *HEADLINES[dataset]) if group == "all" else ("examples", HEADLINES[dataset][0])
+            metrics = (
+                ("examples", "errors", *HEADLINES[dataset], "mean_seconds", *SPEED_METRICS)
+                if group == "all" else ("examples", HEADLINES[dataset][0], "output_tokens_per_second")
+            )
             for metric in metrics:
                 row = f"  {group:<20} {metric:<24}"
                 for _, summary in runs:
@@ -568,21 +665,29 @@ def command_run(args, log: Callable[[str], None] = print) -> int:
                 "id": example["id"], "dataset": example["dataset"], "language": example["language"],
                 "validation_status": example["validation_status"], "output": None, "score": None, "error": None,
             }
+            calls: list[Usage] = []
+            judge_calls: list[Usage] = []
             try:
-                record["output"] = runner.run(example)
-                record["score"] = runner.score(example, record["output"])
+                with listen(calls.append):
+                    record["output"] = runner.run(example)
+                with listen(judge_calls.append):
+                    record["score"] = runner.score(example, record["output"])
             except KeyboardInterrupt:
                 log("Stopped; rerun with the same --run-dir to continue.")
                 break
             except Exception as error:  # provider errors, timeouts, unreadable replies
                 record["error"] = f"{type(error).__name__}: {getattr(error, 'message', None) or error}"
             record["seconds"] = round(time.monotonic() - started, 2)
+            record["usage"] = summarize_usage(calls)
+            record["judge_usage"] = summarize_usage(judge_calls)
             results.write(json.dumps(record, ensure_ascii=False) + "\n")
             results.flush()
             status = "ERROR " + record["error"][:80] if record["error"] else (
                 {True: "pass", False: "fail", None: "done"}[record["score"].get("passed")]
             )
-            log(f"[{number}/{len(pending)}] {example['id']:<48} {status} ({record['seconds']}s)")
+            usage = record["usage"] or {}
+            speed = f", {usage['completion_tokens']} out tok @ {usage['output_tokens_per_second']}/s" if usage.get("completion_tokens") else ""
+            log(f"[{number}/{len(pending)}] {example['id']:<48} {status} ({record['seconds']}s{speed})")
 
     summary = summarize(load_results(run_dir))
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
