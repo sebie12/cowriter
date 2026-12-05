@@ -9,6 +9,7 @@ up a rotated key). It never appears on a command line: Modal reads it from a pri
 """
 
 import argparse
+import json
 import os
 import secrets
 import subprocess
@@ -36,10 +37,10 @@ def save_env_value(key: str, value: str, path: Path = ENV_FILE) -> None:
 
 def store_in_modal(token: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
-        dotenv = Path(directory, "secret.env")
-        dotenv.touch(mode=0o600)
-        dotenv.write_text(f"{TOKEN_NAME}={token}\n", encoding="utf-8")
-        subprocess.run(["uvx", "modal", "secret", "create", SECRET_NAME, "--from-dotenv", str(dotenv), "--force"],
+        values = Path(directory, "secret.json")
+        values.touch(mode=0o600)
+        values.write_text(json.dumps({TOKEN_NAME: token}), encoding="utf-8")
+        subprocess.run(["uvx", "modal", "secret", "create", SECRET_NAME, "--from-json", str(values), "--force"],
                        cwd=REPO_ROOT, check=True)
 
 

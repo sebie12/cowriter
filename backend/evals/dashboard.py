@@ -269,6 +269,31 @@ class Backends:
     def forget_modal_models(self) -> None:
         self._modal_models = None
 
+    def _cli_json(self, *args: str) -> list[dict]:
+        done = subprocess.run([*modal_cli(), *args, "--json"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+        if done.returncode != 0:
+            raise RuntimeError(f"modal {' '.join(args)} failed: {done.stderr.strip()[-300:]}")
+        return json.loads(done.stdout)
+
+    def restart_server(self, job: Job) -> None:
+        """Stop the running server container so the next request starts one that sees newly pulled
+        models (a container only sees the volume as it was when it started)."""
+        deployed = {app["app_id"] for app in self._cli_json("app", "list")
+                    if app.get("description") == MODAL_APP_NAME and app.get("state") == "deployed"}
+        containers = [c["container_id"] for c in self._cli_json("container", "list") if c.get("app_id") in deployed]
+        for container in containers:
+            job.write(f"Restarting the server container {container} so it sees the new model...")
+            done = subprocess.run([*modal_cli(), "container", "stop", "--yes", container], cwd=REPO_ROOT,
+                                  capture_output=True, text=True, timeout=120)
+            if done.returncode != 0:
+                raise RuntimeError(f"Could not restart the server container: {(done.stderr or done.stdout).strip()[-300:]}")
+        # Requests still reach a stopping container for a few seconds; wait until it is gone.
+        for _ in range(30):
+            if not containers or not any(c["container_id"] in containers for c in self._cli_json("container", "list")):
+                return
+            time.sleep(2)
+        job.write("The old server container is still shutting down; the next request may not see the new model.")
+
     def proxy_running(self) -> bool:
         """Whether something listens on the proxy port (no request reaches Modal)."""
         try:
@@ -769,6 +794,7 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
         def step(job: Job) -> None:
             job.run_process([*modal_cli(), "run", MODAL_APP_FILE, "--models", ",".join(models)])
             backends.forget_modal_models()
+            backends.restart_server(job)
         return step
 
     def deploy_step(job: Job) -> None:
