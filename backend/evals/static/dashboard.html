@@ -15,6 +15,7 @@
       --accent: #7fb0e0; --ok: #6cc28f; --bad: #e07a7a; --warn: #e0b060; --soft: #22303d; }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--ink); }
   header { display: flex; gap: 14px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; position: sticky; top: 0; z-index: 2; }
   header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; }
@@ -80,6 +81,20 @@
   .empty { color: var(--muted); padding: 10px 0; }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
   .metric-group td:first-child { font-weight: 600; padding-top: 12px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 14px; color: var(--muted); }
+  .tabs button.active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  .version { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+  .version.current { box-shadow: inset 3px 0 var(--accent); }
+  .version-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .version-head code { font-size: 13px; font-weight: 700; }
+  .version-head input { flex: 1; min-width: 160px; max-width: 360px; }
+  .component { font-size: 11px; border-radius: 10px; padding: 0 7px; background: var(--bg); color: var(--muted); font-family: ui-monospace, monospace; }
+  .component.changed { background: var(--warn); color: #fff; }
+  .diff { font-family: ui-monospace, monospace; font-size: 11.5px; background: var(--bg); border-radius: 6px; padding: 8px 10px; max-height: 420px; overflow: auto; white-space: pre; margin: 6px 0 10px; }
+  .diff .add { color: var(--ok); } .diff .del { color: var(--bad); } .diff .hunk { color: var(--accent); }
+  .trend td.up { color: var(--ok); } .trend td.down { color: var(--bad); }
+  .arrow { font-size: 11px; margin-left: 3px; }
   details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 </style>
 </head>
@@ -148,6 +163,11 @@
   </aside>
 
   <div class="content">
+    <nav class="tabs" id="tabs">
+      <button type="button" class="active" data-tab="runs">Runs</button>
+      <button type="button" data-tab="history">History by prompt version</button>
+    </nav>
+    <div id="tab-runs" style="display:grid;gap:16px;min-width:0">
     <section class="card">
       <h2>Queue <span class="spacer"></span><button class="small" id="clear-finished" type="button">Hide finished</button></h2>
       <div id="jobs"><div class="empty">Nothing running.</div></div>
@@ -166,6 +186,20 @@
       <h2><span id="detail-title"></span><span class="spacer"></span><button class="small" id="close-detail" type="button">Close</button></h2>
       <div id="detail-body"></div>
     </section>
+    </div>
+
+    <div id="tab-history" hidden style="display:grid;gap:16px;min-width:0">
+      <section class="card">
+        <h2>Scores across prompt versions <span class="spacer"></span>
+          <label class="hint" style="text-transform:none;letter-spacing:0">Dataset <select id="trend-dataset"></select></label></h2>
+        <div class="table-wrap" id="trend"></div>
+        <p class="hint">Each cell is the model's run with the most examples on that dataset for that prompt version (the latest on a tie); hover for the run and its size. Arrows compare with the model's previous version, which is only fair when both ran the same examples.</p>
+      </section>
+      <section class="card">
+        <h2>Prompt versions <span class="spacer"></span><span class="hint" id="current-version" style="text-transform:none;letter-spacing:0"></span></h2>
+        <div id="versions"></div>
+      </section>
+    </div>
   </div>
 </main>
 
@@ -522,6 +556,168 @@ function renderDetail() {
     const input = $("detail-search"); input.focus(); input.setSelectionRange(pos, pos);
   });
 }
+
+// ---------------------------------------------------------------- history by prompt version
+
+const COMPONENT_LABEL = { proofreading: "proofreading", autofill: "autofill", chat: "chat (tool loop, file QA)" };
+state.history = null;
+state.trendDataset = "tool_loop";
+state.diffs = {};
+
+document.getElementById("tabs").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-tab]");
+  if (!button) return;
+  for (const b of $("tabs").querySelectorAll("button")) b.classList.toggle("active", b === button);
+  $("tab-runs").hidden = button.dataset.tab !== "runs";
+  $("tab-history").hidden = button.dataset.tab !== "history";
+  if (button.dataset.tab === "history") loadHistory();
+});
+
+async function loadHistory() {
+  if (!state.history) $("versions").innerHTML = '<div class="empty">Rendering the current prompts…</div>';
+  try { state.history = await api("/api/history"); } catch (error) { $("versions").innerHTML = `<div class="error">${esc(error.message)}</div>`; return; }
+  renderHistory();
+}
+
+const versionName = (v) => v.label ? `${v.label} (${v.id})` : v.id;
+
+function renderHistory() {
+  const history = state.history;
+  const current = history.current;
+  $("current-version").innerHTML = current ? `Next run uses <code>${esc(current.id)}</code>` : "";
+  $("trend-dataset").innerHTML = DATASET_COLUMNS.map(([d, label]) =>
+    `<option value="${d}" ${d === state.trendDataset ? "selected" : ""}>${label}</option>`).join("");
+  renderTrend();
+
+  const versions = [...history.versions].reverse();  // newest first
+  let html = "";
+  if (current && !history.versions.some((v) => v.id === current.id)) {
+    const last = history.versions[history.versions.length - 1];
+    const changed = last ? Object.keys(current.components).filter((c) => current.components[c] !== last.components[c]) : [];
+    html += `<div class="version current"><div class="version-head"><code>${esc(current.id)}</code><span class="badge running">current, no runs yet</span>
+      ${componentBadges(current.components, changed)}</div>
+      ${last ? `<button class="small" onclick="toggleDiff('${current.id}', '${last.id}')">Changes from ${esc(versionName(last))}</button>${diffBlock(current.id, last.id)}` : ""}</div>`;
+  }
+  for (const version of versions) {
+    html += `<div class="version ${version.current ? "current" : ""}">
+      <div class="version-head">
+        <code>${esc(version.id)}</code>
+        <input type="text" value="${esc(version.label || "")}" placeholder="name this version, e.g. stricter proofreading" data-label="${esc(version.id)}">
+        ${version.current ? '<span class="badge running">current</span>' : ""}
+        ${version.inferred ? '<span class="badge unscored" title="Runs from before versions were recorded; matched by their commit">inferred</span>' : ""}
+        <span class="hint">${version.runs.length} run${version.runs.length > 1 ? "s" : ""} · ${when(version.first_run)}${version.last_run !== version.first_run ? " – " + when(version.last_run) : ""}</span>
+      </div>
+      <div class="row" style="margin-bottom:8px">${componentBadges(version.components, version.changed)}
+        ${version.previous ? `<button class="small" onclick="toggleDiff('${version.id}', '${version.previous}')">${state.diffs[version.id + "|" + version.previous] ? "Hide changes" : "Show changes"}</button>
+          <span class="hint">${version.changed.length ? "changed: " + version.changed.map((c) => COMPONENT_LABEL[c]).join(", ") : "no prompt text changed"}</span>` : '<span class="hint">first recorded version</span>'}
+        <button class="small" onclick="showTexts('${version.id}')">View prompts</button>
+      </div>
+      ${version.previous ? diffBlock(version.id, version.previous) : ""}
+      ${state.diffs[version.id + "|texts"] ? textsBlock(version.id) : ""}
+      ${historyTable(version.runs)}
+    </div>`;
+  }
+  if (history.unknown.length) {
+    html += `<div class="version"><div class="version-head"><b>Unknown version</b>
+      <span class="hint">Runs from before prompt versions were recorded, whose prompt files have changed since</span></div>${historyTable(history.unknown)}</div>`;
+  }
+  $("versions").innerHTML = html || '<div class="empty">No runs yet.</div>';
+}
+
+function componentBadges(components, changed) {
+  return Object.entries(components).map(([name, hash]) =>
+    `<span class="component ${changed.includes(name) ? "changed" : ""}" title="${esc(COMPONENT_LABEL[name])} prompt ${hash}">${esc(name)} ${esc(hash)}</span>`).join(" ");
+}
+
+function historyTable(runs) {
+  return `<div class="table-wrap"><table><thead><tr><th>Model</th><th>Where</th><th>Started</th><th class="num">Examples</th>
+    ${DATASET_COLUMNS.map(([, label]) => `<th class="num">${label}</th>`).join("")}<th class="num">s / example</th><th></th></tr></thead><tbody>
+    ${runs.map((run) => `<tr><td class="mono">${esc(run.model)}</td><td><span class="badge ${run.target}">${esc(run.target)}</span></td>
+      <td>${when(run.started_at)}</td><td class="num">${run.examples}${run.errors ? ` <span class="error">(${run.errors} err)</span>` : ""}</td>
+      ${DATASET_COLUMNS.map(([d]) => { const h = run.headline?.[d]; return `<td class="num">${h ? fmt(h.metric, h.value) : '<span class="dim">–</span>'}</td>`; }).join("")}
+      <td class="num">${fmt("mean_seconds", run.mean_seconds)}</td>
+      <td><button class="small" onclick="openFromHistory('${esc(run.name)}')">Results</button></td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+
+function openFromHistory(name) {
+  $("tabs").querySelector('[data-tab="runs"]').click();
+  openRuns([name]);
+}
+
+function renderTrend() {
+  const history = state.history;
+  const dataset = state.trendDataset;
+  const versions = history.versions;  // oldest first
+  const models = [...new Set(versions.flatMap((v) => v.runs.map((r) => r.model)))].sort();
+  if (!versions.length) { $("trend").innerHTML = '<div class="empty">No runs yet.</div>'; return; }
+  const component = history.dataset_components[dataset];
+  const head = `<tr><th>Model</th>${versions.map((v) => `<th class="num" title="${esc(v.label || "")}">${esc(v.label || v.id)}
+    ${v.changed.includes(component) ? `<br><span class="component changed">${esc(component)} changed</span>` : `<br><span class="hint">${when(v.first_run)}</span>`}</th>`).join("")}</tr>`;
+  const rows = models.map((model) => {
+    let previous = null;
+    const cells = versions.map((v) => {
+      // The model's biggest run on this dataset (runs are newest first, so ties go to the latest).
+      const run = v.runs.filter((r) => r.model === model && r.headline?.[dataset])
+        .reduce((best, r) => (!best || r.headline[dataset].examples > best.headline[dataset].examples ? r : best), null);
+      if (!run) return '<td class="num dim">–</td>';
+      const h = run.headline[dataset];
+      let cls = "", arrow = "";
+      if (typeof h.value === "number" && typeof previous === "number" && h.value !== previous) {
+        cls = h.value > previous ? "up" : "down";
+        arrow = `<span class="arrow">${h.value > previous ? "▲" : "▼"}</span>`;
+      }
+      if (typeof h.value === "number") previous = h.value;
+      return `<td class="num ${cls}" title="${esc(run.name)} · ${h.examples} examples">${fmt(h.metric, h.value)}${arrow}</td>`;
+    }).join("");
+    return `<tr><td class="mono">${esc(model)}</td>${cells}</tr>`;
+  }).join("");
+  $("trend").innerHTML = `<table class="trend"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+}
+$("trend-dataset").addEventListener("change", (e) => { state.trendDataset = e.target.value; renderTrend(); });
+
+async function toggleDiff(id, against) {
+  const key = id + "|" + against;
+  if (state.diffs[key]) { delete state.diffs[key]; return renderHistory(); }
+  state.diffs[key] = await api(`/api/prompt-versions/${id}/diff?against=${against}`);
+  renderHistory();
+}
+
+function diffBlock(id, against) {
+  const diffs = state.diffs[id + "|" + against];
+  if (!diffs) return "";
+  return Object.entries(diffs).map(([component, diff]) => {
+    if (diff === null) return `<div class="hint">${esc(COMPONENT_LABEL[component])}: the earlier prompt text was not saved (runs from before versions were recorded).</div>`;
+    if (!diff) return "";
+    const lines = diff.split("\n").slice(2).map((line) => {
+      const cls = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : "";
+      return `<span class="${cls}">${esc(line)}</span>`;
+    }).join("\n");
+    return `<div class="hint" style="margin-top:6px">${esc(COMPONENT_LABEL[component])}</div><div class="diff">${lines}</div>`;
+  }).join("") || '<div class="hint">No text differences.</div>';
+}
+
+async function showTexts(id) {
+  const key = id + "|texts";
+  if (state.diffs[key]) { delete state.diffs[key]; return renderHistory(); }
+  try { state.diffs[key] = await api(`/api/prompt-versions/${id}/texts`); }
+  catch (error) { state.diffs[key] = { error: "The prompt text of this version was not saved." }; }
+  renderHistory();
+}
+
+function textsBlock(id) {
+  const texts = state.diffs[id + "|texts"];
+  if (texts.error) return `<div class="hint">${esc(texts.error)}</div>`;
+  return Object.entries(texts).map(([component, text]) =>
+    `<details><summary>${esc(COMPONENT_LABEL[component] || component)}</summary><div class="diff">${esc(text)}</div></details>`).join("");
+}
+
+$("versions").addEventListener("change", async (event) => {
+  const id = event.target.dataset.label;
+  if (!id) return;
+  await api(`/api/prompt-versions/${id}`, { method: "PUT", body: JSON.stringify({ label: event.target.value }) });
+  loadHistory();
+});
 
 // ---------------------------------------------------------------- start
 
