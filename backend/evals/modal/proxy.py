@@ -4,8 +4,8 @@ Cowriter only connects to Ollama on this computer, and the Modal server only ans
 carrying a proxy auth token. This listens on 127.0.0.1, adds the token, and streams responses
 back unchanged, so Cowriter (or the eval runner) treats Modal as a local Ollama:
 
-    export MODAL_PROXY_KEY=wk-... MODAL_PROXY_SECRET=ws-...   # Modal dashboard: Settings > Proxy Auth Tokens
-    python -m backend.evals.modal.proxy https://<workspace>--cowriter-ollama-serve.modal.run --warm gemma4:31b
+    # .env at the repo root (gitignored): MODAL_PROXY_KEY, MODAL_PROXY_SECRET, optionally MODAL_OLLAMA_URL
+    python -m backend.evals.modal.proxy [https://<workspace>--cowriter-ollama-serve.modal.run] --warm gemma4:31b
 
 then run evals with ``--ollama-url http://127.0.0.1:11435``. ``--warm`` starts the GPU container
 and loads the model before you begin, since a cold start can outlast the provider's 120 s timeout.
@@ -18,12 +18,36 @@ import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
 DEFAULT_PORT = 11435
+ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
               "proxy-authorization", "proxy-authenticate", "host", "content-length"}
+
+
+def load_env(path: Path = ENV_FILE) -> dict[str, str]:
+    """Read KEY=value lines (comments, blanks and surrounding quotes allowed) from a .env file."""
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def setting(name: str, env_file: dict[str, str]) -> str | None:
+    """The shell environment wins over .env; empty values count as unset."""
+    return os.environ.get(name) or env_file.get(name) or None
 
 
 class Upstream:
@@ -100,14 +124,18 @@ def warm(upstream: Upstream, model: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m backend.evals.modal.proxy", description=__doc__.split("\n\n")[0])
-    parser.add_argument("url", help="the Modal server URL printed by `modal deploy`")
+    parser.add_argument("url", nargs="?", help="the Modal server URL printed by `modal deploy` (default: MODAL_OLLAMA_URL)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--warm", action="append", default=[], metavar="MODEL", help="load this model first (repeatable)")
     args = parser.parse_args(argv)
 
-    key, secret = os.environ.get("MODAL_PROXY_KEY"), os.environ.get("MODAL_PROXY_SECRET")
+    env_file = load_env()
+    key, secret = setting("MODAL_PROXY_KEY", env_file), setting("MODAL_PROXY_SECRET", env_file)
     if not key or not secret:
-        parser.error("set MODAL_PROXY_KEY and MODAL_PROXY_SECRET (a Modal proxy auth token)")
+        parser.error(f"set MODAL_PROXY_KEY and MODAL_PROXY_SECRET (a Modal proxy auth token) in {ENV_FILE}")
+    args.url = args.url or setting("MODAL_OLLAMA_URL", env_file)
+    if not args.url:
+        parser.error(f"pass the Modal server URL or set MODAL_OLLAMA_URL in {ENV_FILE}")
     upstream = Upstream(args.url, key, secret)
     for model in args.warm:
         warm(upstream, model)
