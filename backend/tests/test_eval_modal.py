@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from backend.evals import runner
-from backend.evals.modal.proxy import Upstream, make_handler
+from backend.evals.modal.proxy import Upstream, load_env, make_handler, setting
 
 
 class FakeModal(BaseHTTPRequestHandler):
@@ -70,6 +70,22 @@ class ProxyTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 401)
+
+
+class EnvFileTests(unittest.TestCase):
+    def test_reads_values_skipping_comments_and_quotes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, ".env")
+            path.write_text('# token\nMODAL_PROXY_KEY="wk-1"\nexport MODAL_PROXY_SECRET=ws-2\nMODAL_OLLAMA_URL=\n\n', encoding="utf-8")
+            values = load_env(path)
+        self.assertEqual(values, {"MODAL_PROXY_KEY": "wk-1", "MODAL_PROXY_SECRET": "ws-2", "MODAL_OLLAMA_URL": ""})
+        self.assertIsNone(setting("MODAL_OLLAMA_URL", values))
+        self.assertEqual(load_env(Path("/nonexistent/.env")), {})
+
+    def test_shell_environment_wins(self):
+        with unittest.mock.patch.dict("os.environ", {"MODAL_PROXY_KEY": "from-shell"}):
+            self.assertEqual(setting("MODAL_PROXY_KEY", {"MODAL_PROXY_KEY": "from-file"}), "from-shell")
 
 
 class BenchArgsTests(unittest.TestCase):

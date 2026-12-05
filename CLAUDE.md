@@ -57,7 +57,7 @@ backend/.venv/bin/python -m backend.evals.runner bench (--connection ID | --olla
 # Models too big for this machine: Ollama on a Modal GPU (Modal CLI via uvx, not a project dependency)
 uvx modal run backend/evals/modal/ollama_app.py --models gemma4:31b,qwen3.6:27b   # pull into the Modal volume
 uvx modal deploy backend/evals/modal/ollama_app.py                                # prints the server URL
-MODAL_PROXY_KEY=wk-... MODAL_PROXY_SECRET=ws-... backend/.venv/bin/python -m backend.evals.modal.proxy URL --warm gemma4:31b
+backend/.venv/bin/python -m backend.evals.modal.proxy [URL] --warm gemma4:31b   # token (and URL) from .env: MODAL_PROXY_KEY, MODAL_PROXY_SECRET, MODAL_OLLAMA_URL
 # ...then run/bench with --ollama-url http://127.0.0.1:11435; `uvx modal app stop cowriter-ollama` when done
 ```
 The Modal server requires a proxy auth token, so the local proxy (`evals/modal/proxy.py`, loopback only) adds it; Cowriter's Ollama provider only accepts loopback URLs. The Modal app pins the local Ollama version and a 4096-token context (`COWRITER_OLLAMA_CONTEXT`) so results compare with local runs; GPU via `COWRITER_MODAL_GPU` (default L40S). `--ollama-url` adds a connection to the run's DB copy only.
