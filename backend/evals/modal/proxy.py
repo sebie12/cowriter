@@ -1,10 +1,10 @@
 """A loopback proxy that lets Cowriter use the Ollama server running on Modal.
 
 Cowriter only connects to Ollama on this computer, and the Modal server only answers requests
-carrying a proxy auth token. This listens on 127.0.0.1, adds the token, and streams responses
-back unchanged, so Cowriter (or the eval runner) treats Modal as a local Ollama:
+carrying its access key. This listens on 127.0.0.1, adds the key, and streams responses back
+unchanged, so Cowriter (or the eval runner) treats Modal as a local Ollama:
 
-    # .env at the repo root (gitignored): MODAL_PROXY_KEY, MODAL_PROXY_SECRET, optionally MODAL_OLLAMA_URL
+    # .env at the repo root (gitignored): COWRITER_MODAL_TOKEN (python -m backend.evals.modal.auth), MODAL_OLLAMA_URL
     python -m backend.evals.modal.proxy [https://<workspace>--cowriter-ollama-serve.modal.run] --warm gemma4:31b
 
 then run evals with ``--ollama-url http://127.0.0.1:11435``. ``--warm`` starts the GPU container
@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 
 DEFAULT_PORT = 11435
+TOKEN_NAME = "COWRITER_MODAL_TOKEN"
 ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
               "proxy-authorization", "proxy-authenticate", "host", "content-length"}
@@ -51,12 +52,12 @@ def setting(name: str, env_file: dict[str, str]) -> str | None:
 
 
 class Upstream:
-    def __init__(self, url: str, key: str, secret: str, timeout: float = 15 * 60, reload_env: bool = False):
+    def __init__(self, url: str, token: str, timeout: float = 15 * 60, reload_env: bool = False):
         parts = urlsplit(url.rstrip("/"))
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError(f"Not a server URL: {url}")
         self.scheme, self.host, self.port = parts.scheme, parts.hostname, parts.port
-        self.key, self.secret = key, secret
+        self.token = token
         self.timeout = timeout
         self.reload_env = reload_env
 
@@ -64,13 +65,11 @@ class Upstream:
         """Pick up a token changed in .env without restarting the proxy (the shell still wins)."""
         if not self.reload_env:
             return
-        env_file = load_env()
-        self.key = setting("MODAL_PROXY_KEY", env_file) or self.key
-        self.secret = setting("MODAL_PROXY_SECRET", env_file) or self.secret
+        self.token = setting(TOKEN_NAME, load_env()) or self.token
 
     @property
     def headers(self) -> dict[str, str]:
-        return {"Modal-Key": self.key, "Modal-Secret": self.secret}
+        return {"Authorization": f"Bearer {self.token}"}
 
     def connect(self) -> http.client.HTTPConnection:
         cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
@@ -144,13 +143,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     env_file = load_env()
-    key, secret = setting("MODAL_PROXY_KEY", env_file), setting("MODAL_PROXY_SECRET", env_file)
-    if not key or not secret:
-        parser.error(f"set MODAL_PROXY_KEY and MODAL_PROXY_SECRET (a Modal proxy auth token) in {ENV_FILE}")
+    token = setting(TOKEN_NAME, env_file)
+    if not token:
+        parser.error(f"no {TOKEN_NAME} in {ENV_FILE}; create it with python -m backend.evals.modal.auth")
     args.url = args.url or setting("MODAL_OLLAMA_URL", env_file)
     if not args.url:
         parser.error(f"pass the Modal server URL or set MODAL_OLLAMA_URL in {ENV_FILE}")
-    upstream = Upstream(args.url, key, secret, reload_env=True)
+    upstream = Upstream(args.url, token, reload_env=True)
     for model in args.warm:
         warm(upstream, model)
 
