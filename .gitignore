@@ -20,3 +20,5 @@ eval-datasets/
 # Eval fixtures extracted from eval-sample-projects/Latex (rebuild with backend.evals.prepare_projects)
 eval-sample-projects/projects/
 eval-sample-projects/text/
+# Eval runs (results, copied app database)
+backend/evals/runs/

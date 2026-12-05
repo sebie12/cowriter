@@ -356,6 +356,11 @@ def _check_tool_loop_input(input_: dict) -> list[str]:
     for index, message in enumerate(input_.get("history", [])):
         if not isinstance(message, dict) or message.get("role") not in ("user", "assistant", "tool"):
             errors.append(f"input.history[{index}] must have a user, assistant or tool role")
+        elif message["role"] == "tool" and (
+            message.get("name") not in TOOLS or not isinstance(message.get("arguments"), dict)
+        ):
+            # A seeded call without its arguments teaches the model to repeat a broken call.
+            errors.append(f"input.history[{index}] tool entries need a tool name and their arguments")
     return errors
 
 
