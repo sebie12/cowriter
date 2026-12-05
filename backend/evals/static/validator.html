@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cowriter eval validator</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
+    --accent: #2f5d8a; --ok: #2e7d4f; --bad: #b23b3b; --warn: #a86b00; --mark: #fff1b8;
+    --mark-claim: #ffd9d4; --mark-grammar: #d9ecff; --mark-style: #e9ddff;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161614; --panel: #1f1f1d; --ink: #e9e7e1; --muted: #9b998f; --line: #34332f;
+      --accent: #7fb0e0; --ok: #6cc28f; --bad: #e07a7a; --warn: #e0b060; --mark: #5a4b12;
+      --mark-claim: #5c2a26; --mark-grammar: #1f3d5c; --mark-style: #3d2f5c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; gap: 16px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+  select, input, textarea, button { font: inherit; color: inherit; }
+  select, input[type=text], textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  textarea { width: 100%; resize: vertical; }
+  button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--ok); border-color: var(--ok); color: #fff; }
+  button.danger { color: var(--bad); }
+  .progress { color: var(--muted); font-size: 13px; }
+  .bar { width: 180px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 8px; }
+  .bar span { display: block; height: 100%; background: var(--ok); }
+  .desc { color: var(--muted); font-size: 13px; flex-basis: 100%; }
+  main { flex: 1; display: grid; grid-template-columns: 320px 1fr; min-height: 0; }
+  #list { overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); }
+  .item { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .item:hover { background: var(--bg); }
+  .item.active { background: var(--bg); box-shadow: inset 3px 0 var(--accent); }
+  .item .id { font-family: ui-monospace, monospace; font-size: 12px; }
+  .item .preview { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { font-size: 11px; border-radius: 10px; padding: 0 7px; border: 1px solid currentColor; margin-left: 6px; }
+  .badge.validated { color: var(--ok); } .badge.rejected { color: var(--bad); } .badge.unvalidated { color: var(--muted); } .badge.stale { color: var(--warn); }
+  #detail { overflow-y: auto; padding: 16px 24px 0; }
+  #detail.empty { display: grid; place-items: center; color: var(--muted); }
+  section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+  section.card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  .meta { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  .notes { font-style: italic; color: var(--muted); }
+  .draft { white-space: pre-wrap; }
+  mark { background: var(--mark); color: inherit; border-radius: 2px; }
+  mark.claim { background: var(--mark-claim); } mark.grammar { background: var(--mark-grammar); } mark.style { background: var(--mark-style); }
+  .issue { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 8px; display: grid; gap: 6px; grid-template-columns: 110px 1fr; align-items: start; }
+  .issue label, .field label { color: var(--muted); font-size: 12px; padding-top: 6px; }
+  .field { display: grid; grid-template-columns: 150px 1fr; gap: 6px 10px; align-items: start; margin-bottom: 8px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-top: 4px; font-size: 13px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .chat { display: grid; gap: 6px; }
+  .msg { border-left: 3px solid var(--line); padding: 2px 10px; white-space: pre-wrap; }
+  .msg b { font-size: 12px; color: var(--muted); text-transform: uppercase; }
+  pre { white-space: pre-wrap; margin: 0; font-size: 12.5px; }
+  .actions { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0; display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .error { color: var(--bad); white-space: pre-wrap; }
+  .hint { color: var(--muted); font-size: 12px; }
+  #paper { max-height: 420px; overflow-y: auto; white-space: pre-wrap; font-size: 13px; border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+  .diff { color: var(--warn); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Eval validator</h1>
+  <label>Dataset <select id="dataset"></select></label>
+  <label>Show <select id="filter">
+    <option value="">all</option><option value="unvalidated">unvalidated</option>
+    <option value="validated">validated</option><option value="rejected">rejected</option>
+  </select></label>
+  <span class="progress" id="progress"></span>
+  <div class="desc" id="description"></div>
+</header>
+<main>
+  <nav id="list"></nav>
+  <div id="detail" class="empty">Pick an example.</div>
+</main>
+<script>
+const state = { datasets: [], dataset: null, items: [], current: null, meta: null };
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  return body;
+}
+
+async function init() {
+  state.meta = await api("/api/meta");
+  await loadDatasets();
+  const saved = localStorage.getItem("validator.dataset");
+  state.dataset = state.datasets.some((d) => d.name === saved) ? saved : state.datasets[0].name;
+  $("#dataset").value = state.dataset;
+  $("#filter").value = localStorage.getItem("validator.filter") || "";
+  await loadList();
+}
+
+async function loadDatasets() {
+  state.datasets = await api("/api/datasets");
+  $("#dataset").innerHTML = state.datasets.map((d) =>
+    `<option value="${d.name}">${d.name} (${d.counts.validated}/${d.total} validated)</option>`).join("");
+  if (state.dataset) $("#dataset").value = state.dataset;
+  renderProgress();
+}
+
+function renderProgress() {
+  const d = state.datasets.find((x) => x.name === state.dataset);
+  if (!d) return;
+  const done = d.counts.validated + d.counts.rejected;
+  $("#progress").innerHTML = `<span class="bar"><span style="width:${d.total ? (100 * done) / d.total : 0}%"></span></span>` +
+    `${d.counts.validated} validated · ${d.counts.rejected} rejected · ${d.counts.unvalidated} to review`;
+  $("#description").textContent = d.description;
+}
+
+async function loadList(selectId) {
+  const filter = $("#filter").value;
+  state.items = await api(`/api/datasets/${state.dataset}/examples${filter ? `?status=${filter}` : ""}`);
+  renderProgress();
+  $("#list").innerHTML = state.items.map((item) => `
+    <div class="item" data-id="${esc(item.id)}">
+      <div class="id">${esc(item.id.split("/").slice(1).join("/"))} <span class="hint">${item.language}</span>
+        <span class="badge ${item.status}">${item.status}</span>${item.stale ? '<span class="badge stale">stale</span>' : ""}</div>
+      <div class="preview">${esc(item.preview)}</div>
+    </div>`).join("") || '<div class="item hint">No examples.</div>';
+  const id = selectId && state.items.some((i) => i.id === selectId) ? selectId : state.items[0]?.id;
+  if (id) await openExample(id); else { $("#detail").className = "empty"; $("#detail").textContent = "No examples."; }
+}
+
+async function openExample(id) {
+  state.current = await api(`/api/datasets/${state.dataset}/examples/${encodeURIComponent(id).replace(/%2F/g, "/")}`);
+  document.querySelectorAll(".item").forEach((el) => el.classList.toggle("active", el.dataset.id === id));
+  document.querySelector(`.item[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  renderDetail();
+}
+
+// ---------------------------------------------------------------- rendering
+
+function highlight(text, issues) {
+  const spans = [];
+  for (const issue of issues || []) {
+    if (!issue.quote) continue;
+    const start = text.indexOf(issue.quote);
+    if (start >= 0) spans.push({ start, end: start + issue.quote.length, type: issue.type });
+  }
+  spans.sort((a, b) => a.start - b.start);
+  let out = "", at = 0;
+  for (const s of spans) {
+    if (s.start < at) continue; // overlapping quotes: keep the first
+    out += esc(text.slice(at, s.start)) + `<mark class="${s.type}" title="${s.type}">${esc(text.slice(s.start, s.end))}</mark>`;
+    at = s.end;
+  }
+  return out + esc(text.slice(at));
+}
+
+function renderInput(ex) {
+  const i = ex.input;
+  switch (state.dataset) {
+    case "proofreading":
+      return `<div class="meta">Essay project: <b>${esc(i.essay_project)}</b></div><div class="draft" id="draft">${highlight(i.draft, ex.expected.issues)}</div>`;
+    case "autofill":
+      return `<div class="meta">Uses the essay: <b>${i.use_essay ? "yes" : "no"}</b></div>` +
+        (i.brief ? `<div><b>Brief:</b> ${esc(i.brief)}</div>` : '<div class="hint">No brief.</div>');
+    case "file_qa":
+      return `<div class="draft"><b>${esc(i.question)}</b></div>`;
+    case "tool_loop":
+      return `<div class="field"><label>Settings</label><pre>${esc(JSON.stringify(i.settings, null, 1))}</pre></div>` +
+        `<div class="field"><label>Memories</label><pre>${i.memories.length ? esc(i.memories.map((m) => `${m.topic}: ${m.content}`).join("\n")) : "none"}</pre></div>` +
+        `<div class="chat">${i.history.map((m) => `<div class="msg"><b>${esc(m.role)}${m.name ? ` · ${esc(m.name)}` : ""}</b>\n${esc(m.content)}</div>`).join("")}` +
+        `<div class="msg" style="border-color:var(--accent)"><b>user (this turn)</b>\n${esc(i.user_message)}</div></div>`;
+  }
+}
+
+function issueRow(issue = { type: "spelling", quote: "", explanation: "", suggestion: "" }) {
+  const types = state.meta.issue_types.map((t) => `<option ${t === issue.type ? "selected" : ""}>${t}</option>`).join("");
+  return `<div class="issue">
+    <label>Type</label><div class="row"><select data-k="type">${types}</select><button type="button" class="danger" data-remove>Remove</button></div>
+    <label>Quote</label><textarea rows="2" data-k="quote">${esc(issue.quote)}</textarea>
+    <label>Explanation</label><textarea rows="2" data-k="explanation">${esc(issue.explanation)}</textarea>
+    <label>Suggestion</label><textarea rows="2" data-k="suggestion" placeholder="(none)">${esc(issue.suggestion ?? "")}</textarea>
+  </div>`;
+}
+
+function renderEditor(ex) {
+  const e = ex.expected;
+  const opts = state.meta.setting_options;
+  switch (state.dataset) {
+    case "proofreading":
+      return `<div class="field"><label>On topic</label><div class="checks"><label><input type="checkbox" id="on_topic" ${e.topic?.on_topic ? "checked" : ""}> the draft is about the essay's topic</label></div></div>
+        <div id="issues">${(e.issues || []).map(issueRow).join("")}</div>
+        <button type="button" id="add-issue">+ Add issue</button> <span class="hint">Quotes must appear verbatim in the draft. Highlights update as you type.</span>`;
+    case "autofill": {
+      const fields = Object.entries(opts).map(([key, values]) => {
+        const select = `<select data-setting="${key}"><option value="">— not scored —</option>${values.map((v) => `<option ${e[key] === v ? "selected" : ""}>${v}</option>`).join("")}</select>`;
+        const acc = (e.acceptable || {})[key] || [];
+        const checks = values.map((v) => `<label><input type="checkbox" data-accept="${key}" value="${v}" ${acc.includes(v) ? "checked" : ""}> ${v}</label>`).join("");
+        return `<div class="field"><label>${key}</label><div>${select}<div class="checks"><span class="hint">also acceptable:</span>${checks}</div></div></div>`;
+      }).join("");
+      return `<div class="field"><label>Title</label><input type="text" id="title" value="${esc(e.title)}"></div>${fields}`;
+    }
+    case "file_qa":
+      return `<div class="field"><label>Answerable</label><div class="checks"><label><input type="checkbox" id="answerable" ${e.answerable ? "checked" : ""}> the files answer this question</label></div></div>
+        <div class="field"><label>Answer</label><textarea rows="3" id="answer">${esc(e.answer)}</textarea></div>
+        <div class="field"><label>Evidence<br><span class="hint">one quote per line</span></label><textarea rows="4" id="evidence">${esc((e.evidence || []).join("\n"))}</textarea></div>
+        <div class="field"><label>File</label><input type="text" id="file" value="${esc(e.file || "")}"></div>`;
+    case "tool_loop":
+      return `<div class="hint">Calls: name + arguments (subset-matched); <code>"optional": true</code> marks calls that are fine but not required. <code>no_tool</code> must be true exactly when there are no calls.</div>
+        <textarea id="json" rows="18" spellcheck="false" style="font-family:ui-monospace,monospace;font-size:12.5px">${esc(JSON.stringify(e, null, 2))}</textarea>`;
+  }
+}
+
+function renderDetail() {
+  const ex = state.current;
+  const v = ex.validation;
+  const edited = v?.expected && JSON.stringify(v.expected) !== JSON.stringify(ex.generated_expected);
+  $("#detail").className = "";
+  $("#detail").innerHTML = `
+    <section class="card">
+      <h2>${esc(ex.id)} <span class="badge ${ex.validation_status}">${ex.validation_status}</span>${ex.stale ? '<span class="badge stale">stale: the generated example changed after review</span>' : ""}</h2>
+      <div class="meta">Project <b>${esc(ex.project)}</b> · language <b>${esc(ex.language)}</b>${edited ? ' · <span class="diff">edited by you</span>' : ""}${v?.validated_at ? ` · reviewed ${esc(v.validated_at)}` : ""}</div>
+      <div class="notes">${esc(ex.notes)}</div>
+    </section>
+    <section class="card"><h2>Input</h2>${renderInput(ex)}
+      <div class="row" style="margin-top:10px"><button type="button" id="toggle-paper">Show paper text</button><input type="text" id="paper-search" placeholder="Find in paper…" style="display:none;flex:1"></div>
+      <div id="paper" hidden></div>
+    </section>
+    <section class="card"><h2>Expected answer</h2>${renderEditor(ex)}</section>
+    <section class="card"><h2>Review notes</h2><textarea id="review-notes" rows="2" placeholder="Optional notes">${esc(v?.notes || "")}</textarea></section>
+    <div class="actions">
+      <button class="primary" id="validate" title="Ctrl+Enter">Validate &amp; save</button>
+      <button class="danger" id="reject">Reject</button>
+      <button id="revert" ${v ? "" : "disabled"}>Revert to generated</button>
+      <button id="next" title="Alt+N">Next unvalidated →</button>
+      <span class="hint">J/K or ↑/↓ outside text fields to move between examples</span>
+      <span class="error" id="error"></span>
+    </div>`;
+  bindEditor();
+}
+
+// ---------------------------------------------------------------- editing
+
+function collectExpected() {
+  switch (state.dataset) {
+    case "proofreading":
+      return {
+        topic: { on_topic: $("#on_topic").checked },
+        issues: [...document.querySelectorAll("#issues .issue")].map((row) => {
+          const get = (k) => $(`[data-k="${k}"]`, row).value;
+          return { type: get("type"), quote: get("quote"), explanation: get("explanation").trim(), suggestion: get("suggestion").trim() || null };
+        }),
+      };
+    case "autofill": {
+      const out = { title: $("#title").value.trim(), acceptable: {} };
+      for (const key of Object.keys(state.meta.setting_options)) {
+        out[key] = $(`[data-setting="${key}"]`).value || null;
+        const acc = [...document.querySelectorAll(`[data-accept="${key}"]:checked`)].map((el) => el.value);
+        if (acc.length) out.acceptable[key] = acc;
+      }
+      return out;
+    }
+    case "file_qa":
+      return {
+        answer: $("#answer").value.trim(),
+        evidence: $("#evidence").value.split("\n").map((s) => s.trim()).filter(Boolean),
+        file: $("#file").value.trim(),
+        answerable: $("#answerable").checked,
+      };
+    case "tool_loop":
+      try { return JSON.parse($("#json").value); } catch (err) { throw new Error(`Invalid JSON: ${err.message}`); }
+  }
+}
+
+function refreshHighlights() {
+  if (state.dataset !== "proofreading") return;
+  try { $("#draft").innerHTML = highlight(state.current.input.draft, collectExpected().issues); } catch {}
+}
+
+function bindEditor() {
+  $("#add-issue")?.addEventListener("click", () => { $("#issues").insertAdjacentHTML("beforeend", issueRow()); });
+  $("#issues")?.addEventListener("click", (e) => { if (e.target.matches("[data-remove]")) { e.target.closest(".issue").remove(); refreshHighlights(); } });
+  $("#issues")?.addEventListener("input", refreshHighlights);
+  $("#validate").addEventListener("click", () => save("validated"));
+  $("#reject").addEventListener("click", () => save("rejected"));
+  $("#revert").addEventListener("click", revert);
+  $("#next").addEventListener("click", nextUnvalidated);
+  $("#toggle-paper").addEventListener("click", togglePaper);
+  $("#paper-search").addEventListener("input", (e) => searchPaper(e.target.value));
+}
+
+async function save(status) {
+  $("#error").textContent = "";
+  try {
+    const expected = status === "validated" ? collectExpected() : null;
+    const id = state.current.id;
+    const next = nextUnvalidatedId();
+    await api(`/api/datasets/${state.dataset}/examples/${id}`, {
+      method: "PUT", body: JSON.stringify({ status, expected, notes: $("#review-notes").value }),
+    });
+    await loadDatasets();
+    await loadList(next || id); // move on to the next example to review
+  } catch (err) { $("#error").textContent = err.message; }
+}
+
+function nextUnvalidatedId() {
+  const index = state.items.findIndex((i) => i.id === state.current?.id);
+  const order = [...state.items.slice(index + 1), ...state.items.slice(0, Math.max(index, 0))];
+  return order.find((i) => i.status === "unvalidated")?.id;
+}
+
+async function revert() {
+  if (!confirm("Discard your review of this example and go back to the generated answer?")) return;
+  const id = state.current.id;
+  await api(`/api/datasets/${state.dataset}/examples/${id}`, { method: "DELETE" });
+  await loadDatasets();
+  await loadList(id);
+}
+
+async function nextUnvalidated() {
+  const next = nextUnvalidatedId();
+  if (next) await openExample(next);
+  else $("#error").textContent = "Nothing left to review in this list.";
+}
+
+async function togglePaper() {
+  const paper = $("#paper");
+  if (!paper.hidden) { paper.hidden = true; $("#paper-search").style.display = "none"; $("#toggle-paper").textContent = "Show paper text"; return; }
+  const project = state.current.input.essay_project || state.current.project;
+  try {
+    const { text } = await api(`/api/projects/${project}/text`);
+    paper.dataset.text = text;
+    paper.textContent = text;
+    paper.hidden = false;
+    $("#paper-search").style.display = "";
+    $("#toggle-paper").textContent = "Hide paper text";
+    const first = state.dataset === "file_qa" ? state.current.expected.evidence?.[0] : "";
+    if (first) { $("#paper-search").value = first.slice(0, 60); searchPaper($("#paper-search").value); }
+  } catch (err) { $("#error").textContent = err.message; }
+}
+
+function searchPaper(query) {
+  const paper = $("#paper"), text = paper.dataset.text || "";
+  if (!query.trim()) { paper.textContent = text; return; }
+  const lower = text.toLowerCase(), q = query.toLowerCase();
+  let out = "", at = 0, i;
+  while ((i = lower.indexOf(q, at)) >= 0) { out += esc(text.slice(at, i)) + `<mark>${esc(text.slice(i, i + q.length))}</mark>`; at = i + q.length; }
+  paper.innerHTML = out + esc(text.slice(at));
+  paper.querySelector("mark")?.scrollIntoView({ block: "center" });
+}
+
+// ---------------------------------------------------------------- events
+
+$("#dataset").addEventListener("change", async (e) => { state.dataset = e.target.value; localStorage.setItem("validator.dataset", state.dataset); await loadList(); });
+$("#filter").addEventListener("change", async (e) => { localStorage.setItem("validator.filter", e.target.value); await loadList(state.current?.id); });
+$("#list").addEventListener("click", (e) => { const item = e.target.closest(".item[data-id]"); if (item) openExample(item.dataset.id); });
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); save("validated"); return; }
+  if (e.altKey && e.key.toLowerCase() === "n") { e.preventDefault(); nextUnvalidated(); return; }
+  if (e.target.matches("input, textarea, select")) return;
+  const index = state.items.findIndex((i) => i.id === state.current?.id);
+  if ((e.key === "j" || e.key === "ArrowDown") && state.items[index + 1]) { e.preventDefault(); openExample(state.items[index + 1].id); }
+  if ((e.key === "k" || e.key === "ArrowUp") && index > 0) { e.preventDefault(); openExample(state.items[index - 1].id); }
+});
+init().catch((err) => { $("#detail").textContent = err.message; });
+</script>
+</body>
+</html>
