@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cowriter benchmarks</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
+    --accent: #2f5d8a; --ok: #2e7d4f; --bad: #b23b3b; --warn: #a86b00; --soft: #eef3f8;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161614; --panel: #1f1f1d; --ink: #e9e7e1; --muted: #9b998f; --line: #34332f;
+      --accent: #7fb0e0; --ok: #6cc28f; --bad: #e07a7a; --warn: #e0b060; --soft: #22303d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); }
+  header { display: flex; gap: 14px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; }
+  .pill { font-size: 12px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); display: inline-block; }
+  .dot.on { background: var(--ok); } .dot.off { background: var(--bad); }
+  header a { margin-left: auto; color: var(--accent); font-size: 13px; }
+  select, input, button { font: inherit; color: inherit; }
+  select, input[type=text], input[type=number] { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button.small { padding: 1px 8px; font-size: 12px; }
+  main { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 16px; padding: 16px 18px; align-items: start; }
+  aside, .content { display: grid; gap: 16px; min-width: 0; }
+  aside { position: sticky; top: 62px; max-height: calc(100vh - 78px); overflow-y: auto; }
+  section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+  section.card > h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  section.card > h2 .spacer { flex: 1; }
+  .field { margin-bottom: 12px; }
+  .field > label, .field > .label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .segmented label { padding: 4px 14px; cursor: pointer; border-right: 1px solid var(--line); }
+  .segmented label:last-child { border-right: 0; }
+  .segmented input { display: none; }
+  .segmented label:has(input:checked) { background: var(--accent); color: #fff; }
+  .models { border: 1px solid var(--line); border-radius: 6px; max-height: 240px; overflow-y: auto; }
+  .model { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12.5px; }
+  .model:last-child { border-bottom: 0; }
+  .model .tag { margin-left: auto; font-family: system-ui, sans-serif; font-size: 11px; color: var(--muted); }
+  .model .tag.ready { color: var(--ok); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row.fill { flex-wrap: nowrap; }
+  .row.fill > input, .row.fill > select { min-width: 0; flex: 1; }
+  .checks { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .error { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
+  .job { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+  .job .title { display: flex; gap: 8px; align-items: center; }
+  .job .title b { font-weight: 600; }
+  .job pre { margin: 6px 0 0; font-size: 11.5px; max-height: 140px; overflow-y: auto; background: var(--bg); padding: 6px 8px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }
+  .job.expanded pre { max-height: 420px; }
+  .badge { font-size: 11px; border-radius: 10px; padding: 0 7px; border: 1px solid currentColor; white-space: nowrap; }
+  .badge.running { color: var(--accent); } .badge.done, .badge.pass { color: var(--ok); }
+  .badge.failed, .badge.fail, .badge.error { color: var(--bad); } .badge.queued, .badge.cancelled, .badge.unscored { color: var(--muted); }
+  .badge.local { color: var(--ink); } .badge.modal { color: var(--warn); }
+  .bar { flex: 1; min-width: 80px; max-width: 220px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--accent); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+  th { font-size: 11.5px; color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--panel); }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr:hover { background: var(--bg); }
+  tr.selected { background: var(--soft) !important; }
+  td.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  td.wrap { white-space: normal; min-width: 220px; color: var(--muted); }
+  td.best { font-weight: 700; color: var(--ok); }
+  .dim { color: var(--muted); }
+  .examples { max-height: 520px; overflow-y: auto; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .metric-group td:first-child { font-weight: 600; padding-top: 12px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Cowriter benchmarks</h1>
+  <span class="pill"><span class="dot" id="dot-local"></span>Local Ollama</span>
+  <span class="pill"><span class="dot" id="dot-modal"></span><span id="modal-status">Modal</span></span>
+  <a href="http://127.0.0.1:5050" target="_blank" rel="noopener">Validator ↗</a>
+</header>
+<main>
+  <aside>
+    <section class="card">
+      <h2>New run</h2>
+      <div class="field">
+        <span class="label">Run on</span>
+        <div class="segmented" id="target">
+          <label><input type="radio" name="target" value="local" checked>This computer</label>
+          <label><input type="radio" name="target" value="modal">Modal GPU</label>
+        </div>
+        <div class="hint" id="target-hint"></div>
+      </div>
+      <div class="field">
+        <label>Models <button class="small" id="refresh-models" type="button">Refresh</button></label>
+        <div class="models" id="models"></div>
+        <div class="row fill" style="margin-top:6px">
+          <input type="text" id="custom-model" placeholder="other tag, e.g. qwen3.5:9b">
+          <button type="button" id="add-model">Add</button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="label">Datasets</span>
+        <div class="checks" id="datasets"></div>
+      </div>
+      <div class="field row">
+        <label>Language <select id="language"><option value="">all</option></select></label>
+        <label>Limit / dataset <input type="number" id="limit" min="1" placeholder="all" style="width:70px"></label>
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="validated-only"> Validated examples only</label>
+      </div>
+      <div class="field">
+        <span class="label">File QA judge <span class="hint">(without one, file QA gets token F1 only)</span></span>
+        <div class="row fill">
+          <select id="judge-connection"><option value="">none</option></select>
+          <input type="text" id="judge-model" placeholder="judge model">
+        </div>
+      </div>
+      <div class="row">
+        <button class="primary" id="start" type="button">Start</button>
+        <span class="hint" id="start-hint"></span>
+      </div>
+      <div class="error" id="start-error"></div>
+    </section>
+
+    <section class="card">
+      <h2>Modal server</h2>
+      <div class="hint" id="modal-detail" style="margin-bottom:8px"></div>
+      <div class="row">
+        <button type="button" id="deploy">Deploy</button>
+        <button type="button" id="pull" title="Download the checked models into the Modal volume (CPU only)">Pull checked models</button>
+        <button type="button" class="danger" id="stop-modal">Stop server</button>
+      </div>
+      <p class="hint">GPU time is billed while a run is going and for 10 idle minutes after it. Stop the server to end it right away.</p>
+    </section>
+  </aside>
+
+  <div class="content">
+    <section class="card">
+      <h2>Queue <span class="spacer"></span><button class="small" id="clear-finished" type="button">Hide finished</button></h2>
+      <div id="jobs"><div class="empty">Nothing running.</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Runs <span class="spacer"></span>
+        <button class="small" id="compare" type="button" disabled>Compare selected</button>
+        <button class="small" id="export-csv" type="button" disabled>Export CSV</button>
+        <button class="small" id="export-json" type="button" disabled>Export JSON</button>
+      </h2>
+      <div class="table-wrap"><table id="runs"></table></div>
+    </section>
+
+    <section class="card" id="detail" hidden>
+      <h2><span id="detail-title"></span><span class="spacer"></span><button class="small" id="close-detail" type="button">Close</button></h2>
+      <div id="detail-body"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const state = { options: null, installed: { local: [], modal: [] }, custom: { local: [], modal: [] }, checked: new Set(),
+  runs: [], selected: new Set(), sort: { key: "started_at", dir: -1 }, hideFinished: false, detail: null, expanded: new Set(), status: null };
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `${response.status} ${response.statusText}`);
+  return body;
+}
+
+// ---------------------------------------------------------------- formatting
+
+const PERCENT = /(rate|accuracy|precision|recall|^f1$|correct|partial|title_present|title_similarity|read_file_used|required_calls_made|token_f1)/;
+const LOWER_IS_BETTER = /(error|seconds|unexpected|state_error|failed|false_positives|topic_missing|load|tokens_per_example|partial)/;
+
+function fmt(metric, value) {
+  if (value === null || value === undefined) return '<span class="dim">–</span>';
+  if (typeof value === "number") {
+    if (PERCENT.test(metric) && value <= 1) return (value * 100).toFixed(1) + "%";
+    return Number.isInteger(value) ? String(value) : value.toFixed(value >= 100 ? 0 : 2);
+  }
+  return esc(value);
+}
+const target = () => document.querySelector('input[name="target"]:checked').value;
+const when = (iso) => iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+function duration(seconds) {
+  if (!seconds && seconds !== 0) return "";
+  const s = Math.round(seconds);
+  return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+// ---------------------------------------------------------------- status and options
+
+async function loadStatus() {
+  try {
+    const status = state.status = await api("/api/status");
+    $("dot-local").className = "dot " + (status.local.ollama ? "on" : "off");
+    const modal = status.modal;
+    $("dot-modal").className = "dot " + (modal.url && modal.token ? (modal.proxy ? "on" : "") : "off");
+    $("modal-status").textContent = !modal.url ? "Modal: not deployed" : !modal.token ? "Modal: token missing" :
+      modal.proxy ? "Modal: proxy running" : "Modal: ready";
+    $("modal-detail").innerHTML = modal.url
+      ? `Server: <code>${esc(modal.url.replace("https://", ""))}</code><br>Proxy: ${modal.proxy ? "running on " + esc(modal.proxy_url) : "starts with the first Modal run"}`
+      : "Not deployed yet: press Deploy (the URL is saved to .env).";
+    if (!modal.token) $("modal-detail").innerHTML += '<div class="error">Set MODAL_PROXY_KEY and MODAL_PROXY_SECRET in .env.</div>';
+    updateTargetHint();
+  } catch (error) { /* the server may be restarting */ }
+}
+
+function updateTargetHint() {
+  const status = state.status;
+  if (!status) return;
+  $("target-hint").textContent = target() === "local"
+    ? (status.local.ollama ? "Uses Ollama on this computer (4 GB GPU: models up to ~4B)." : "Ollama is not running on this computer.")
+    : (status.modal.url ? "Runs on an L40S (48 GB). Missing models are downloaded to Modal first." : "Deploy the Modal server first.");
+}
+
+async function loadOptions() {
+  const options = state.options = await api("/api/options");
+  $("datasets").innerHTML = options.datasets.map((d) =>
+    `<label title="${esc(d.description)}"><input type="checkbox" value="${d.name}" checked> ${d.name.replace("_", " ")}</label>`).join("");
+  $("language").innerHTML += options.languages.map((l) => `<option value="${l}">${l}</option>`).join("");
+  $("judge-connection").innerHTML += options.connections.filter((c) => c.status === "connected")
+    .map((c) => `<option value="${c.id}">${esc(c.provider)} · ${esc(c.label)}</option>`).join("");
+}
+
+async function loadModels(refresh = false) {
+  const where = target();
+  $("models").innerHTML = '<div class="empty" style="padding:6px 8px">Loading models…</div>';
+  try {
+    const body = await api(`/api/models?target=${where}${refresh ? "&refresh=1" : ""}`);
+    state.installed[where] = body.installed;
+  } catch (error) { state.installed[where] = []; }
+  renderModels();
+}
+
+function renderModels() {
+  const where = target();
+  const installed = new Set(state.installed[where]);
+  const names = [...new Set([...state.installed[where], ...state.options.suggested[where], ...state.custom[where]])];
+  const ready = where === "local" ? "installed" : "in volume";
+  $("models").innerHTML = names.map((name) => `
+    <label class="model"><input type="checkbox" value="${esc(name)}" ${state.checked.has(where + "|" + name) ? "checked" : ""}>
+      ${esc(name)}<span class="tag ${installed.has(name) ? "ready" : ""}">${installed.has(name) ? ready : "downloads first"}</span></label>`).join("")
+    || '<div class="empty" style="padding:6px 8px">No models.</div>';
+  updateStartHint();
+}
+
+function checkedModels() { return [...state.checked].filter((k) => k.startsWith(target() + "|")).map((k) => k.split("|")[1]); }
+
+function updateStartHint() {
+  const models = checkedModels();
+  $("start").disabled = !models.length;
+  $("pull").disabled = !(target() === "modal" && models.length);
+  $("start-hint").textContent = models.length ? `${models.length} model${models.length > 1 ? "s" : ""}, one after another` : "Check at least one model.";
+}
+
+$("models").addEventListener("change", (event) => {
+  const key = target() + "|" + event.target.value;
+  event.target.checked ? state.checked.add(key) : state.checked.delete(key);
+  updateStartHint();
+});
+$("target").addEventListener("change", () => { updateTargetHint(); renderModels(); loadModels(); });
+$("refresh-models").addEventListener("click", () => loadModels(true));
+function addCustom() {
+  const name = $("custom-model").value.trim();
+  if (!name) return;
+  if (!state.custom[target()].includes(name)) state.custom[target()].push(name);
+  state.checked.add(target() + "|" + name);
+  $("custom-model").value = "";
+  renderModels();
+}
+$("add-model").addEventListener("click", addCustom);
+$("custom-model").addEventListener("keydown", (event) => { if (event.key === "Enter") addCustom(); });
+
+// ---------------------------------------------------------------- jobs
+
+async function createJobs(body) {
+  $("start-error").textContent = "";
+  try {
+    await api("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+    await loadJobs();
+  } catch (error) { $("start-error").textContent = error.message; }
+}
+
+$("start").addEventListener("click", () => createJobs({
+  kind: "run", target: target(), models: checkedModels(),
+  datasets: [...$("datasets").querySelectorAll("input:checked")].map((i) => i.value),
+  language: $("language").value || null, limit: $("limit").value ? Number($("limit").value) : null,
+  validated_only: $("validated-only").checked,
+  judge_connection: $("judge-connection").value || null, judge_model: $("judge-model").value.trim() || null,
+}));
+$("pull").addEventListener("click", () => createJobs({ kind: "pull", models: checkedModels() }));
+$("deploy").addEventListener("click", () => createJobs({ kind: "deploy" }));
+$("stop-modal").addEventListener("click", () => {
+  if (confirm("Stop the Modal server? Running Modal jobs fail, and you need to deploy again before the next Modal run.")) createJobs({ kind: "stop_modal" });
+});
+$("clear-finished").addEventListener("click", () => {
+  state.hideFinished = !state.hideFinished;
+  $("clear-finished").textContent = state.hideFinished ? "Show finished" : "Hide finished";
+  loadJobs();
+});
+
+let jobsTimer = null, lastActive = 0;
+async function loadJobs() {
+  clearTimeout(jobsTimer);
+  let jobs = [];
+  try { jobs = await api("/api/jobs"); } catch (error) { /* retry below */ }
+  const active = jobs.filter((j) => j.status === "queued" || j.status === "running");
+  const shown = state.hideFinished ? active : jobs;
+  $("jobs").innerHTML = shown.length ? shown.map(renderJob).join("") : '<div class="empty">Nothing running.</div>';
+  if (active.length !== lastActive) { lastActive = active.length; loadRuns(); loadStatus(); if (!active.length) loadModels(); }
+  jobsTimer = setTimeout(loadJobs, active.length ? 2000 : 6000);
+}
+
+function renderJob(job) {
+  const elapsed = job.started ? duration((job.finished || Date.now() / 1000) - job.started) : "";
+  const [done, total] = job.progress || [0, 0];
+  const bar = job.kind === "run" && job.status === "running" && total
+    ? `<span class="bar"><span style="width:${(done / total * 100).toFixed(1)}%"></span></span><span class="hint">${done}/${total}</span>` : "";
+  const expanded = state.expanded.has(job.id);
+  return `<div class="job ${expanded ? "expanded" : ""}">
+    <div class="title"><span class="badge ${job.status}">${job.status}</span><span class="badge ${job.target}">${job.target}</span>
+      <b>${esc(job.label)}</b>${bar}<span class="spacer" style="flex:1"></span><span class="hint">${elapsed}</span>
+      ${job.run ? `<button class="small" onclick="openRuns(['${esc(job.run)}'])">Results</button>` : ""}
+      <button class="small" onclick="toggleLog(${job.id})">${expanded ? "Less" : "Log"}</button>
+      ${job.status === "queued" || job.status === "running" ? `<button class="small danger" onclick="cancelJob(${job.id})">Cancel</button>` : ""}
+    </div>
+    ${job.error ? `<div class="error">${esc(job.error)}</div>` : ""}
+    ${(expanded || job.status === "running") && job.log.length ? `<pre id="log-${job.id}">${esc(job.log.join("\n"))}</pre>` : ""}
+  </div>`;
+}
+
+async function toggleLog(id) {
+  if (state.expanded.has(id)) { state.expanded.delete(id); return loadJobs(); }
+  state.expanded.add(id);
+  const job = await api(`/api/jobs/${id}`);
+  await loadJobs();
+  const pre = $("log-" + id);
+  if (pre) { pre.textContent = job.log.join("\n"); pre.scrollTop = pre.scrollHeight; }
+}
+async function cancelJob(id) { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); loadJobs(); }
+
+// ---------------------------------------------------------------- runs table
+
+const DATASET_COLUMNS = [["proofreading", "Proofreading F1"], ["autofill", "Autofill pass"], ["tool_loop", "Tool loop pass"], ["file_qa", "File QA"]];
+const RUN_COLUMNS = [
+  ["model", "Model"], ["target", "Where"], ["started_at", "Started"], ["examples", "Examples", "num"],
+  ...DATASET_COLUMNS.map(([d, label]) => ["h:" + d, label, "num"]),
+  ["mean_seconds", "s / example", "num"], ["output_tokens_per_second", "Out tok/s", "num"],
+  ["thinking_seconds_per_example", "Thinking s", "num"],
+];
+
+function sortValue(run, key) {
+  if (key.startsWith("h:")) return run.headline?.[key.slice(2)]?.value ?? -1;
+  return run[key] ?? "";
+}
+
+async function loadRuns() {
+  try { state.runs = await api("/api/runs"); } catch (error) { return; }
+  renderRuns();
+}
+
+function renderRuns() {
+  const { key, dir } = state.sort;
+  const runs = [...state.runs].sort((a, b) => {
+    const x = sortValue(a, key), y = sortValue(b, key);
+    return (x > y ? 1 : x < y ? -1 : 0) * dir;
+  });
+  const best = {};
+  for (const [dataset] of DATASET_COLUMNS) {
+    const values = runs.map((r) => r.headline?.[dataset]?.value).filter((v) => typeof v === "number");
+    if (values.length > 1) best[dataset] = Math.max(...values);
+  }
+  const head = `<thead><tr><th></th>${RUN_COLUMNS.map(([k, label, cls]) =>
+    `<th class="${cls || ""}" data-key="${k}">${label}${key === k ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}<th>Export</th></tr></thead>`;
+  const rows = runs.map((run) => {
+    if (run.error) return `<tr><td></td><td colspan="${RUN_COLUMNS.length + 1}" class="error">${esc(run.name)}: ${esc(run.error)}</td></tr>`;
+    const cells = DATASET_COLUMNS.map(([dataset]) => {
+      const h = run.headline?.[dataset];
+      if (!h) return '<td class="num dim">–</td>';
+      const note = h.metric === "token_f1" ? ' <span class="hint">tok F1</span>' : "";
+      const errors = h.errors ? ` <span class="error" title="${h.errors} errors">!${h.errors}</span>` : "";
+      return `<td class="num ${best[dataset] !== undefined && h.value === best[dataset] ? "best" : ""}" title="${h.examples} examples">${fmt(h.metric, h.value)}${note}${errors}</td>`;
+    }).join("");
+    const name = esc(run.name);
+    return `<tr class="${state.selected.has(run.name) ? "selected" : ""}" data-run="${name}">
+      <td><input type="checkbox" data-select="${name}" ${state.selected.has(run.name) ? "checked" : ""}></td>
+      <td class="mono"><a href="#" data-open="${name}">${esc(run.model)}</a>${run.active ? ' <span class="badge running">running</span>' : ""}
+        <div class="hint" title="${name}">${[run.language, run.limit ? "limit " + run.limit : "", run.validated_only ? "validated" : "", run.judge ? "judge " + run.judge : ""].filter(Boolean).map(esc).join(" · ")}</div></td>
+      <td><span class="badge ${run.target}">${esc(run.target)}</span></td>
+      <td>${when(run.started_at)}</td>
+      <td class="num">${run.examples}${run.errors ? ` <span class="error">(${run.errors} err)</span>` : ""}</td>
+      ${cells}
+      <td class="num">${fmt("mean_seconds", run.mean_seconds)}</td>
+      <td class="num">${fmt("tps", run.output_tokens_per_second)}</td>
+      <td class="num">${fmt("thinking_seconds", run.thinking_seconds_per_example)}</td>
+      <td><a href="/api/runs/${encodeURI(run.name)}/export?format=csv">CSV</a> · <a href="/api/runs/${encodeURI(run.name)}/export?format=json">JSON</a></td>
+    </tr>`;
+  }).join("");
+  $("runs").innerHTML = head + `<tbody>${rows || `<tr><td colspan="${RUN_COLUMNS.length + 2}" class="empty">No runs yet.</td></tr>`}</tbody>`;
+  const count = state.selected.size;
+  $("compare").disabled = count < 2;
+  $("export-csv").disabled = $("export-json").disabled = count < 1;
+  $("compare").textContent = count >= 2 ? `Compare ${count}` : "Compare selected";
+}
+
+$("runs").addEventListener("click", (event) => {
+  const header = event.target.closest("th[data-key]");
+  if (header) {
+    const key = header.dataset.key;
+    state.sort = { key, dir: state.sort.key === key ? -state.sort.dir : -1 };
+    return renderRuns();
+  }
+  const open = event.target.closest("[data-open]");
+  if (open) { event.preventDefault(); openRuns([open.dataset.open]); }
+});
+$("runs").addEventListener("change", (event) => {
+  const name = event.target.dataset.select;
+  if (!name) return;
+  event.target.checked ? state.selected.add(name) : state.selected.delete(name);
+  renderRuns();
+});
+const selectedQuery = () => [...state.selected].map(encodeURIComponent).join(",");
+$("compare").addEventListener("click", () => openRuns([...state.selected]));
+$("export-csv").addEventListener("click", () => { location.href = `/api/export?format=csv&runs=${selectedQuery()}`; });
+$("export-json").addEventListener("click", () => { location.href = `/api/export?format=json&runs=${selectedQuery()}`; });
+$("close-detail").addEventListener("click", () => { state.detail = null; $("detail").hidden = true; });
+
+// ---------------------------------------------------------------- run detail and comparison
+
+async function openRuns(names) {
+  state.detail = { names, data: await Promise.all(names.map((name) => api(`/api/runs/${encodeURI(name)}/results`))),
+                   group: "all", dataset: "", result: "", search: "" };
+  $("detail").hidden = false;
+  renderDetail();
+  $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function metricRows(summaries, group) {
+  const datasets = [...new Set(summaries.flatMap((s) => Object.keys(s)))];
+  let html = "";
+  for (const dataset of datasets) {
+    const metrics = [];
+    for (const s of summaries) {
+      const flat = {};
+      flattenInto("", s[dataset]?.[group] || {}, flat);
+      for (const key of Object.keys(flat)) if (!metrics.includes(key)) metrics.push(key);
+    }
+    html += `<tr class="metric-group"><td colspan="${summaries.length + 1}">${esc(dataset.replace("_", " "))}</td></tr>`;
+    for (const metric of metrics) {
+      const values = summaries.map((s) => { const flat = {}; flattenInto("", s[dataset]?.[group] || {}, flat); return flat[metric]; });
+      const numbers = values.filter((v) => typeof v === "number");
+      const target = numbers.length > 1 && !/^examples$|^judged$/.test(metric)
+        ? (LOWER_IS_BETTER.test(metric) ? Math.min(...numbers) : Math.max(...numbers)) : undefined;
+      const tie = numbers.length > 1 && numbers.every((n) => n === numbers[0]);
+      html += `<tr><td class="dim">${esc(metric)}</td>${values.map((v) =>
+        `<td class="num ${target !== undefined && !tie && v === target ? "best" : ""}">${fmt(metric.split(".")[0], v)}</td>`).join("")}</tr>`;
+    }
+  }
+  return html;
+}
+
+function flattenInto(prefix, value, out) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [k, v] of Object.entries(value)) flattenInto(prefix ? `${prefix}.${k}` : k, v, out);
+  } else out[prefix] = value;
+}
+
+function renderDetail() {
+  const detail = state.detail;
+  const summaries = detail.data.map((d) => d.summary);
+  const groups = [...new Set(summaries.flatMap((s) => Object.values(s).flatMap((g) => Object.keys(g))))];
+  const title = detail.names.length > 1 ? `Comparing ${detail.names.length} runs` : `${detail.data[0].meta.model} · ${detail.data[0].target}`;
+  $("detail-title").textContent = title;
+  const header = `<tr><th>Metric</th>${detail.data.map((d, i) =>
+    `<th class="num" title="${esc(detail.names[i])}">${esc(d.meta.model)}<br><span class="hint">${esc(d.target)} · ${when(d.meta.started_at)}</span></th>`).join("")}</tr>`;
+  let html = `<div class="toolbar"><label>Group <select id="detail-group">${groups.map((g) =>
+    `<option ${g === detail.group ? "selected" : ""}>${esc(g)}</option>`).join("")}</select></label>
+    <span class="hint">Green marks the best value in each row.</span></div>
+    <div class="table-wrap"><table><thead>${header}</thead><tbody>${metricRows(summaries, detail.group)}</tbody></table></div>`;
+
+  if (detail.names.length === 1) {
+    const rows = detail.data[0].rows.filter((r) =>
+      (!detail.dataset || r.dataset === detail.dataset) && (!detail.result || r.result === detail.result) &&
+      (!detail.search || (r.id + " " + r.detail).toLowerCase().includes(detail.search.toLowerCase())));
+    const datasets = [...new Set(detail.data[0].rows.map((r) => r.dataset))];
+    html += `<h2 style="font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:18px 0 8px">Examples</h2>
+      <div class="toolbar">
+        <select id="detail-dataset"><option value="">all datasets</option>${datasets.map((d) => `<option ${d === detail.dataset ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
+        <select id="detail-result"><option value="">all results</option>${["pass", "fail", "error", "unscored"].map((r) => `<option ${r === detail.result ? "selected" : ""}>${r}</option>`).join("")}</select>
+        <input type="text" id="detail-search" placeholder="search id or detail" value="${esc(detail.search)}">
+        <span class="hint">${rows.length} shown</span>
+      </div>
+      <div class="table-wrap examples"><table><thead><tr><th>Example</th><th>Lang</th><th>Result</th><th>Detail</th>
+        <th class="num">Seconds</th><th class="num">In tok</th><th class="num">Out tok</th><th class="num">Think tok</th><th class="num">Out tok/s</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td class="mono">${esc(r.id)}${r.validation_status === "validated" ? ' <span class="badge done">validated</span>' : ""}</td>
+        <td>${esc(r.language || "")}</td><td><span class="badge ${r.result}">${r.result}</span></td><td class="wrap">${esc(r.detail)}</td>
+        <td class="num">${fmt("s", r.seconds)}</td><td class="num">${fmt("n", r.prompt_tokens)}</td><td class="num">${fmt("n", r.completion_tokens)}</td>
+        <td class="num">${fmt("n", r.thinking_tokens)}</td><td class="num">${fmt("n", r.output_tokens_per_second)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  $("detail-body").innerHTML = html;
+  $("detail-group").addEventListener("change", (e) => { detail.group = e.target.value; renderDetail(); });
+  $("detail-dataset")?.addEventListener("change", (e) => { detail.dataset = e.target.value; renderDetail(); });
+  $("detail-result")?.addEventListener("change", (e) => { detail.result = e.target.value; renderDetail(); });
+  $("detail-search")?.addEventListener("input", (e) => {
+    detail.search = e.target.value; const pos = e.target.selectionStart; renderDetail();
+    const input = $("detail-search"); input.focus(); input.setSelectionRange(pos, pos);
+  });
+}
+
+// ---------------------------------------------------------------- start
+
+(async () => {
+  await Promise.all([loadOptions(), loadStatus()]);
+  renderModels();
+  loadModels();
+  loadJobs();
+  loadRuns();
+  setInterval(loadRuns, 8000);
+  setInterval(loadStatus, 15000);
+})();
+</script>
+</body>
+</html>
