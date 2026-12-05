@@ -51,13 +51,26 @@ def setting(name: str, env_file: dict[str, str]) -> str | None:
 
 
 class Upstream:
-    def __init__(self, url: str, key: str, secret: str, timeout: float = 15 * 60):
+    def __init__(self, url: str, key: str, secret: str, timeout: float = 15 * 60, reload_env: bool = False):
         parts = urlsplit(url.rstrip("/"))
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError(f"Not a server URL: {url}")
         self.scheme, self.host, self.port = parts.scheme, parts.hostname, parts.port
-        self.headers = {"Modal-Key": key, "Modal-Secret": secret}
+        self.key, self.secret = key, secret
         self.timeout = timeout
+        self.reload_env = reload_env
+
+    def refresh(self) -> None:
+        """Pick up a token changed in .env without restarting the proxy (the shell still wins)."""
+        if not self.reload_env:
+            return
+        env_file = load_env()
+        self.key = setting("MODAL_PROXY_KEY", env_file) or self.key
+        self.secret = setting("MODAL_PROXY_SECRET", env_file) or self.secret
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Modal-Key": self.key, "Modal-Secret": self.secret}
 
     def connect(self) -> http.client.HTTPConnection:
         cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
@@ -65,6 +78,7 @@ class Upstream:
 
     def request(self, method: str, path: str, body: bytes | None = None,
                 headers: dict[str, str] | None = None) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+        self.refresh()
         connection = self.connect()
         connection.request(method, path, body=body, headers={**(headers or {}), **self.headers})
         return connection, connection.getresponse()
@@ -136,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     args.url = args.url or setting("MODAL_OLLAMA_URL", env_file)
     if not args.url:
         parser.error(f"pass the Modal server URL or set MODAL_OLLAMA_URL in {ENV_FILE}")
-    upstream = Upstream(args.url, key, secret)
+    upstream = Upstream(args.url, key, secret, reload_env=True)
     for model in args.warm:
         warm(upstream, model)
 
