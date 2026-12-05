@@ -52,7 +52,15 @@ backend/.venv/bin/python -m backend.evals.validator          # review UI on 127.
 backend/.venv/bin/python -m backend.evals.runner connections [--models ID]
 backend/.venv/bin/python -m backend.evals.runner run --connection ID --model NAME [--dataset D] [--language pt] [--limit N] [--validated-only] [--judge-connection ID --judge-model NAME] [--run-dir DIR]
 backend/.venv/bin/python -m backend.evals.runner report RUN_DIR [RUN_DIR ...]   # compare runs side by side
+backend/.venv/bin/python -m backend.evals.runner bench (--connection ID | --ollama-url URL) --model A --model B [run options]   # one run per model, then a report
+
+# Models too big for this machine: Ollama on a Modal GPU (Modal CLI via uvx, not a project dependency)
+uvx modal run backend/evals/modal/ollama_app.py --models gemma4:31b,qwen3.6:27b   # pull into the Modal volume
+uvx modal deploy backend/evals/modal/ollama_app.py                                # prints the server URL
+MODAL_PROXY_KEY=wk-... MODAL_PROXY_SECRET=ws-... backend/.venv/bin/python -m backend.evals.modal.proxy URL --warm gemma4:31b
+# ...then run/bench with --ollama-url http://127.0.0.1:11435; `uvx modal app stop cowriter-ollama` when done
 ```
+The Modal server requires a proxy auth token, so the local proxy (`evals/modal/proxy.py`, loopback only) adds it; Cowriter's Ollama provider only accepts loopback URLs. The Modal app pins the local Ollama version and a 4096-token context (`COWRITER_OLLAMA_CONTEXT`) so results compare with local runs; GPU via `COWRITER_MODAL_GPU` (default L40S). `--ollama-url` adds a connection to the run's DB copy only.
 The runner copies the app DB into `backend/evals/runs/<run>/eval.db` (projects wiped, connections kept; gitignored) and imports `backend.app` against it, so it must run in its own process. Proofreading/autofill call their services; tool-loop and file-QA cases go through `POST /api/chat` with a throwaway project per example. Runs are resumable (same `--run-dir` skips finished examples and retries errors). File QA is only pass/fail-scored with a judge model. Scoring lives in `evals/scoring.py`.
 - Providers report each call's tokens and timings through `llm/usage.py` (`report_usage`; nothing in the app listens, the runner does via `listen`). Ollama gives server-side input/generation/load times but leaves thinking out of its token counts, so thinking time is derived from `total_duration`; OpenAI streams request `stream_options.include_usage`.
 Validated answers override generated ones in `datasets.load_dataset`, rejected examples are dropped, and unvalidated ones are still used.
