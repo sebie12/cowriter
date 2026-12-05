@@ -35,6 +35,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.evals import datasets as ds
+from backend.evals import prompt_version
 from backend.evals.prepare_projects import REPO_ROOT, TEXT_DIR
 from backend.evals.scoring import SCORERS, score_file_qa
 from backend.llm.usage import Usage, listen
@@ -642,6 +643,22 @@ def resolve_connection(app, connection_id: int) -> str:
         return connection.provider
 
 
+def check_prompt_version(meta: dict[str, Any], version: dict[str, Any], datasets: list[str]) -> None:
+    """Refuse to resume a run whose datasets' prompts changed since it started (it would mix versions)."""
+    recorded = (meta.get("prompt_version") or {}).get("components")
+    if not recorded:
+        return  # started before prompt versions were recorded
+    changed = sorted({
+        component for dataset in datasets
+        if recorded.get(component := prompt_version.DATASET_COMPONENT[dataset]) != version["components"][component]
+    })
+    if changed:
+        raise SystemExit(
+            f"The {', '.join(changed)} prompt changed since this run started (version "
+            f"{meta['prompt_version']['id']} -> {version['id']}); start a new run instead of resuming."
+        )
+
+
 def command_connections(args) -> int:
     app = load_app()
     from backend.database import ProviderConnection
@@ -675,9 +692,14 @@ def command_run(args, log: Callable[[str], None] = print) -> int:
     elif "file_qa" in datasets:
         log("No --judge-connection: file QA answers will be stored and token-scored but not judged.")
 
+    version, prompt_texts = prompt_version.current()
     meta_path = run_dir / "meta.json"
-    if not meta_path.exists():
+    if meta_path.exists():
+        check_prompt_version(json.loads(meta_path.read_text(encoding="utf-8")), version, datasets)
+    else:
+        (run_dir / "prompts.json").write_text(json.dumps(prompt_texts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         meta_path.write_text(json.dumps({
+            "prompt_version": version,
             "connection": args.connection, "provider": provider, "model": args.model,
             "ollama_url": args.ollama_url,
             "judge": {"connection": judge[0], "provider": judge[1], "model": judge[2]} if judge else None,

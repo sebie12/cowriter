@@ -10,6 +10,7 @@ Modal run can go at the same time). Missing models are pulled first. Results fro
 
 import argparse
 import csv
+import difflib
 import io
 import json
 import os
@@ -33,7 +34,7 @@ if __package__ in (None, ""):
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from backend.evals import datasets as ds
-from backend.evals import runner
+from backend.evals import prompt_version, runner
 from backend.evals.modal.proxy import DEFAULT_PORT as PROXY_PORT, load_env, setting
 from backend.evals.prepare_projects import REPO_ROOT
 
@@ -334,7 +335,7 @@ def target_of(meta: dict[str, Any]) -> str:
     return "local" if meta.get("provider") == "ollama" else meta.get("provider") or "?"
 
 
-def run_overview(run_dir: Path, name: str, active: bool) -> dict[str, Any]:
+def run_overview(run_dir: Path, name: str, active: bool, prompts: "PromptVersions | None" = None) -> dict[str, Any]:
     meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
     results = runner.load_results(run_dir)
     summary = runner.summarize(results) if results else {}
@@ -362,6 +363,7 @@ def run_overview(run_dir: Path, name: str, active: bool) -> dict[str, Any]:
         "output_tokens_per_second": usage.get("output_tokens_per_second"),
         "thinking_seconds_per_example": usage.get("thinking_seconds_per_example"),
         "headline": headline, "active": active,
+        "prompt_version": prompts.version_of(meta) if prompts else meta.get("prompt_version"),
     }
 
 
@@ -432,6 +434,143 @@ def comparison_rows(runs: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> l
     return rows
 
 
+# ---------------------------------------------------------------- prompt versions
+
+
+PROMPT_SOURCES = ("backend/prompts", "backend/services", "backend/tools", "backend/llm/contracts.py")
+
+
+class PromptVersions:
+    """Prompt versions of runs: recorded by the runner, or inferred for runs from before that.
+
+    The current version is rendered in a subprocess so edits to the prompts show up without
+    restarting the dashboard. A run without a recorded version gets the current one only when
+    no prompt source file changed between its commit and the working tree.
+    """
+
+    def __init__(self, runs_dir: Path) -> None:
+        self.runs_dir = runs_dir
+        self.labels_path = runs_dir / "prompt_labels.json"
+        self._current: tuple[float, tuple[dict[str, Any], dict[str, str]]] | None = None
+        self._unchanged_since: dict[str, bool] = {}
+        self.lock = threading.Lock()
+
+    def _sources_mtime(self) -> float:
+        latest = 0.0
+        for source in PROMPT_SOURCES:
+            path = REPO_ROOT / source
+            files = path.rglob("*.py") if path.is_dir() else [path]
+            latest = max([latest, *(f.stat().st_mtime for f in files if f.exists())])
+        return latest
+
+    def current(self) -> tuple[dict[str, Any], dict[str, str]]:
+        with self.lock:
+            mtime = self._sources_mtime()
+            if self._current is None or self._current[0] != mtime:
+                done = subprocess.run(
+                    [sys.executable, "-c", "import json; from backend.evals import prompt_version as p; "
+                     "v, t = p.current(); print(json.dumps({'version': v, 'texts': t}))"],
+                    cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+                )
+                if done.returncode != 0:
+                    raise RuntimeError("Could not render the current prompts: " + done.stderr.strip()[-400:])
+                body = json.loads(done.stdout.strip().splitlines()[-1])
+                self._current = (mtime, (body["version"], body["texts"]))
+                self._unchanged_since.clear()
+            return self._current[1]
+
+    def _unchanged(self, commit: str) -> bool:
+        if commit not in self._unchanged_since:
+            done = subprocess.run(["git", "diff", "--quiet", commit, "--", *PROMPT_SOURCES], cwd=REPO_ROOT,
+                                  capture_output=True)
+            self._unchanged_since[commit] = done.returncode == 0
+        return self._unchanged_since[commit]
+
+    def version_of(self, meta: dict[str, Any]) -> dict[str, Any] | None:
+        recorded = meta.get("prompt_version")
+        if recorded:
+            return {**recorded, "source": "recorded"}
+        commit = meta.get("git_commit")
+        if commit:
+            try:
+                version, _ = self.current()
+                if self._unchanged(commit):
+                    return {**version, "source": "inferred"}
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                return None
+        return None
+
+    def texts_of(self, version_id: str, run_dirs: list[Path]) -> dict[str, str] | None:
+        for run_dir in run_dirs:
+            prompts = run_dir / "prompts.json"
+            if not prompts.exists():
+                continue
+            meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+            if (meta.get("prompt_version") or {}).get("id") == version_id:
+                return json.loads(prompts.read_text(encoding="utf-8"))
+        version, texts = self.current()
+        return texts if version["id"] == version_id else None
+
+    def labels(self) -> dict[str, str]:
+        if not self.labels_path.exists():
+            return {}
+        return json.loads(self.labels_path.read_text(encoding="utf-8"))
+
+    def set_label(self, version_id: str, label: str) -> None:
+        labels = self.labels()
+        if label.strip():
+            labels[version_id] = label.strip()[:120]
+        else:
+            labels.pop(version_id, None)
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        temporary = self.labels_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(labels, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        temporary.replace(self.labels_path)
+
+
+def prompt_diff(old: dict[str, str] | None, new: dict[str, str] | None) -> dict[str, str | None]:
+    """A unified diff per component; None when either side's text isn't available."""
+    diffs: dict[str, str | None] = {}
+    for component in prompt_version.COMPONENTS:
+        if old is None or new is None:
+            diffs[component] = None
+            continue
+        lines = difflib.unified_diff(old.get(component, "").splitlines(), new.get(component, "").splitlines(),
+                                     "before", "after", lineterm="", n=2)
+        diffs[component] = "\n".join(lines)
+    return diffs
+
+
+def history(overviews: list[dict[str, Any]], labels: dict[str, str], current: dict[str, Any] | None) -> dict[str, Any]:
+    """Runs grouped by prompt version, oldest version first, with what changed from the one before."""
+    groups: dict[str, dict[str, Any]] = {}
+    unknown = []
+    for run in overviews:
+        version = run.get("prompt_version")
+        if not version:
+            unknown.append(run)
+            continue
+        group = groups.setdefault(version["id"], {
+            "id": version["id"], "components": version["components"], "label": labels.get(version["id"]),
+            "inferred": True, "runs": [],
+        })
+        group["inferred"] = group["inferred"] and version.get("source") == "inferred"
+        group["runs"].append(run)
+    ordered = sorted(groups.values(), key=lambda g: min(r.get("started_at") or "" for r in g["runs"]))
+    previous = None
+    for group in ordered:
+        group["runs"].sort(key=lambda r: r.get("started_at") or "", reverse=True)
+        group["first_run"] = group["runs"][-1].get("started_at")
+        group["last_run"] = group["runs"][0].get("started_at")
+        group["previous"] = previous["id"] if previous else None
+        group["changed"] = [c for c in prompt_version.COMPONENTS
+                            if previous and previous["components"].get(c) != group["components"].get(c)]
+        group["current"] = bool(current and current["id"] == group["id"])
+        previous = group
+    return {"current": current, "versions": ordered, "unknown": unknown,
+            "dataset_components": prompt_version.DATASET_COMPONENT}
+
+
 # ---------------------------------------------------------------- app
 
 
@@ -452,6 +591,17 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
     app.json.sort_keys = False  # keep the runner's metric order (examples, errors, pass rate first)
     queue = queue or JobQueue()
     backends = backends or Backends()
+    prompts = PromptVersions(runs_dir)
+
+    def overviews() -> list[dict[str, Any]]:
+        active = queue.active_runs()
+        found = []
+        for path in run_dirs(runs_dir):
+            try:
+                found.append(run_overview(path, run_name(path, runs_dir), path.name in active, prompts))
+            except (OSError, ValueError, KeyError) as error:
+                found.append({"name": run_name(path, runs_dir), "error": str(error)})
+        return found
 
     def find_run(name: str) -> Path:
         path = (runs_dir / name).resolve()
@@ -602,14 +752,38 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
 
     @app.get("/api/runs")
     def runs():
-        active = queue.active_runs()
-        overviews = []
-        for path in run_dirs(runs_dir):
-            try:
-                overviews.append(run_overview(path, run_name(path, runs_dir), path.name in active))
-            except (OSError, ValueError, KeyError) as error:
-                overviews.append({"name": run_name(path, runs_dir), "error": str(error)})
-        return jsonify(overviews)
+        return jsonify(overviews())
+
+    @app.get("/api/history")
+    def run_history():
+        try:
+            current, _ = prompts.current()
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            current = None
+        return jsonify(history([r for r in overviews() if "error" not in r], prompts.labels(), current))
+
+    @app.put("/api/prompt-versions/<version_id>")
+    def label_version(version_id: str):
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body.get("label"), str):
+            return jsonify({"error": "label must be a string."}), 400
+        prompts.set_label(version_id, body["label"])
+        return jsonify({"id": version_id, "label": prompts.labels().get(version_id)})
+
+    @app.get("/api/prompt-versions/<version_id>/diff")
+    def version_diff(version_id: str):
+        against = request.args.get("against")
+        if not against:
+            return jsonify({"error": "against is required."}), 400
+        dirs = run_dirs(runs_dir)
+        return jsonify(prompt_diff(prompts.texts_of(against, dirs), prompts.texts_of(version_id, dirs)))
+
+    @app.get("/api/prompt-versions/<version_id>/texts")
+    def version_texts(version_id: str):
+        texts = prompts.texts_of(version_id, run_dirs(runs_dir))
+        if texts is None:
+            abort(404)
+        return jsonify(texts)
 
     @app.get("/api/runs/<path:name>/results")
     def run_results(name: str):
