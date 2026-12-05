@@ -14,3 +14,9 @@ AGENTS.md
 .agents/
 skills-lock.json
 instance/
+
+# Evaluation datasets (large, downloaded separately)
+eval-datasets/
+# Eval fixtures extracted from eval-sample-projects/Latex (rebuild with backend.evals.prepare_projects)
+eval-sample-projects/projects/
+eval-sample-projects/text/

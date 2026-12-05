@@ -44,6 +44,14 @@ backend/.venv/bin/python -m unittest backend.tests.test_chat_route
 backend/.venv/bin/python -m unittest backend.tests.test_chat_route.ChatRouteTests.test_passes_provider_independent_request_to_service
 ```
 
+```bash
+# Evals (backend/evals/, dev tooling only; not registered in app.py)
+backend/.venv/bin/python -m backend.evals.prepare_projects   # eval-sample-projects/Latex/*.tar.gz -> projects/ + text/ (gitignored)
+backend/.venv/bin/python -m backend.evals.datasets check     # validate data/generated/*.jsonl (quotes/evidence must be verbatim)
+backend/.venv/bin/python -m backend.evals.validator          # review UI on 127.0.0.1:5050; verdicts go to data/validations/
+```
+Validated answers override generated ones in `datasets.load_dataset`, rejected examples are dropped, and unvalidated ones are still used.
+
 No linter, formatter, frontend tests, or CI are configured — don't invent commands. `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.
 
 ## Runtime gotchas
