@@ -53,6 +53,7 @@ backend/.venv/bin/python -m backend.evals.runner connections [--models ID]
 backend/.venv/bin/python -m backend.evals.runner run --connection ID --model NAME [--dataset D] [--language pt] [--limit N] [--validated-only] [--judge-connection ID --judge-model NAME] [--run-dir DIR]
 backend/.venv/bin/python -m backend.evals.runner report RUN_DIR [RUN_DIR ...]   # compare runs side by side
 backend/.venv/bin/python -m backend.evals.runner bench (--connection ID | --ollama-url URL) --model A --model B [run options]   # one run per model, then a report
+backend/.venv/bin/python -m backend.evals.dashboard         # benchmark UI on 127.0.0.1:5051: pick models, local or Modal, queue runs, compare and export results
 
 # Models too big for this machine: Ollama on a Modal GPU (Modal CLI via uvx, not a project dependency)
 uvx modal run backend/evals/modal/ollama_app.py --models gemma4:31b,qwen3.6:27b   # pull into the Modal volume
