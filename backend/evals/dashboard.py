@@ -36,7 +36,7 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from backend.evals import datasets as ds
 from backend.evals import prompt_version, runner
-from backend.evals.modal.proxy import DEFAULT_PORT as PROXY_PORT, load_env, setting
+from backend.evals.modal.proxy import DEFAULT_PORT as PROXY_PORT, TOKEN_NAME, load_env, setting
 from backend.evals.prepare_projects import REPO_ROOT
 
 
@@ -230,7 +230,7 @@ class Backends:
 
     def modal_token_set(self) -> bool:
         env = load_env()
-        return bool(setting("MODAL_PROXY_KEY", env) and setting("MODAL_PROXY_SECRET", env))
+        return bool(setting(TOKEN_NAME, env))
 
     def local_models(self) -> list[str]:
         try:
@@ -286,9 +286,9 @@ class Backends:
             body = error.read().decode(errors="replace")
             if error.code == 401:
                 raise RuntimeError(
-                    "Modal rejected the proxy token (" + body.strip() + "). Create a new one under Modal > "
-                    "Settings > Proxy Auth Tokens in the workspace that owns the server, and put it in .env as "
-                    "MODAL_PROXY_KEY/MODAL_PROXY_SECRET; the proxy picks it up without a restart."
+                    "The Modal server rejected COWRITER_MODAL_TOKEN (" + body.strip() + "). The key in .env "
+                    "differs from the server's: press Deploy, or run python -m backend.evals.modal.auth --sync "
+                    "and stop the server so it restarts with the key."
                 )
             raise RuntimeError(f"The Modal server answered {error.code}: {body[:300]}")
         except (TimeoutError, socket.timeout):
@@ -304,7 +304,7 @@ class Backends:
             if not self.modal_url():
                 raise RuntimeError("MODAL_OLLAMA_URL is not set in .env; deploy the Modal server first.")
             if not self.modal_token_set():
-                raise RuntimeError("MODAL_PROXY_KEY/MODAL_PROXY_SECRET are not set in .env.")
+                raise RuntimeError("No COWRITER_MODAL_TOKEN in .env; press Deploy to create it.")
             job.write(f"Starting the Modal proxy on {PROXY_URL}...")
             PROXY_LOG.parent.mkdir(parents=True, exist_ok=True)
             with PROXY_LOG.open("a", encoding="utf-8") as log:
@@ -328,7 +328,10 @@ class Backends:
         try:
             http_json(PROXY_URL + "/api/generate", body={"model": model, "keep_alive": "30m"}, timeout=15 * 60)
         except urllib.error.HTTPError as error:
-            raise RuntimeError(f"Modal could not load {model}: {error.read().decode(errors='replace')[:300]}")
+            body = error.read().decode(errors="replace")[:300]
+            if error.code == 401:
+                raise RuntimeError(f"The Modal server rejected COWRITER_MODAL_TOKEN ({body}); press Deploy to sync it.")
+            raise RuntimeError(f"Modal could not load {model}: {body}")
         job.write(f"{model} loaded in {time.monotonic() - started:.0f}s.")
 
     def stop_proxy(self) -> None:
@@ -769,6 +772,10 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
         return step
 
     def deploy_step(job: Job) -> None:
+        if not backends.modal_token_set():
+            job.write("Creating the server's access key (COWRITER_MODAL_TOKEN in .env and the Modal secret)...")
+        job.run_process([sys.executable, "-m", "backend.evals.modal.auth", "--sync"] if backends.modal_token_set()
+                        else [sys.executable, "-m", "backend.evals.modal.auth"])
         job.run_process([*modal_cli(), "deploy", MODAL_APP_FILE])
         url = next((word for line in job.log for word in line.split() if word.startswith("https://")
                     and word.endswith(".modal.run")), None)

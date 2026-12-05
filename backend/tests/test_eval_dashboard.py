@@ -128,7 +128,7 @@ class TokenCheckTests(unittest.TestCase):
         error = urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b"modal-http: invalid credentials"))
         with self.assertRaises(RuntimeError) as caught:
             self.check(error)
-        self.assertIn("Modal rejected the proxy token", str(caught.exception))
+        self.assertIn("rejected COWRITER_MODAL_TOKEN", str(caught.exception))
 
     def test_a_timeout_means_the_container_is_starting(self):
         self.check(urllib.error.URLError(TimeoutError("timed out")))

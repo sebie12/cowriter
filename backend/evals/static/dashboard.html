@@ -245,12 +245,12 @@ async function loadStatus() {
     $("dot-local").className = "dot " + (status.local.ollama ? "on" : "off");
     const modal = status.modal;
     $("dot-modal").className = "dot " + (modal.url && modal.token ? (modal.proxy ? "on" : "") : "off");
-    $("modal-status").textContent = !modal.url ? "Modal: not deployed" : !modal.token ? "Modal: token missing" :
+    $("modal-status").textContent = !modal.url ? "Modal: not deployed" : !modal.token ? "Modal: key missing" :
       modal.proxy ? "Modal: proxy running" : "Modal: ready";
     $("modal-detail").innerHTML = modal.url
       ? `Server: <code>${esc(modal.url.replace("https://", ""))}</code><br>Proxy: ${modal.proxy ? "running on " + esc(modal.proxy_url) : "starts with the first Modal run"}`
       : "Not deployed yet: press Deploy (the URL is saved to .env).";
-    if (!modal.token) $("modal-detail").innerHTML += '<div class="error">Set MODAL_PROXY_KEY and MODAL_PROXY_SECRET in .env.</div>';
+    if (!modal.token) $("modal-detail").innerHTML += '<div class="error">No access key yet: press Deploy to create it.</div>';
     updateTargetHint();
   } catch (error) { /* the server may be restarting */ }
 }

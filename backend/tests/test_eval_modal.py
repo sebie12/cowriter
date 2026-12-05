@@ -20,7 +20,7 @@ class FakeModal(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         FakeModal.seen.append({"path": self.path, "headers": dict(self.headers), "body": body})
-        if self.headers.get("Modal-Key") != "k" or self.headers.get("Modal-Secret") != "s":
+        if self.headers.get("Authorization") != "Bearer k":
             self.send_response(401)
             self.end_headers()
             return
@@ -49,7 +49,7 @@ class ProxyTests(unittest.TestCase):
         self.addCleanup(self.modal.shutdown)
 
     def proxy(self, key="k"):
-        upstream = Upstream(f"http://127.0.0.1:{self.modal.server_address[1]}", key, "s")
+        upstream = Upstream(f"http://127.0.0.1:{self.modal.server_address[1]}", key)
         proxy = serve(make_handler(upstream))
         self.addCleanup(proxy.server_close)
         self.addCleanup(proxy.shutdown)
@@ -74,15 +74,15 @@ class ProxyTests(unittest.TestCase):
 
 class TokenReloadTests(unittest.TestCase):
     def test_reloads_the_token_from_env_only_when_asked(self):
-        env = {"MODAL_PROXY_KEY": "wk-new", "MODAL_PROXY_SECRET": "ws-new"}
+        env = {"COWRITER_MODAL_TOKEN": "new"}
         with unittest.mock.patch("backend.evals.modal.proxy.load_env", return_value=env), \
              unittest.mock.patch.dict("os.environ", {}, clear=True):
-            fixed = Upstream("https://x.modal.run", "wk-old", "ws-old")
+            fixed = Upstream("https://x.modal.run", "old")
             fixed.refresh()
-            self.assertEqual(fixed.headers["Modal-Key"], "wk-old")
-            live = Upstream("https://x.modal.run", "wk-old", "ws-old", reload_env=True)
+            self.assertEqual(fixed.headers, {"Authorization": "Bearer old"})
+            live = Upstream("https://x.modal.run", "old", reload_env=True)
             live.refresh()
-            self.assertEqual(live.headers, {"Modal-Key": "wk-new", "Modal-Secret": "ws-new"})
+            self.assertEqual(live.headers, {"Authorization": "Bearer new"})
 
 
 class EnvFileTests(unittest.TestCase):
