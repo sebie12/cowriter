@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from backend.services.essay_context import find_essay_file, load_essay
+from backend.tests.test_mcp import minimal_pdf
 from backend.services.proofread_service import MAX_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, context_tokens_for
 
 
@@ -74,6 +75,21 @@ class EssayContextTests(unittest.TestCase):
     def test_missing_folder_or_no_tex_files_gives_none(self):
         self.assertIsNone(load_essay(str(self.root / "missing")))
         write(self.root, "notes.md", "Not LaTeX")
+        self.assertIsNone(load_essay(str(self.root)))
+
+    def test_without_latex_uses_a_pdf(self):
+        (self.root / "paper.pdf").write_bytes(minimal_pdf("Essay text from a PDF."))
+        essay = load_essay(str(self.root))
+        self.assertEqual(essay.relative_path, "paper.pdf")
+        self.assertIn("Essay text from a PDF.", essay.text)
+
+    def test_latex_wins_over_pdf(self):
+        (self.root / "paper.pdf").write_bytes(minimal_pdf("PDF text."))
+        write(self.root, "main.tex", "Short.")
+        self.assertEqual(find_essay_file(self.root).name, "main.tex")
+
+    def test_unreadable_pdf_gives_none(self):
+        (self.root / "scan.pdf").write_bytes(b"%PDF-1.4 garbage")
         self.assertIsNone(load_essay(str(self.root)))
 
 

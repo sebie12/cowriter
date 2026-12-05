@@ -3,13 +3,15 @@
     python -m backend.evals.prepare_projects
 
 Each ``eval-sample-projects/Latex/arXiv-<id>v<n>.tar.gz`` becomes the project folder
-``eval-sample-projects/projects/<id>/`` (only the source, exactly what the app would see), and
-the plain-text essay plus a manifest go to ``eval-sample-projects/text/`` so they never show up
-in the project's own file listing. Rerunning picks up new tarballs and skips extracted ones.
+``eval-sample-projects/projects/<id>/`` (only the source, exactly what the app would see), and each
+``eval-sample-projects/PDF/<lang>-<slug>.pdf`` becomes ``projects/<lang>-<slug>/`` holding just that
+PDF. The plain-text essay plus a manifest go to ``eval-sample-projects/text/`` so they never show
+up in the project's own file listing. Rerunning picks up new files and skips extracted ones.
 """
 
 import json
 import re
+import shutil
 import sys
 import tarfile
 from pathlib import Path
@@ -18,11 +20,13 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.services.essay_context import load_essay
+from backend.tools.files import pdf_to_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLES_ROOT = REPO_ROOT / "eval-sample-projects"
 ARCHIVES_DIR = SAMPLES_ROOT / "Latex"
+PDF_DIR = SAMPLES_ROOT / "PDF"
 PROJECTS_DIR = SAMPLES_ROOT / "projects"
 TEXT_DIR = SAMPLES_ROOT / "text"
 FULL_TEXT_CHARS = 10_000_000
@@ -70,6 +74,41 @@ def extract(archive: Path, destination: Path) -> None:
         tar.extractall(destination, members=list(_safe_members(tar, destination)), filter="data")
 
 
+def _write_text(pid: str, source: str, project_dir: Path, essay_file: str, text: str, language: str | None = None) -> dict:
+    TEXT_DIR.mkdir(parents=True, exist_ok=True)
+    (TEXT_DIR / f"{pid}.txt").write_text(text, encoding="utf-8")
+    manifest = {
+        "project": pid,
+        "source": source,
+        "path": project_dir.relative_to(REPO_ROOT).as_posix(),
+        "essay_file": essay_file,
+        "language": language or detect_language(text),
+        "chars": len(text),
+        "words": len(text.split()),
+    }
+    (TEXT_DIR / f"{pid}.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return manifest
+
+
+def prepare_pdf(pdf: Path) -> dict | None:
+    """A PDF project: one folder holding the PDF, with its text layer as the essay text.
+
+    A file name starting with ``en-``, ``es-`` or ``pt-`` fixes the language; otherwise it is guessed.
+    """
+    pid = pdf.stem
+    project_dir = PROJECTS_DIR / pid
+    if not (project_dir / pdf.name).exists():
+        project_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pdf, project_dir / pdf.name)
+    try:
+        text = pdf_to_text(project_dir / pdf.name)
+    except Exception as error:  # ToolError from the shared reader
+        print(f"skip {pdf.name}: {error}", file=sys.stderr)
+        return None
+    prefix = pid.split("-", 1)[0]
+    return _write_text(pid, pdf.name, project_dir, pdf.name, text, prefix if prefix in _STOPWORDS else None)
+
+
 def prepare(archive: Path) -> dict | None:
     pid = project_id(archive)
     if pid is None:
@@ -84,28 +123,16 @@ def prepare(archive: Path) -> dict | None:
         print(f"skip {pid}: no readable LaTeX essay", file=sys.stderr)
         return None
 
-    TEXT_DIR.mkdir(parents=True, exist_ok=True)
-    (TEXT_DIR / f"{pid}.txt").write_text(essay.text, encoding="utf-8")
-    manifest = {
-        "project": pid,
-        "archive": archive.name,
-        "path": project_dir.relative_to(REPO_ROOT).as_posix(),
-        "essay_file": essay.relative_path,
-        "language": detect_language(essay.text),
-        "chars": len(essay.text),
-        "words": len(essay.text.split()),
-    }
-    (TEXT_DIR / f"{pid}.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return manifest
+    return _write_text(pid, archive.name, project_dir, essay.relative_path, essay.text)
 
 
 def main() -> int:
     archives = sorted(ARCHIVES_DIR.glob("*.tar.gz"))
-    if not archives:
-        print(f"No archives in {ARCHIVES_DIR}", file=sys.stderr)
+    pdfs = sorted(PDF_DIR.glob("*.pdf"))
+    if not archives and not pdfs:
+        print(f"No archives in {ARCHIVES_DIR} and no PDFs in {PDF_DIR}", file=sys.stderr)
         return 1
-    for archive in archives:
-        manifest = prepare(archive)
+    for manifest in [*map(prepare, archives), *map(prepare_pdf, pdfs)]:
         if manifest:
             print(f"{manifest['project']:>12}  {manifest['language']}  {manifest['words']:>6} words  "
                   f"{manifest['essay_file']}")
