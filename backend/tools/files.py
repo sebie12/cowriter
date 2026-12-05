@@ -1,8 +1,14 @@
+import logging
 import os
 from pathlib import Path
 
 import pypandoc
 from mcp.server.mcpserver.exceptions import ToolError
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
+# pypdf logs a warning for every malformed cross-reference it repairs; those are harmless.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
 def _project_root() -> Path:
@@ -54,10 +60,30 @@ def docx_to_text(file_path: Path) -> str:
         raise ToolError("The Word document could not be read.") from error
 
 
+def pdf_to_text(file_path: Path) -> str:
+    """Extract a PDF's text layer, one page after another."""
+    try:
+        reader = PdfReader(str(file_path))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise ToolError("The PDF is password-protected and could not be read.")
+        pages = [(page.extract_text() or "").strip() for page in reader.pages]
+    except ToolError:
+        raise
+    except (PdfReadError, OSError, ValueError, KeyError) as error:
+        raise ToolError("The PDF could not be read.") from error
+    text = "\n\n".join(page for page in pages if page)
+    if not text.strip():
+        # Scanned PDFs have no text layer; empty content would look like an empty essay.
+        raise ToolError("The PDF has no extractable text (it may be a scanned image).")
+    return text
+
+
 def _readable_text(file_path: Path) -> tuple[str, bool]:
-    """Return the file's text, with LaTeX and Word documents converted to plain prose."""
+    """Return the file's text, with LaTeX, Word and PDF documents converted to plain prose."""
     if file_path.suffix.lower() == ".docx":
         return docx_to_text(file_path), True
+    if file_path.suffix.lower() == ".pdf":
+        return pdf_to_text(file_path), True
     source = file_path.read_text(encoding="utf-8")
     if file_path.suffix.lower() != ".tex":
         return source, True
@@ -82,7 +108,7 @@ def register_file_tools(mcp):
     async def read_file(path: str, offset: int = 0, max_chars: int | None = None) -> dict:
         """Read a text file using a path relative to the current project.
 
-        LaTeX and Word (.docx) files come back as plain prose. Long files come back in parts: when
+        LaTeX, Word (.docx) and PDF files come back as plain prose. Long files come back in parts: when
         `truncated` is true, call again with `offset` set to `next_offset`.
         """
         _, file_path = _project_path(path)

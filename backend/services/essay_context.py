@@ -1,10 +1,15 @@
-"""Finds a project's main LaTeX essay and turns it into prose the proofreader can compare against."""
+"""Finds a project's main essay and turns it into prose the proofreader can compare against.
+
+LaTeX sources come first; a project without any falls back to its Word document or PDF.
+"""
 
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.tools.files import latex_to_text
+from mcp.server.mcpserver.exceptions import ToolError
+
+from backend.tools.files import docx_to_text, latex_to_text, pdf_to_text
 
 
 MAX_ESSAY_CHARS = 24_000
@@ -30,9 +35,13 @@ def _inside(root: Path, path: Path) -> bool:
     return True
 
 
-def _tex_files(root: Path) -> list[Path]:
+# Without LaTeX, a Word document is preferred over a PDF: it is usually the editable draft.
+_DOCUMENT_SUFFIXES = (".docx", ".pdf")
+
+
+def _tex_files(root: Path, pattern: str = "*.tex") -> list[Path]:
     files: list[Path] = []
-    for path in root.rglob("*.tex"):
+    for path in root.rglob(pattern):
         if len(files) >= MAX_TEX_FILES:
             break
         relative_parts = path.relative_to(root).parts
@@ -48,9 +57,13 @@ def _read(path: Path) -> str:
 
 
 def find_essay_file(root: Path) -> Path | None:
-    """Prefer the file that starts the document; otherwise the largest .tex file."""
+    """Prefer the .tex file that starts the document, else the largest .tex file, else a .docx or .pdf."""
     files = _tex_files(root)
     if not files:
+        for suffix in _DOCUMENT_SUFFIXES:
+            documents = _tex_files(root, f"*{suffix}")
+            if documents:
+                return max(documents, key=lambda path: (path.stat().st_size, -len(path.parts)))
         return None
     documents = [path for path in files if "\\begin{document}" in _COMMENT.sub("", _read(path))]
     candidates = documents or files
@@ -85,7 +98,17 @@ def load_essay(project_path: str, max_chars: int = MAX_ESSAY_CHARS) -> EssayCont
     if essay_file is None:
         return None
 
-    text, _ = latex_to_text(_inline_includes(root, essay_file))
+    suffix = essay_file.suffix.lower()
+    try:
+        if suffix == ".docx":
+            text = docx_to_text(essay_file)
+        elif suffix == ".pdf":
+            text = pdf_to_text(essay_file)
+        else:
+            text, _ = latex_to_text(_inline_includes(root, essay_file))
+    except ToolError:
+        # An unreadable document (scanned PDF, corrupt file) just means no essay context.
+        return None
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if not text:
         return None

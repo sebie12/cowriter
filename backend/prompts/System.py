@@ -249,7 +249,7 @@ CHAT_PROMPT_SECTIONS: tuple[dict[str, str], ...] = (
             "user you are going to. 'This project' or 'this essay' means the essay file in the "
             "project folder: call list_files without arguments (paths are relative to the project "
             "root; never guess folder names), then read_file on the file most likely to be the "
-            "essay (usually a .docx file, main.tex, or another .tex file). If no file clearly looks "
+            "essay (usually a .docx file, main.tex, another .tex file, or a PDF). If no file clearly looks "
             "like the essay, ask the user which file it is. If a remembered file no longer exists, "
             "find the essay again.\n"
             "3. If step 2 taught you a lasting fact, store it with the save_memory tool before "

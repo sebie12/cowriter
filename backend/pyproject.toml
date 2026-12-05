@@ -20,6 +20,7 @@ dependencies = [
     "ollama>=0.6.1",
     "openai>=1.109.0",
     "pypandoc_binary>=1.15",
+    "pypdf>=5.0",
 ]
 
 [tool.setuptools]
