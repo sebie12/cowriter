@@ -19,7 +19,7 @@ KIND_TEXT = "text"
 KIND_TABLE = "table"
 
 _BLOCK_SEPARATOR = re.compile(r"\n[ \t]*\n+")
-_CAPTION = re.compile(r"^(?:\*\*)?(?:Table|Tab\.|Tabla|Tabela|Quadro|Tableau)\s*[\w.:-]", re.IGNORECASE)
+_CAPTION = re.compile(r"^(?:#{1,6}\s+)?(?:\*\*)?(?:Table|Tab\.|Tabla|Tabela|Quadro|Tableau)\s*[\w.:-]", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*\s")
 
 
@@ -120,16 +120,27 @@ def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chun
         return max(1, bisect.bisect_right(page_starts, offset))
 
     blocks = _blocks(text)
-    # A short block right before a table that reads like "Table 2: ..." is its caption.
+    # A short block right before a table that reads like "Table 2: ..." is its caption. APA style
+    # puts the label and the title on separate lines ("Tabela 2", then "Alternativas mais ..."),
+    # so a label two blocks up takes the title between them too. Maps table -> first caption block.
+    def short(block: _Block) -> bool:
+        return not block.is_table and len(text[block.start:block.end].strip()) <= MAX_CAPTION_CHARS
+
+    def is_label(block: _Block) -> bool:
+        return short(block) and bool(_CAPTION.match(text[block.start:block.end].strip()))
+
     captions: dict[int, int] = {}
     for index, block in enumerate(blocks):
-        if block.is_table and index > 0:
-            previous = blocks[index - 1]
-            caption = text[previous.start:previous.end].strip()
-            if not previous.is_table and len(caption) <= MAX_CAPTION_CHARS and _CAPTION.match(caption):
-                captions[index] = index - 1
+        if not block.is_table or index == 0:
+            continue
+        if is_label(blocks[index - 1]):
+            captions[index] = index - 1
+        elif index > 1 and is_label(blocks[index - 2]) and short(blocks[index - 1]):
+            captions[index] = index - 2
 
-    caption_blocks = set(captions.values())
+    caption_blocks = {
+        caption_index for index, first in captions.items() for caption_index in range(first, index)
+    }
     pieces: list[tuple[str, str, int, int]] = []  # kind, text, start, end
     run_start: int | None = None
     run_end = 0
@@ -145,7 +156,11 @@ def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chun
         if block.is_table:
             flush_run()
             caption_index = captions.get(index)
-            caption = text[blocks[caption_index].start:blocks[caption_index].end].strip() if caption_index is not None else ""
+            caption = (
+                text[blocks[caption_index].start:blocks[index - 1].end].strip()
+                if caption_index is not None
+                else ""
+            )
             for part_text, start, end in _table_parts(text, block, caption):
                 if caption_index is not None and start == block.start:
                     start = blocks[caption_index].start

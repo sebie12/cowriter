@@ -130,6 +130,23 @@ class PdfExtractionTests(unittest.TestCase):
         self.assertEqual([kind for kind, _size in vision.calls], ["table", "formula"])
         self.assertEqual(progress, [(1, 2), (2, 2)])
 
+    def test_page_headers_are_kept_once_ignoring_page_numbers(self):
+        pdf = self.directory / "journal.pdf"
+        pdf.write_bytes(make_pdf([
+            [(50, 30, "Analise Social, vol. 40, p. 1"), (50, 100, "First page.")],
+            [(50, 30, "Analise Social, vol. 40, p. 2"), (50, 100, "Second page.")],
+        ]))
+        layout = FakeLayout([
+            [box("header", 20, 36), box("text", 90, 106)],
+            [box("header", 20, 36), box("text", 90, 106)],
+        ])
+
+        result = extract_document(pdf, "pdf", layout=layout, vision=FakeVision(available=False))
+
+        self.assertEqual(result.text.split("\n\n"), [
+            "Analise Social, vol. 40, p. 1", "First page.", "Second page.",
+        ])
+
     def test_without_the_ocr_model_tables_and_formulas_use_the_text_layer(self):
         result = extract_document(self.pdf, "pdf", layout=self.layout, vision=FakeVision(available=False))
 
@@ -207,6 +224,20 @@ class OtherFormatTests(unittest.TestCase):
         self.assertEqual(result.method, METHOD_PANDOC)
         self.assertIn("# Results", result.text)
         self.assertRegex(result.text, r"\|\s*A\s*\|\s*B\s*\|")
+
+    def test_latex_math_reads_as_text_and_links_keep_only_their_text(self):
+        path = self.directory / "essay.tex"
+        path.write_text(
+            "We fit $\\beta = 1.75 \\pm 0.15$ with $\\Delta r_0 = 1.5$ km "
+            "using \\href{https://example.com}{Cursor Pro} daily.\n",
+            encoding="utf-8",
+        )
+
+        text = extract_document(path, "tex").text
+
+        self.assertIn("β\u2004=\u20041.75\u2005±\u20050.15", text)
+        self.assertIn("Δr₀", text)
+        self.assertIn("using Cursor Pro daily", text)
 
     def test_markdown_and_text_are_kept_as_is(self):
         path = self.directory / "notes.md"

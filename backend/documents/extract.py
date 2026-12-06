@@ -31,11 +31,20 @@ CROP_SCALE = 2
 CROP_PADDING = 2  # points around a region, so edge glyphs aren't clipped
 HEADING_PREFIX = {"doc_title": "# ", "paragraph_title": "## "}
 # Page furniture, pictures and inline formulas (already inside their text region).
-SKIPPED_LABELS = {
-    "aside_text", "chart", "footer", "footer_image", "header", "header_image", "image",
-    "inline_formula", "number", "seal",
-}
+SKIPPED_LABELS = {"chart", "footer_image", "header_image", "image", "inline_formula", "number", "seal"}
+# Running heads and margin notes: kept the first time each appears (page numbers aside), since
+# that is often the only place a paper names its journal, volume, year or affiliation.
+FURNITURE_LABELS = {"aside_text", "footer", "header"}
+_DIGITS = re.compile(r"\d+")
+# Markdown tables, but math as Unicode text ("β = 1.75 ± 0.15", "Δr₀") rather than TeX, so
+# searches for symbols and numbers match it.
+LATEX_MARKDOWN = "gfm-tex_math_dollars-tex_math_gfm-raw_html"
+# Pandoc italicises single math symbols ("*Δ**r*₀"); unwrap them so words stay whole.
+_SINGLE_EMPHASIS = re.compile(r"\*(\w)\*")
 _IMAGE_LINK = re.compile(r"!\[[^\]]*\]\([^)]*\)(\{[^}]*\})?")
+# "[text](url)" keeps only its text: URLs in the middle of a sentence break phrase searches.
+_LINK = re.compile(r"\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+\)")
+PANDOC_ARGS = ["--wrap=none", "--quiet"]
 _BLANK_LINES = re.compile(r"\n{3,}")
 
 
@@ -75,8 +84,8 @@ def extract_document(
     if extension == "tex":
         source = path.read_text(encoding="utf-8", errors="replace")
         try:
-            text = pypandoc.convert_text(source, "gfm", format="latex", extra_args=["--wrap=none"])
-            return _finish(text, METHOD_PANDOC)
+            text = pypandoc.convert_text(source, LATEX_MARKDOWN, format="latex", extra_args=PANDOC_ARGS)
+            return _finish(_SINGLE_EMPHASIS.sub(r"\1", text), METHOD_PANDOC)
         except (RuntimeError, OSError):
             # Malformed LaTeX still beats no content at all.
             return _finish(source, METHOD_RAW)
@@ -87,13 +96,14 @@ def extract_document(
 
 def _pandoc_file(path: Path, source_format: str) -> str:
     try:
-        return pypandoc.convert_file(str(path), "gfm", format=source_format, extra_args=["--wrap=none"])
+        return pypandoc.convert_file(str(path), "gfm", format=source_format, extra_args=PANDOC_ARGS)
     except (RuntimeError, OSError) as error:
         raise ExtractionError("The document could not be read.") from error
 
 
 def _finish(text: str, method: str) -> Extraction:
-    text = _BLANK_LINES.sub("\n\n", _IMAGE_LINK.sub("", text)).strip()
+    text = _LINK.sub(r"\1", _IMAGE_LINK.sub("", text))
+    text = _BLANK_LINES.sub("\n\n", text).strip()
     if not text:
         raise ExtractionError("The document has no text.")
     return Extraction(text=text, method=method)
@@ -121,6 +131,7 @@ def extract_pdf(
     if layout is None:
         method = METHOD_TEXT_LAYER
     pages: list[str] = []
+    seen_furniture: set[str] = set()
     try:
         total = len(document)
         for index in range(total):
@@ -138,7 +149,7 @@ def extract_pdf(
             if boxes is None:
                 pages.append(_page_text_layer(page, vision if use_vision else None))
             else:
-                pages.append(_page_from_layout(page, boxes, vision if use_vision else None))
+                pages.append(_page_from_layout(page, boxes, vision if use_vision else None, seen_furniture))
             if progress is not None:
                 progress(index + 1, total)
     finally:
@@ -182,7 +193,12 @@ def _page_text_layer(page, vision: VisionRecognizer | None) -> str:
         return ""
 
 
-def _page_from_layout(page, boxes: list[LayoutBox], vision: VisionRecognizer | None) -> str:
+def _page_from_layout(
+    page,
+    boxes: list[LayoutBox],
+    vision: VisionRecognizer | None,
+    seen_furniture: set[str] | None = None,
+) -> str:
     textpage = page.get_textpage()
     left, bottom, right, top = page.get_cropbox()
     rendered = None
@@ -220,6 +236,13 @@ def _page_from_layout(page, boxes: list[LayoutBox], vision: VisionRecognizer | N
     for box in boxes:
         label = box.label
         if label in SKIPPED_LABELS:
+            continue
+        if label in FURNITURE_LABELS:
+            text = _clean(bounded_text(box))
+            key = " ".join(_DIGITS.sub("#", text).casefold().split())
+            if text and seen_furniture is not None and key not in seen_furniture:
+                seen_furniture.add(key)
+                blocks.append(text)
             continue
         if label == "table":
             table = read(box, "table")
