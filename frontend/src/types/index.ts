@@ -158,7 +158,17 @@ export interface ProjectDocument {
   contentType: string;
   sizeBytes: number;
   createdAt: string;
+  /** Background text extraction and search indexing. */
+  indexStatus: DocumentIndexStatus;
+  /** Why indexing failed, readable by the user. */
+  indexError: string | null;
+  /** How the text was obtained; "layout" or "text-layer" PDFs may have flattened tables. */
+  extraction: string | null;
+  pagesDone: number;
+  pageCount: number | null;
 }
+
+export type DocumentIndexStatus = "pending" | "extracting" | "ready" | "failed";
 
 /** A fact the chat model (or the user) saved about a project; hidden ones stay out of its prompt. */
 export interface Memory {

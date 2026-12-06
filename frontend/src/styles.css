@@ -3595,7 +3595,8 @@ textarea:focus-visible {
 .col-type { width: 70px; }
 .col-size { width: 90px; }
 .col-added { width: 120px; }
-.col-actions { width: 150px; }
+.col-status { width: 190px; }
+.col-actions { width: 170px; }
 
 .reference-table td.col-size,
 .reference-table td.col-added {
@@ -3610,6 +3611,28 @@ textarea:focus-visible {
 .documents-row-actions {
   display: inline-flex;
   gap: 6px;
+}
+
+.documents-status {
+  font-size: 0.86em;
+  font-variant-numeric: tabular-nums;
+}
+
+.documents-status > span {
+  display: block;
+}
+
+.documents-status--pending,
+.documents-status--extracting { color: var(--ds-status-running); }
+.documents-status--ready { color: var(--ds-status-completed); }
+.documents-status--ready.documents-status--flattened { color: var(--ds-status-pending); }
+.documents-status--failed { color: var(--ds-status-failed); }
+
+.documents-status-detail {
+  overflow: hidden;
+  color: var(--ds-text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .documents-dropzone {

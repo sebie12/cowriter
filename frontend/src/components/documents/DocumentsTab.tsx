@@ -4,11 +4,12 @@ import type { ProjectDocument } from "../../types";
 
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".tex", ".txt", ".md"];
 
-type SortKey = "name" | "type" | "size" | "added";
+type SortKey = "name" | "type" | "status" | "size" | "added";
 
 const COLUMNS: Array<{ key: SortKey; label: string; className: string }> = [
   { key: "name", label: "Name", className: "col-name" },
   { key: "type", label: "Type", className: "col-type" },
+  { key: "status", label: "Status", className: "col-status" },
   { key: "size", label: "Size", className: "col-size" },
   { key: "added", label: "Added", className: "col-added" },
 ];
@@ -19,10 +20,48 @@ function sortValue(document: ProjectDocument, key: SortKey): string | number {
       return document.filename.toLowerCase();
     case "type":
       return document.extension;
+    case "status":
+      return STATUS_ORDER[document.indexStatus];
     case "size":
       return document.sizeBytes;
     case "added":
       return document.createdAt;
+  }
+}
+
+const STATUS_ORDER: Record<ProjectDocument["indexStatus"], number> = {
+  failed: 0,
+  extracting: 1,
+  pending: 2,
+  ready: 3,
+};
+
+/** PDFs read without the OCR model: searchable, but tables and formulas may be flattened. */
+export function isFlattened(document: ProjectDocument) {
+  return document.indexStatus === "ready"
+    && document.extension === "pdf"
+    && (document.extraction === "layout" || document.extraction === "text-layer");
+}
+
+export function indexStatusLabel(document: ProjectDocument): { text: string; detail?: string } {
+  switch (document.indexStatus) {
+    case "pending":
+      return { text: "Queued" };
+    case "extracting":
+      return {
+        text: document.pageCount
+          ? `Reading p. ${Math.min(document.pagesDone + 1, document.pageCount)} of ${document.pageCount}`
+          : "Reading…",
+      };
+    case "failed":
+      return { text: "Failed", detail: document.indexError ?? "Indexing failed." };
+    case "ready":
+      return isFlattened(document)
+        ? {
+          text: "Searchable, tables may be flattened",
+          detail: "Read without the OCR model. Pull it in Ollama, then retry to read tables and formulas properly.",
+        }
+        : { text: "Searchable" };
   }
 }
 
@@ -213,7 +252,7 @@ export function DocumentsTab({ isActive, documents }: DocumentsTabProps) {
           >
             <strong>Drop files here or click to upload</strong>
             <span>
-              Add the papers, notes and sources you are writing from.
+              Add the papers, notes and sources you are writing from; chat can search them once they are read.
               PDF, Word (.docx), LaTeX (.tex), Markdown and plain text, up to {MAX_UPLOAD_MEGABYTES} MB each.
             </span>
           </button>
@@ -243,10 +282,21 @@ export function DocumentsTab({ isActive, documents }: DocumentsTabProps) {
                 {rows.map((document) => {
                   const isPending = documents.pendingIds.has(document.id);
                   const isConfirming = confirmingId === document.id;
+                  const status = indexStatusLabel(document);
+                  const canRetry = document.indexStatus === "failed" || isFlattened(document);
                   return (
                     <tr key={document.id}>
                       <td className="col-name" title={document.filename}>{document.filename}</td>
                       <td className="col-type">{document.extension.toUpperCase()}</td>
+                      <td
+                        className={`col-status documents-status documents-status--${document.indexStatus}${isFlattened(document) ? " documents-status--flattened" : ""}`}
+                        title={status.detail}
+                      >
+                        <span>{status.text}</span>
+                        {document.indexStatus === "failed" && status.detail && (
+                          <span className="documents-status-detail">{status.detail}</span>
+                        )}
+                      </td>
                       <td className="col-size">{formatSize(document.sizeBytes)}</td>
                       <td className="col-added">{formatAdded(document.createdAt)}</td>
                       <td className="col-actions">
@@ -272,15 +322,28 @@ export function DocumentsTab({ isActive, documents }: DocumentsTabProps) {
                             </button>
                           </span>
                         ) : (
-                          <button
-                            className="provider-danger-button"
-                            type="button"
-                            disabled={isPending}
-                            aria-label={`Delete ${document.filename}`}
-                            onClick={() => setConfirmingId(document.id)}
-                          >
-                            Delete
-                          </button>
+                          <span className="documents-row-actions">
+                            {canRetry && (
+                              <button
+                                className="provider-secondary-button"
+                                type="button"
+                                disabled={isPending}
+                                aria-label={`Read ${document.filename} again`}
+                                onClick={() => void documents.reindex(document)}
+                              >
+                                Retry
+                              </button>
+                            )}
+                            <button
+                              className="provider-danger-button"
+                              type="button"
+                              disabled={isPending}
+                              aria-label={`Delete ${document.filename}`}
+                              onClick={() => setConfirmingId(document.id)}
+                            >
+                              Delete
+                            </button>
+                          </span>
                         )}
                       </td>
                     </tr>

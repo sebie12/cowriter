@@ -7,10 +7,18 @@ from flask import Flask, jsonify
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from backend.blueprints.projects import projects_bp
-from backend.database import Document, Project, db
+from backend.database import Document, DocumentChunk, Project, db
 from backend.services.document_store import DocumentStore, display_filename
 
 PDF_BYTES = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+
+
+class FakeIndexer:
+    def __init__(self):
+        self.queued = []
+
+    def enqueue(self, document_id):
+        self.queued.append(document_id)
 
 
 class DocumentRouteTests(unittest.TestCase):
@@ -35,6 +43,8 @@ class DocumentRouteTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
         self.app.extensions["document_store"] = DocumentStore(self.root)
+        self.indexer = FakeIndexer()
+        self.app.extensions["document_indexer"] = self.indexer
         with self.app.app_context():
             db.drop_all()
             db.create_all()
@@ -65,6 +75,11 @@ class DocumentRouteTests(unittest.TestCase):
         self.assertEqual(document["size_bytes"], len(PDF_BYTES))
         self.assertNotIn("stored_name", document)
         self.assertIsNotNone(document["created_at"])
+        self.assertEqual(
+            (document["index_status"], document["pages_done"], document["page_count"]),
+            ("pending", 0, None),
+        )
+        self.assertEqual(self.indexer.queued, [document["id"]])
 
         files = self.stored_files()
         self.assertEqual(len(files), 1)
@@ -140,6 +155,52 @@ class DocumentRouteTests(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(Document.query.count(), 0)
         self.assertFalse((self.root / str(self.project_id)).exists())
+
+    def test_duplicate_upload_is_not_queued_again(self):
+        self.upload(PDF_BYTES, "a.pdf")
+        self.upload(PDF_BYTES, "copy.pdf")
+        self.assertEqual(len(self.indexer.queued), 1)
+
+    def test_reindex_requeues_a_failed_document(self):
+        document_id = self.upload(PDF_BYTES, "a.pdf").get_json()["id"]
+        with self.app.app_context():
+            document = db.session.get(Document, document_id)
+            document.index_status, document.index_error = "failed", "No text."
+            db.session.commit()
+
+        response = self.client.post(f"/api/projects/{self.project_id}/documents/{document_id}/reindex")
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual((response.get_json()["index_status"], response.get_json()["index_error"]), ("pending", None))
+        self.assertEqual(self.indexer.queued, [document_id, document_id])
+
+    def test_reindex_refuses_documents_being_indexed_and_other_projects(self):
+        document_id = self.upload(PDF_BYTES, "a.pdf").get_json()["id"]
+        with self.app.app_context():
+            db.session.get(Document, document_id).index_status = "extracting"
+            db.session.commit()
+
+        busy = self.client.post(f"/api/projects/{self.project_id}/documents/{document_id}/reindex")
+        missing = self.client.post(f"/api/projects/{self.project_id + 1}/documents/{document_id}/reindex")
+
+        self.assertEqual((busy.status_code, missing.status_code), (409, 404))
+
+    def test_deleting_documents_removes_their_chunks_and_extracted_text(self):
+        document_id = self.upload(PDF_BYTES, "a.pdf").get_json()["id"]
+        with self.app.app_context():
+            document = db.session.get(Document, document_id)
+            db.session.add(DocumentChunk(
+                document_id=document_id, project_id=self.project_id, ordinal=0, kind="text",
+                text="Chunk.", char_start=0, char_end=6, page_start=1, page_end=1,
+            ))
+            db.session.commit()
+            self.app.extensions["document_store"].write_text(self.project_id, document.stored_name, "Chunk.")
+
+        self.client.delete(f"/api/projects/{self.project_id}/documents/{document_id}")
+
+        with self.app.app_context():
+            self.assertEqual(DocumentChunk.query.count(), 0)
+        self.assertEqual(self.stored_files(), [])
 
     def test_saves_draft(self):
         draft = {"type": "doc", "content": [{"type": "paragraph"}]}

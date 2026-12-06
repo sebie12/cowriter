@@ -26,6 +26,8 @@ from backend.mcp_client import MCPClient
 
 MAX_TOOL_ROUNDS = 5
 READ_FILE_TOOL = "read_file"
+# Reading tools whose output size the app sets (hidden `max_chars`) from the context left.
+BUDGETED_READ_TOOLS = frozenset({READ_FILE_TOOL, "read_document"})
 # Rough token estimate; avoids a tokenizer dependency per provider.
 CHARS_PER_TOKEN = 4
 DEFAULT_CONTEXT_WINDOW = 4096
@@ -46,11 +48,13 @@ class LocalTool:
     """A tool the backend runs in-process (with DB access) instead of through MCP.
 
     `run(project_id, arguments)` returns the result data; raising ValueError reports a
-    tool error back to the model instead of failing the chat.
+    tool error back to the model instead of failing the chat. `available(project_id)`, when
+    given, decides whether the tool is offered for that project at all.
     """
 
     definition: ToolDefinition
     run: Callable[[int, dict[str, Any]], dict[str, Any]]
+    available: Callable[[int], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -155,7 +159,11 @@ class ChatService:
                 client = await stack.enter_async_context(self.mcp_client_factory(project_path))
                 tools = self.tool_definitions(await client.list_tools())
             local_tools = (
-                {tool.definition.name: tool for tool in self.local_tools}
+                {
+                    tool.definition.name: tool
+                    for tool in self.local_tools
+                    if tool.available is None or tool.available(request.project_id)
+                }
                 if request.project_id is not None
                 else {}
             )
@@ -472,8 +480,8 @@ class ChatService:
         tools: tuple[ToolDefinition, ...],
         context_window: int,
     ) -> dict[str, Any] | None:
-        """Limit read_file to the context that's left; None means nothing fits."""
-        if call.name != READ_FILE_TOOL:
+        """Limit reading tools to the context that's left; None means nothing fits."""
+        if call.name not in BUDGETED_READ_TOOLS:
             return call.arguments
         used_chars = len(json.dumps(messages, ensure_ascii=False)) + len(
             json.dumps([tool.model_payload() for tool in tools], ensure_ascii=False)

@@ -15,6 +15,7 @@ import type {
   Project,
   ProjectContextValue,
   PromptSection,
+  DocumentIndexStatus,
   ProjectDocument,
   ProofreadIssue,
   ToolCall,
@@ -296,7 +297,18 @@ function normalizeDocument(value: unknown): ProjectDocument {
     contentType: typeof value.content_type === "string" ? value.content_type : "",
     sizeBytes: optionalInteger(value.size_bytes) ?? 0,
     createdAt: value.created_at,
+    indexStatus: isIndexStatus(value.index_status) ? value.index_status : "pending",
+    indexError: typeof value.index_error === "string" ? value.index_error : null,
+    extraction: typeof value.extraction === "string" ? value.extraction : null,
+    pagesDone: optionalInteger(value.pages_done) ?? 0,
+    pageCount: optionalInteger(value.page_count),
   };
+}
+
+const INDEX_STATUSES: readonly DocumentIndexStatus[] = ["pending", "extracting", "ready", "failed"];
+
+function isIndexStatus(value: unknown): value is DocumentIndexStatus {
+  return typeof value === "string" && (INDEX_STATUSES as readonly string[]).includes(value);
 }
 
 function normalizeMemory(value: unknown): Memory {
@@ -474,6 +486,14 @@ export const cowriterApi: CowriterApi = {
       method: "DELETE",
       signal,
     });
+  },
+
+  async reindexDocument(projectId, documentId, signal) {
+    const document = await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}/reindex`,
+      { method: "POST", signal },
+    );
+    return normalizeDocument(document);
   },
 
   async deleteDocument(projectId, documentId, signal) {
