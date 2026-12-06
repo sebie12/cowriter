@@ -32,6 +32,8 @@ class Chunk:
     char_end: int
     page_start: int  # 1-based
     page_end: int
+    # Indexed for keyword search, never shown: the PDF text layer of an OCR'd table.
+    search_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,8 +115,22 @@ def _table_parts(text: str, block: _Block, caption: str) -> list[tuple[str, int,
     return parts
 
 
-def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chunk]:
+def chunk_markdown(
+    text: str,
+    page_starts: list[int] | None = None,
+    table_layers: list[tuple[int, int, str]] | None = None,
+) -> list[Chunk]:
+    """Chunks of `text`; `table_layers` are (start, end, text) from `Extraction.table_layers`.
+
+    Each part of a row-split table carries the whole table's text layer: it can't be split by
+    rows, and keyword search then finds every part of the table by any of its words.
+    """
     page_starts = page_starts or [0]
+    table_layers = table_layers or []
+
+    def layer_of(block: _Block) -> str | None:
+        found = [layer for start, end, layer in table_layers if start < block.end and end > block.start]
+        return "\n".join(found) or None
 
     def page_of(offset: int) -> int:
         return max(1, bisect.bisect_right(page_starts, offset))
@@ -141,7 +157,7 @@ def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chun
     caption_blocks = {
         caption_index for index, first in captions.items() for caption_index in range(first, index)
     }
-    pieces: list[tuple[str, str, int, int]] = []  # kind, text, start, end
+    pieces: list[tuple[str, str, int, int, str | None]] = []  # kind, text, start, end, search text
     run_start: int | None = None
     run_end = 0
 
@@ -149,7 +165,7 @@ def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chun
         nonlocal run_start
         if run_start is not None:
             for start, end in _text_windows(text, run_start, run_end):
-                pieces.append((KIND_TEXT, text[start:end].strip(), start, end))
+                pieces.append((KIND_TEXT, text[start:end].strip(), start, end, None))
         run_start = None
 
     for index, block in enumerate(blocks):
@@ -164,7 +180,7 @@ def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chun
             for part_text, start, end in _table_parts(text, block, caption):
                 if caption_index is not None and start == block.start:
                     start = blocks[caption_index].start
-                pieces.append((KIND_TABLE, part_text, start, end))
+                pieces.append((KIND_TABLE, part_text, start, end, layer_of(block)))
         elif index in caption_blocks:
             flush_run()
         else:
@@ -182,7 +198,8 @@ def chunk_markdown(text: str, page_starts: list[int] | None = None) -> list[Chun
             char_end=end,
             page_start=page_of(start),
             page_end=page_of(max(start, end - 1)),
+            search_text=search_text,
         )
-        for ordinal, (kind, chunk_text, start, end) in enumerate(pieces)
+        for ordinal, (kind, chunk_text, start, end, search_text) in enumerate(pieces)
         if chunk_text
     ]

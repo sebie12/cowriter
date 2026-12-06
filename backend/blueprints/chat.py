@@ -36,6 +36,14 @@ def project_has_documents(project_id: int | None) -> bool:
     return lookup(project_id)
 
 
+def project_has_semantic_search(project_id: int | None) -> bool:
+    """Whether the project has an embedding model; false when the lookup isn't configured."""
+    lookup = current_app.extensions.get("semantic_search_lookup")
+    if project_id is None or lookup is None:
+        return False
+    return lookup(project_id)
+
+
 def parse_chat_payload(payload):
     if not isinstance(payload, dict):
         raise LLMError("Request body must be a JSON object.")
@@ -74,6 +82,7 @@ def parse_chat_payload(payload):
             memories=project_memories(project_id),
             has_project=project_id is not None,
             has_documents=project_has_documents(project_id),
+            has_semantic_search=project_has_semantic_search(project_id),
             overrides=project_prompt_overrides(project_id),
         )
     if system_prompt is not None and not isinstance(system_prompt, str):

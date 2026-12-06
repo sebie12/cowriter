@@ -12,7 +12,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from backend.database import Document, DocumentChunk, ProviderConnection, db
+from backend.database import ChunkEmbedding, Document, DocumentChunk, ProviderConnection, db
 from backend.documents.chunking import chunk_markdown
 from backend.documents.extract import Extraction, ExtractionError, extract_document
 from backend.documents.layout import LayoutClient
@@ -46,12 +46,15 @@ class DocumentIndexer:
         layout_factory: Callable[[], LayoutClient | None] = LayoutClient,
         vision_factory: Callable[[], VisionRecognizer | None] | None = None,
         extractor: Callable[..., Extraction] = extract_document,
+        on_ready: Callable[[int], None] | None = None,
     ):
         self.app = app
         self.store = store
         self.layout_factory = layout_factory
         self.vision_factory = vision_factory or (lambda: VisionRecognizer(ollama_url_for_ocr()))
         self.extractor = extractor
+        # Called with the project id after a document's chunks are saved (to embed them).
+        self.on_ready = on_ready
         self._queue: queue.Queue[int] = queue.Queue()
         self._queued: set[int] = set()
         self._lock = threading.Lock()
@@ -156,7 +159,9 @@ class DocumentIndexer:
                     vision=vision,
                     progress=progress,
                 )
-                chunks = chunk_markdown(extraction.text, extraction.page_starts)
+                chunks = chunk_markdown(
+                    extraction.text, extraction.page_starts, extraction.table_layers
+                )
                 if not chunks:
                     raise ExtractionError("The document has no text.")
             except ExtractionError as error:
@@ -171,6 +176,11 @@ class DocumentIndexer:
             if document is None:  # Deleted while it was being indexed.
                 return
             self.store.write_text(project_id, stored_name, extraction.text)
+            # Bulk deletes skip ORM cascades, so the old chunks' vectors go first.
+            old_chunks = db.session.query(DocumentChunk.id).filter_by(document_id=document_id)
+            ChunkEmbedding.query.filter(ChunkEmbedding.chunk_id.in_(old_chunks.scalar_subquery())).delete(
+                synchronize_session=False
+            )
             DocumentChunk.query.filter_by(document_id=document_id).delete()
             db.session.add_all(
                 DocumentChunk(
@@ -183,6 +193,7 @@ class DocumentIndexer:
                     char_end=chunk.char_end,
                     page_start=chunk.page_start,
                     page_end=chunk.page_end,
+                    search_text=chunk.search_text,
                 )
                 for chunk in chunks
             )
@@ -193,6 +204,11 @@ class DocumentIndexer:
             document.page_starts = extraction.page_starts
             document.indexed_at = datetime.now(timezone.utc).replace(tzinfo=None)
             db.session.commit()
+        if self.on_ready is not None:
+            try:
+                self.on_ready(project_id)
+            except Exception:
+                logger.exception("Could not queue embeddings for project %s", project_id)
 
     @staticmethod
     def _fail(document_id: int, message: str) -> None:

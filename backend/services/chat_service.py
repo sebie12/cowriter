@@ -674,15 +674,30 @@ class ChatService:
             for provider in self.providers
         )
 
-    def list_models(self, connection_id: int) -> tuple[str, list[str]]:
+    def provider_for_connection(self, connection_id: int) -> tuple[str, LLMProvider, ProviderConfig]:
+        """The connection's provider id, provider and configuration (with credentials)."""
         connection = self.connection_lookup(connection_id)
         if connection is None:
             raise LLMError("Provider connection not found.", 404)
 
         provider_id = normalize_identifier(connection.provider)
         provider = self._find_provider(provider_id)
-        config = self._configuration(provider, connection)
+        return provider_id, provider, self._configuration(provider, connection)
+
+    def list_models(self, connection_id: int) -> tuple[str, list[str]]:
+        provider_id, provider, config = self.provider_for_connection(connection_id)
         return provider_id, provider.list_models(config)
+
+    def embedder_for_connection(self, connection_id: int) -> tuple[str, Any, ProviderConfig]:
+        """Like provider_for_connection, for providers that can embed text."""
+        provider_id, provider, config = self.provider_for_connection(connection_id)
+        if not hasattr(provider, "embed") or not hasattr(provider, "list_embedding_models"):
+            raise LLMError(f"{provider_id} connections can't embed text.", 400)
+        return provider_id, provider, config
+
+    def list_embedding_models(self, connection_id: int) -> tuple[str, list[str]]:
+        provider_id, provider, config = self.embedder_for_connection(connection_id)
+        return provider_id, provider.list_embedding_models(config)
 
     def resolve_provider(
         self,

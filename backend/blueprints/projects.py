@@ -273,6 +273,73 @@ def upload_document(project_id):
     return jsonify(document.to_dict()), 201
 
 
+def _embedding_status(project_id):
+    indexer = current_app.extensions.get("embedding_indexer")
+    if indexer is None:  # Route tests run without one.
+        project = db.session.get(Project, project_id)
+        embedding = project.to_dict()["embedding"] or {}
+        return {
+            "state": "off" if not embedding else "embedding",
+            "connection_id": embedding.get("connection_id"),
+            "model": embedding.get("model"),
+            "embedded": 0,
+            "total": 0,
+            "error": None,
+        }
+    return indexer.status(project_id)
+
+
+@projects_bp.get("/<int:project_id>/documents/embedding")
+def get_document_embedding(project_id):
+    if db.session.get(Project, project_id) is None:
+        return jsonify({"error": "Project not found."}), 404
+    return jsonify(_embedding_status(project_id))
+
+
+@projects_bp.put("/<int:project_id>/documents/embedding")
+def set_document_embedding(project_id):
+    """Pick the embedding model for semantic search ({"connection_id": null} turns it off).
+
+    Saving the current model again retries embedding after an error.
+    """
+    project = db.session.get(Project, project_id)
+    if project is None:
+        return jsonify({"error": "Project not found."}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "connection_id" not in payload:
+        return jsonify({"error": "connection_id is required (null turns semantic search off)."}), 400
+    connection_id = payload["connection_id"]
+    model = payload.get("model")
+
+    from backend.documents.embeddings import delete_other_models, model_key
+
+    if connection_id is None:
+        project.embedding_connection_id = None
+        project.embedding_model = None
+        delete_other_models(project_id, keep=None)
+        db.session.commit()
+        return jsonify(_embedding_status(project_id))
+
+    if isinstance(connection_id, bool) or not isinstance(connection_id, int):
+        return jsonify({"error": "connection_id must be a connection id or null."}), 400
+    if not isinstance(model, str) or not model.strip() or len(model.strip()) > 200:
+        return jsonify({"error": "model is required."}), 400
+    model = model.strip()
+    try:
+        current_app.extensions["chat_service"].embedder_for_connection(connection_id)
+    except LLMError as error:
+        return jsonify({"error": error.message}), error.status_code
+
+    project.embedding_connection_id = connection_id
+    project.embedding_model = model
+    delete_other_models(project_id, keep=model_key(connection_id, model))
+    db.session.commit()
+    indexer = current_app.extensions.get("embedding_indexer")
+    if indexer is not None:
+        indexer.enqueue(project_id)
+    return jsonify(_embedding_status(project_id))
+
+
 @projects_bp.post("/<int:project_id>/documents/<int:document_id>/reindex")
 def reindex_document(project_id, document_id):
     document = db.session.get(Document, document_id)

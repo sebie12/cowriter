@@ -1,5 +1,6 @@
 import { useMemories } from "../hooks/useMemories";
 import { useDocuments } from "../hooks/useDocuments";
+import { useDocumentEmbedding } from "../hooks/useDocumentEmbedding";
 import { handleWindowDragMouseDown } from "../services/appWindow";
 import type { CowriterApi } from "../services/backend/types";
 import type { DraftDocument, Project } from "../types";
@@ -60,6 +61,11 @@ export function Workspace({
   onOpenSettings,
 }: WorkspaceProps) {
   const documents = useDocuments(api, project.id);
+  // Refreshes the passage count whenever a document finishes (or restarts) indexing.
+  const documentsVersion = documents.documents
+    .map((document) => `${document.id}:${document.indexStatus}`)
+    .join(",");
+  const embedding = useDocumentEmbedding(api, project.id, documentsVersion);
   const memories = useMemories(api, project.id, activeView === "memories");
 
   const composer = {
@@ -110,7 +116,12 @@ export function Workspace({
             }}
             onDraftChange={onDraftChange}
           />
-          <DocumentsTab isActive={activeView === "documents"} documents={documents} />
+          <DocumentsTab
+            isActive={activeView === "documents"}
+            documents={documents}
+            embedding={embedding}
+            providers={providers}
+          />
           <ChatTab
             project={project}
             isActive={activeView === "chat"}

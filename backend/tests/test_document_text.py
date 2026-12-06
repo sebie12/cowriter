@@ -137,6 +137,20 @@ class ChunkingTests(unittest.TestCase):
 
         self.assertEqual(chunks[1].text, table)
 
+    def test_ocr_table_parts_carry_the_tables_text_layer(self):
+        header = "| Market | Gain |\n| --- | --- |\n"
+        rows = "".join(f"| market number {i:03d} with a long name | {i}.5 |\n" for i in range(150))
+        table = f"{header}{rows}".strip()
+        text = f"Intro.\n\n{table}\n\nOutro."
+        start = text.index("| Market")
+
+        chunks = chunk_markdown(text, None, [(start, start + len(table), "Market Gain glued words")])
+
+        tables = [chunk for chunk in chunks if chunk.kind == KIND_TABLE]
+        self.assertGreater(len(tables), 1)
+        self.assertTrue(all(chunk.search_text == "Market Gain glued words" for chunk in tables))
+        self.assertTrue(all(chunk.search_text is None for chunk in chunks if chunk.kind == KIND_TEXT))
+
     def test_empty_text_has_no_chunks(self):
         self.assertEqual(chunk_markdown("  \n\n "), [])
 

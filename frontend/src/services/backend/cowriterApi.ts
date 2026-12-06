@@ -15,7 +15,9 @@ import type {
   Project,
   ProjectContextValue,
   PromptSection,
+  DocumentEmbeddingStatus,
   DocumentIndexStatus,
+  EmbeddingState,
   ProjectDocument,
   ProofreadIssue,
   ToolCall,
@@ -305,6 +307,39 @@ function normalizeDocument(value: unknown): ProjectDocument {
   };
 }
 
+const EMBEDDING_STATES: readonly EmbeddingState[] = ["off", "embedding", "ready", "failed"];
+
+function normalizeEmbeddingStatus(value: unknown): DocumentEmbeddingStatus {
+  if (!isRecord(value) || typeof value.state !== "string" || !(EMBEDDING_STATES as readonly string[]).includes(value.state)) {
+    throw new Error("Backend returned an invalid embedding status.");
+  }
+  return {
+    state: value.state as EmbeddingState,
+    connectionId: optionalInteger(value.connection_id),
+    model: typeof value.model === "string" ? value.model : null,
+    embedded: optionalInteger(value.embedded) ?? 0,
+    total: optionalInteger(value.total) ?? 0,
+    error: typeof value.error === "string" ? value.error : null,
+  };
+}
+
+function normalizeModelList(response: unknown): ProviderModel[] {
+  if (!isRecord(response) || typeof response.provider !== "string" || !Array.isArray(response.models)) {
+    throw new Error("Backend returned an invalid provider model list.");
+  }
+  const providerId = normalizeProviderId(response.provider);
+  return response.models.map((model): ProviderModel => {
+    if (!isRecord(model) || typeof model.id !== "string" || !model.id.trim()) {
+      throw new Error("Backend returned an invalid provider model.");
+    }
+    return {
+      id: model.id,
+      name: typeof model.name === "string" ? model.name : undefined,
+      providerId,
+    };
+  });
+}
+
 const INDEX_STATUSES: readonly DocumentIndexStatus[] = ["pending", "extracting", "ready", "failed"];
 
 function isIndexStatus(value: unknown): value is DocumentIndexStatus {
@@ -494,6 +529,24 @@ export const cowriterApi: CowriterApi = {
       { method: "POST", signal },
     );
     return normalizeDocument(document);
+  },
+
+  async getDocumentEmbedding(projectId, signal) {
+    return normalizeEmbeddingStatus(await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/embedding`,
+      { signal },
+    ));
+  },
+
+  async setDocumentEmbedding(projectId, choice, signal) {
+    return normalizeEmbeddingStatus(await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/embedding`,
+      {
+        method: "PUT",
+        signal,
+        body: JSON.stringify(choice ? { connection_id: choice.connectionId, model: choice.model } : { connection_id: null }),
+      },
+    ));
   },
 
   async deleteDocument(projectId, documentId, signal) {
@@ -716,24 +769,17 @@ export const cowriterApi: CowriterApi = {
   },
 
   async listModels(connectionId, signal) {
-    const response = await requestJson<unknown>(
+    return normalizeModelList(await requestJson<unknown>(
       `/api/provider-connections/${encodeURIComponent(connectionId)}/models`,
       { signal },
-    );
-    if (!isRecord(response) || typeof response.provider !== "string" || !Array.isArray(response.models)) {
-      throw new Error("Backend returned an invalid provider model list.");
-    }
-    const providerId = normalizeProviderId(response.provider);
-    return response.models.map((model): ProviderModel => {
-      if (!isRecord(model) || typeof model.id !== "string" || !model.id.trim()) {
-        throw new Error("Backend returned an invalid provider model.");
-      }
-      return {
-        id: model.id,
-        name: typeof model.name === "string" ? model.name : undefined,
-        providerId,
-      };
-    });
+    ));
+  },
+
+  async listEmbeddingModels(connectionId, signal) {
+    return normalizeModelList(await requestJson<unknown>(
+      `/api/provider-connections/${encodeURIComponent(connectionId)}/embedding-models`,
+      { signal },
+    ));
   },
 
   async connectProvider(input: ConnectProviderInput, signal?: AbortSignal) {

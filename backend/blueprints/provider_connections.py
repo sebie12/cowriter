@@ -57,6 +57,23 @@ def get_provider_connection_models(connection_id):
     })
 
 
+@provider_connections_bp.get("/<int:connection_id>/embedding-models")
+def get_provider_connection_embedding_models(connection_id):
+    connection = db.session.get(ProviderConnection, connection_id)
+    if connection is None:
+        return jsonify({"error": "Provider connection not found."}), 404
+    try:
+        provider_id, models = current_app.extensions["chat_service"].list_embedding_models(connection_id)
+    except LLMError as error:
+        return jsonify({"error": error.message}), error.status_code
+
+    return jsonify({
+        "connection_id": connection.id,
+        "provider": provider_id,
+        "models": [{"id": model, "name": model} for model in models],
+    })
+
+
 @provider_connections_bp.route("/<int:connection_id>", methods=["DELETE"])
 def delete_provider_connection(connection_id):
     conn = ProviderConnection.query.get_or_404(connection_id)

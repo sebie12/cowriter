@@ -102,6 +102,13 @@ class Project(db.Model):
     # Replaced chat prompt sections, keyed like SystemPrompts' CHAT_PROMPT_SECTIONS.
     prompt_overrides = db.Column(db.JSON, nullable=True)
     draft = db.Column(db.JSON, nullable=True)
+    # Embedding model for semantic search over the project's documents (unset: keyword only).
+    embedding_connection_id = db.Column(
+        db.Integer,
+        db.ForeignKey("provider_connections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    embedding_model = db.Column(db.String(200), nullable=True)
 
     conversations = db.relationship(
         "Conversation",
@@ -111,7 +118,7 @@ class Project(db.Model):
         passive_deletes=True,
     )
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    # Not passive: the ORM deletes them with the project (the ON DELETE CASCADE covers bulk deletes).
     documents = db.relationship(
         "Document",
         back_populates="project",
@@ -119,7 +126,7 @@ class Project(db.Model):
         order_by=lambda: (Document.created_at, Document.id),
     )
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    # Not passive: the ORM deletes them with the project (the ON DELETE CASCADE covers bulk deletes).
     memories = db.relationship(
         "Memory",
         back_populates="project",
@@ -158,6 +165,11 @@ class Project(db.Model):
             ],
             "path": self.path,
             "draft": self.draft,
+            "embedding": (
+                {"connection_id": self.embedding_connection_id, "model": self.embedding_model}
+                if self.embedding_connection_id is not None and self.embedding_model
+                else None
+            ),
             "created_at": _isoformat(self.created_at),
             "updated_at": _isoformat(self.updated_at),
             "opened_at": _isoformat(self.opened_at),
@@ -339,7 +351,7 @@ class Document(db.Model):
     page_starts = db.Column(db.JSON, nullable=True)
     indexed_at = db.Column(db.DateTime, nullable=True)
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the document.
+    # Not passive: the ORM deletes them with the document (the ON DELETE CASCADE covers bulk deletes).
     chunks = db.relationship(
         "DocumentChunk",
         back_populates="document",
@@ -405,6 +417,39 @@ class DocumentChunk(db.Model):
     char_end = db.Column(db.Integer, nullable=False)
     page_start = db.Column(db.Integer, nullable=False)
     page_end = db.Column(db.Integer, nullable=False)
+    # Extra text indexed for keyword search but never shown: for a table read by the OCR model,
+    # the PDF's own text of the table region, in case the model glued or misread words.
+    search_text = db.Column(db.Text, nullable=True)
+
+    # Not passive: the ORM deletes them with the chunk (the ON DELETE CASCADE covers bulk deletes).
+    embeddings = db.relationship(
+        "ChunkEmbedding",
+        back_populates="chunk",
+        cascade="all, delete-orphan",
+    )
+
+
+class ChunkEmbedding(db.Model):
+    """A chunk's vector from one embedding model: L2-normalised float32 bytes."""
+
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        db.Index("uq_chunk_embeddings_chunk_model", "chunk_id", "model_key", unique=True),
+        db.Index("ix_chunk_embeddings_project_model", "project_id", "model_key"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    chunk_id = db.Column(
+        db.Integer,
+        db.ForeignKey("document_chunks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chunk = db.relationship("DocumentChunk", back_populates="embeddings")
+    project_id = db.Column(db.Integer, nullable=False)
+    # "<connection id>:<model>", so the same model name on two servers isn't mixed up.
+    model_key = db.Column(db.String(255), nullable=False)
+    dim = db.Column(db.Integer, nullable=False)
+    vector = db.Column(db.LargeBinary, nullable=False)
 
 
 class Memory(db.Model):

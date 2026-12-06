@@ -170,6 +170,19 @@ export interface ProjectDocument {
 
 export type DocumentIndexStatus = "pending" | "extracting" | "ready" | "failed";
 
+export type EmbeddingState = "off" | "embedding" | "ready" | "failed";
+
+/** The project's embedding model for searching documents by meaning, and its progress. */
+export interface DocumentEmbeddingStatus {
+  state: EmbeddingState;
+  connectionId: number | null;
+  model: string | null;
+  /** Passages of ready documents that have a vector, out of `total`. */
+  embedded: number;
+  total: number;
+  error: string | null;
+}
+
 /** A fact the chat model (or the user) saved about a project; hidden ones stay out of its prompt. */
 export interface Memory {
   id: number;

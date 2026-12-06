@@ -3,6 +3,7 @@
 from .extensions import admin, db, migrate
 from .models import (
     AuthMethod,
+    ChunkEmbedding,
     Conversation,
     Document,
     DocumentChunk,
@@ -19,6 +20,7 @@ __all__ = [
     "db",
     "migrate",
     "AuthMethod",
+    "ChunkEmbedding",
     "Conversation",
     "Document",
     "DocumentChunk",
