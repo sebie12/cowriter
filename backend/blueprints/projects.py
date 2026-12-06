@@ -214,6 +214,13 @@ def _document_store():
     return current_app.extensions["document_store"]
 
 
+def _queue_indexing(document_id):
+    """Hand the document to the background indexer; route tests run without one."""
+    indexer = current_app.extensions.get("document_indexer")
+    if indexer is not None:
+        indexer.enqueue(document_id)
+
+
 @projects_bp.get("/<int:project_id>/documents")
 def list_documents(project_id):
     project = ProjectService().get_project_by_id(project_id)
@@ -262,7 +269,23 @@ def upload_document(project_id):
         db.session.rollback()
         store.delete(project_id, stored.stored_name)
         raise
+    _queue_indexing(document.id)
     return jsonify(document.to_dict()), 201
+
+
+@projects_bp.post("/<int:project_id>/documents/<int:document_id>/reindex")
+def reindex_document(project_id, document_id):
+    document = db.session.get(Document, document_id)
+    if document is None or document.project_id != project_id:
+        return jsonify({"error": "Document not found."}), 404
+    if document.index_status == "extracting":
+        return jsonify({"error": "This document is being indexed already."}), 409
+    document.index_status = "pending"
+    document.index_error = None
+    document.pages_done = 0
+    db.session.commit()
+    _queue_indexing(document.id)
+    return jsonify(document.to_dict()), 202
 
 
 @projects_bp.delete("/<int:project_id>/documents/<int:document_id>")

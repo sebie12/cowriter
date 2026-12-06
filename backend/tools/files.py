@@ -7,6 +7,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from backend.tools.paging import page_text
+
 # pypdf logs a warning for every malformed cross-reference it repairs; those are harmless.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
@@ -90,19 +92,6 @@ def _readable_text(file_path: Path) -> tuple[str, bool]:
     return latex_to_text(source)
 
 
-def _page(text: str, offset: int, max_chars: int | None) -> tuple[str, int | None]:
-    """Slice text from offset, ending on whitespace so words aren't split."""
-    if max_chars is None or offset + max_chars >= len(text):
-        return text[offset:], None
-    end = offset + max_chars
-    boundary = text.rfind(" ", offset, end)
-    newline = text.rfind("\n", offset, end)
-    boundary = max(boundary, newline)
-    if boundary > offset:
-        end = boundary + 1
-    return text[offset:end], end
-
-
 def register_file_tools(mcp):
     @mcp.tool()
     async def read_file(path: str, offset: int = 0, max_chars: int | None = None) -> dict:
@@ -123,7 +112,7 @@ def register_file_tools(mcp):
         text, cleaned = _readable_text(file_path)
         if offset < 0 or (offset > 0 and offset >= len(text)):
             raise ToolError("offset is outside the file.")
-        content, next_offset = _page(text, offset, max_chars)
+        content, next_offset = page_text(text, offset, max_chars)
         return {
             "content": content,
             "offset": offset,

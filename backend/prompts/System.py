@@ -39,6 +39,7 @@ class SystemPrompts:
         description: str | None = None,
         memories: list[dict] | None = None,
         has_project: bool = False,
+        has_documents: bool = False,
         overrides: dict[str, str] | None = None,
     ):
         """The chat system prompt.
@@ -70,6 +71,8 @@ class SystemPrompts:
             else:
                 instructions.append("You don't remember anything about this project yet.")
             instructions.append(section("project"))
+            if has_documents:
+                instructions.append(section("sources"))
 
         instructions.append(section("settings"))
         instructions.append(section("rules"))
@@ -264,6 +267,26 @@ CHAT_PROMPT_SECTIONS: tuple[dict[str, str], ...] = (
             "4. Answer the user.\n"
             "Also call save_memory when the user tells you a lasting preference or fact about the "
             "project. Don't save details that only matter for the current message."
+        ),
+    },
+    {
+        "key": "sources",
+        "label": "Source documents",
+        "description": (
+            "How to use the papers and notes the user uploaded in the Documents tab. Only "
+            "included when the project has documents."
+        ),
+        "default": (
+            "The user uploaded source documents (papers, notes) to this project; they are "
+            "separate from the project folder and are not the user's essay, so never save what "
+            "a source is about as the essay file or essay subject. When a question is about the "
+            "sources, or a claim "
+            "needs evidence, search them before answering: call find_in_documents with the "
+            "specific words, numbers or names the passage would contain (put an exact quote in "
+            "double quotes), then read_document from a result's offset if you need more context. "
+            "list_documents shows which documents exist. Base your answer on what the passages "
+            "say and cite each source as (filename, p. N). If the documents don't answer the "
+            "question, say so instead of guessing."
         ),
     },
     {

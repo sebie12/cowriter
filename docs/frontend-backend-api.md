@@ -192,21 +192,39 @@ Response: `200` with `{ "draft", "updated_at" }`. `400` if `draft` is missing or
 ```text
 GET    /api/projects/:projectId/documents
 POST   /api/projects/:projectId/documents
+POST   /api/projects/:projectId/documents/:documentId/reindex
 DELETE /api/projects/:projectId/documents/:documentId
 ```
 
-Source files the user uploads to a project (papers, notes). They are stored raw: nothing is extracted or sent to a model yet. Retrieval over them is still being designed.
+Source files the user uploads to a project (papers, notes). After upload, a background indexer extracts each document's text and splits it into chunks that the chat model searches with the `list_documents`, `find_in_documents` and `read_document` tools (see "Document indexing" below).
 
-A document is `{ "id", "project_id", "filename", "extension", "content_type", "size_bytes", "sha256", "created_at" }`. `filename` is the client's file name reduced to a display base name. `extension` is lower-case and has no dot.
+A document is `{ "id", "project_id", "filename", "extension", "content_type", "size_bytes", "sha256", "index_status", "index_error", "extraction", "pages_done", "page_count", "indexed_at", "created_at" }`. `filename` is the client's file name reduced to a display base name. `extension` is lower-case and has no dot. Indexing fields:
+- `index_status`: `pending` (queued), `extracting`, `ready` (searchable) or `failed`.
+- `index_error`: why indexing failed, readable by the user; `null` otherwise.
+- `pages_done` / `page_count`: progress while extracting, then the page count (1 for formats without pages).
+- `extraction`: how the text was obtained: `layout-ocr` (PDF layout plus the OCR model for tables, formulas and scanned regions), `layout` or `text-layer` (PDF read without the OCR model; tables and formulas may be flattened), `pandoc` (Word, LaTeX) or `raw` (Markdown, text, malformed LaTeX).
 
-`POST` takes `multipart/form-data` with the file in the `file` field and returns `201` with the document. Allowed types are `.pdf`, `.docx`, `.tex`, `.txt` and `.md`. PDF and DOCX files must also start with their file signature (`%PDF-`, or the `PK` zip header). Errors:
+The client polls the list while any document is `pending` or `extracting`.
+
+`POST` takes `multipart/form-data` with the file in the `file` field and returns `201` with the document, already queued for indexing. Allowed types are `.pdf`, `.docx`, `.tex`, `.txt` and `.md`. PDF and DOCX files must also start with their file signature (`%PDF-`, or the `PK` zip header). Errors:
 - `400` for a missing or empty file, an unsupported extension, or a signature mismatch.
 - `409` with `{ "error", "document" }` when the project already has a file with the same SHA-256. The upload is discarded.
 - `413` when the request is larger than 50 MB (Flask `MAX_CONTENT_LENGTH`).
 
-`DELETE` returns `204`, or `404` if the document belongs to another project.
+`POST .../reindex` queues the document's extraction again (e.g. after a failure, or after pulling the OCR model) and returns `202` with the document, now `pending`. `409` while it is `extracting`, `404` if it belongs to another project.
 
-Files are stored at `<documents dir>/<project_id>/<uuid><ext>`. The documents dir defaults to `<repo>/instance/documents/` and can be overridden with `COWRITER_DOCUMENTS_DIR`. The client's file name is never used on disk. Deleting a document removes its file, and deleting a project removes its documents and its folder.
+`DELETE` returns `204`, or `404` if the document belongs to another project. It also deletes the document's chunks and extracted text.
+
+Files are stored at `<documents dir>/<project_id>/<uuid><ext>`, with the extracted Markdown text beside them as `<uuid>.extracted.md`. The documents dir defaults to `<repo>/instance/documents/` and can be overridden with `COWRITER_DOCUMENTS_DIR`. The client's file name is never used on disk. Deleting a document removes its file, and deleting a project removes its documents and its folder.
+
+#### Document indexing
+
+`backend/documents/`: one worker thread (`indexer.py`) takes queued documents; documents that weren't finished are queued again when the server starts.
+- PDFs (`extract.py`): a layout model (PaddleOCR's PP-DocLayoutV3, on the CPU, in a separate worker process, `layout_worker.py`) finds each page's regions in reading order. Text regions take their words from the PDF's own text layer (pypdfium2). Tables, display formulas and regions without a text layer (scans) are cropped and read by PaddleOCR-VL in the user's local Ollama (`vision.py`): tables come back as Markdown tables, formulas as LaTeX. Without the layout worker each page's whole text layer is used; without the OCR model, tables and formulas keep their text-layer words.
+- The OCR model is `hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF` (override with `COWRITER_OCR_MODEL`), served by the first Ollama connection or `http://127.0.0.1:11434`. Install it with `ollama pull hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF`.
+- Word and LaTeX go through pandoc to Markdown (tables stay tables); Markdown and text are used as they are.
+- Chunks (`chunking.py`, `DocumentChunk`): text windows of about 400 tokens with overlap, ending on paragraph or sentence boundaries; every table is its own chunk with its caption, split by rows (header repeated) when large.
+- Search (`search.py`): BM25 over the project's ready chunks, folding case and accents and keeping numbers whole (`12,280` also matches `12280`); quoted text must appear verbatim.
 
 ### Project memories
 

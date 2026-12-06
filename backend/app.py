@@ -40,6 +40,8 @@ from backend.services import (
 )
 from backend.services.chat_history import ChatHistoryService
 from backend.services.document_store import DocumentStore
+from backend.services.document_tools import document_tools, has_documents
+from backend.documents.indexer import DocumentIndexer
 from backend.services.project_suggestions import ProjectSuggestionService
 from backend.prompts import SystemPrompts
 from backend.services.chat_service import FollowUp
@@ -72,18 +74,24 @@ app.extensions["chat_service"] = ChatService(
     project_lookup=lambda project_id: db.session.get(Project, project_id),
     conversation_resolver=ConversationService().get_or_create_for_project,
     tool_call_service=ToolCallService(),
-    local_tools=[update_project_settings_tool(), save_memory_tool()],
+    local_tools=[
+        update_project_settings_tool(),
+        save_memory_tool(),
+        *document_tools(lambda: app.extensions["document_store"]),
+    ],
     history_loader=lambda project_id: ChatHistoryService().timeline(project_id),
     follow_up=FollowUp(SAVE_MEMORY_TOOL, SystemPrompts.memory_follow_up()),
 )
 app.extensions["chat_history"] = ChatHistoryService()
 app.extensions["memory_service"] = MemoryService()
 app.extensions["prompt_overrides_lookup"] = project_prompt_overrides
+app.extensions["documents_lookup"] = has_documents
 app.extensions["proofread_service"] = ProofreadService(app.extensions["chat_service"])
 app.extensions["project_suggestions"] = ProjectSuggestionService(app.extensions["chat_service"])
 app.extensions["document_store"] = DocumentStore(
     os.environ.get("COWRITER_DOCUMENTS_DIR") or default_database_path.parent / "documents"
 )
+app.extensions["document_indexer"] = DocumentIndexer(app, app.extensions["document_store"])
 
 # ===== BLUEPRINTS =====
 app.register_blueprint(provider_connections_bp)
@@ -140,4 +148,7 @@ admin.add_view(ModelView(Document, db))
 if __name__ == "__main__":
     with app.app_context():
         ensure_provider_catalog(db)
+    # With the debug reloader only the child process (WERKZEUG_RUN_MAIN) serves requests.
+    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        app.extensions["document_indexer"].resume_pending()
     app.run(host="127.0.0.1", port=5000, debug=True)

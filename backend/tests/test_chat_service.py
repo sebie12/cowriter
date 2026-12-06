@@ -529,6 +529,46 @@ class ChatServiceTests(unittest.TestCase):
         self.assertEqual(self.provider.complete_chat_calls, [])
         self.assertEqual(chunks[1]["content"], "streamed ")
 
+    def test_unavailable_local_tools_are_not_offered(self):
+        offered = LocalTool(
+            definition=ToolDefinition("update_project_settings", "Change settings.", {"type": "object"}),
+            run=lambda *_: {},
+        )
+        hidden = LocalTool(
+            definition=ToolDefinition("find_in_documents", "Search sources.", {"type": "object"}),
+            run=lambda *_: self.fail("An unavailable tool must not run."),
+            available=lambda project_id: project_id == 99,
+        )
+        service = ChatService(
+            connection_lookup=lambda _connection_id: self.connection,
+            credential_store=self.credentials,
+            providers=[self.provider],
+            project_lookup=lambda _project_id: SimpleNamespace(path=None),
+            conversation_resolver=lambda _project_id: SimpleNamespace(id=12),
+            tool_call_service=FakeToolCallService(),
+            local_tools=[offered, hidden],
+        )
+        self.provider.turns = [ModelTurn("Hi.")]
+
+        list(service.stream_chat(ChatRequest(7, "openai", "gpt-test", "Hello", project_id=3)))
+
+        self.assertEqual(
+            [tool.name for tool in self.provider.complete_chat_calls[0][3]],
+            ["update_project_settings"],
+        )
+
+    def test_read_document_is_budgeted_like_read_file(self):
+        tools = (ToolDefinition("read_document", "Read a source.", {"type": "object"}),)
+        call = ToolCall("call-1", "read_document", {"document_id": 4})
+
+        arguments = ChatService.budget_tool_arguments(call, [], tools, 4096)
+
+        self.assertEqual(arguments["document_id"], 4)
+        self.assertGreater(arguments["max_chars"], 0)
+        self.assertLess(arguments["max_chars"], 4096 * 4)
+        other = ToolCall("call-2", "find_in_documents", {"text": "beta"})
+        self.assertEqual(ChatService.budget_tool_arguments(other, [], tools, 4096), {"text": "beta"})
+
 
     def make_follow_up_service(self, tool_call_service, saves):
         def save(project_id, arguments):

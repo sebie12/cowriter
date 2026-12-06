@@ -41,6 +41,8 @@ export interface CowriterApi {
   listDocuments(projectId: string, signal?: AbortSignal): Promise<ProjectDocument[]>;
   /** Uploads one file; rejects with DuplicateDocumentError when the project already has it. */
   uploadDocument(projectId: string, file: File, signal?: AbortSignal): Promise<ProjectDocument>;
+  /** Queues a document's text extraction again, e.g. after a failure. */
+  reindexDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<ProjectDocument>;
   deleteDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<void>;
   /** Partial update of the title, writing settings and prompt overrides. */
   updateProject(projectId: string, update: ProjectUpdate, signal?: AbortSignal): Promise<Project>;

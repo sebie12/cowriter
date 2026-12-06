@@ -1,3 +1,5 @@
+import bisect
+
 from sqlalchemy import false
 
 from .extensions import db
@@ -326,6 +328,25 @@ class Document(db.Model):
     size_bytes = db.Column(db.Integer, nullable=False)
     sha256 = db.Column(db.String(64), nullable=False)
 
+    # Text extraction and search indexing, run in the background after upload.
+    index_status = db.Column(db.String(20), nullable=False, default="pending", server_default="pending")
+    index_error = db.Column(db.Text, nullable=True)
+    # How the text was obtained (see backend/documents/extract.py), e.g. "layout-ocr".
+    extraction = db.Column(db.String(20), nullable=True)
+    pages_done = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    page_count = db.Column(db.Integer, nullable=True)
+    # Character offset where each page starts in the extracted text.
+    page_starts = db.Column(db.JSON, nullable=True)
+    indexed_at = db.Column(db.DateTime, nullable=True)
+
+    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the document.
+    chunks = db.relationship(
+        "DocumentChunk",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by=lambda: DocumentChunk.ordinal,
+    )
+
     created_at = db.Column(
         db.DateTime,
         default=db.func.current_timestamp()
@@ -333,6 +354,11 @@ class Document(db.Model):
 
     def __str__(self):
         return self.filename
+
+    def page_of(self, offset):
+        """The 1-based page holding a character offset of the extracted text."""
+        starts = self.page_starts or [0]
+        return max(1, bisect.bisect_right(starts, offset))
 
     def to_dict(self):
         return {
@@ -343,8 +369,42 @@ class Document(db.Model):
             "content_type": self.content_type,
             "size_bytes": self.size_bytes,
             "sha256": self.sha256,
+            "index_status": self.index_status,
+            "index_error": self.index_error,
+            "extraction": self.extraction,
+            "pages_done": self.pages_done or 0,
+            "page_count": self.page_count,
+            "indexed_at": _isoformat(self.indexed_at),
             "created_at": _isoformat(self.created_at),
         }
+
+
+class DocumentChunk(db.Model):
+    """A searchable piece of a document's extracted text: a text window or one table."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        db.Index("uq_document_chunks_document_ordinal", "document_id", "ordinal", unique=True),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    document_id = db.Column(
+        db.Integer,
+        db.ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    document = db.relationship("Document", back_populates="chunks")
+    # Denormalised so a project's chunks are found without joining documents.
+    project_id = db.Column(db.Integer, nullable=False, index=True)
+
+    ordinal = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(10), nullable=False)  # text | table
+    text = db.Column(db.Text, nullable=False)
+    char_start = db.Column(db.Integer, nullable=False)
+    char_end = db.Column(db.Integer, nullable=False)
+    page_start = db.Column(db.Integer, nullable=False)
+    page_end = db.Column(db.Integer, nullable=False)
 
 
 class Memory(db.Model):

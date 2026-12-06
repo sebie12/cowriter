@@ -19,12 +19,20 @@ export interface DocumentsState {
   pendingIds: Set<number>;
   upload: (files: File[]) => Promise<void>;
   remove: (document: ProjectDocument) => Promise<void>;
+  /** Queues a failed (or flattened) document's text extraction again. */
+  reindex: (document: ProjectDocument) => Promise<void>;
   clearUploads: () => void;
 }
 
 /** Mirrors the backend's MAX_CONTENT_LENGTH so oversized files fail fast with a clear message. */
 export const MAX_UPLOAD_MEGABYTES = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MEGABYTES * 1024 * 1024;
+/** How often the list is refreshed while documents are being indexed. */
+const INDEX_POLL_MS = 2000;
+
+export function isIndexing(document: ProjectDocument) {
+  return document.indexStatus === "pending" || document.indexStatus === "extracting";
+}
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
@@ -69,6 +77,30 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
       });
     return () => controller.abort();
   }, [api, projectId]);
+
+  // Refresh while any document is being indexed, so status and page progress move.
+  const indexing = documents.some(isIndexing);
+  useEffect(() => {
+    if (!projectId || !indexing) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      api.listDocuments(projectId, controller.signal)
+        .then((loaded) => {
+          if (projectRef.current === projectId) {
+            setDocuments(loaded);
+          }
+        })
+        .catch(() => {
+          // A missed refresh is retried on the next tick.
+        });
+    }, INDEX_POLL_MS);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [api, projectId, indexing]);
 
   const setUpload = (key: string, update: Partial<UploadStatus>) => {
     setUploads((current) => current.map((item) => (item.key === key ? { ...item, ...update } : item)));
@@ -160,7 +192,25 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
     }
   }, [api, projectId]);
 
+  const reindex = useCallback(async (document: ProjectDocument) => {
+    if (!projectId) {
+      return;
+    }
+    markPending(document.id, true);
+    try {
+      const updated = await api.reindexDocument(projectId, document.id);
+      setDocuments((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setError(null);
+    } catch (reindexError) {
+      setError(errorMessage(reindexError, "Could not restart indexing."));
+    } finally {
+      markPending(document.id, false);
+    }
+  }, [api, projectId]);
+
   const clearUploads = useCallback(() => setUploads([]), []);
 
-  return { documents, isLoading, error, uploads, isUploading, pendingIds, upload, remove, clearUploads };
+  return {
+    documents, isLoading, error, uploads, isUploading, pendingIds, upload, remove, reindex, clearUploads,
+  };
 }

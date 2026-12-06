@@ -207,7 +207,7 @@ class ChatRouteTests(unittest.TestCase):
 
         self.assertEqual(
             [section["key"] for section in sections],
-            ["assistant", "project", "settings", "rules"],
+            ["assistant", "project", "sources", "settings", "rules"],
         )
         self.assertIn("helpful and inquisitive", sections[0]["default"])
 

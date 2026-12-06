@@ -1,7 +1,8 @@
 """On-disk storage for documents the user uploads to a project.
 
-Files are kept raw under `<root>/<project_id>/<uuid><ext>`; the client's filename is
-only ever stored in the database, never used as a path.
+Files are kept raw under `<root>/<project_id>/<uuid><ext>`, with the extracted Markdown text
+beside them as `<uuid>.extracted.md`; the client's filename is only ever stored in the
+database, never used as a path.
 """
 
 import hashlib
@@ -24,6 +25,8 @@ ALLOWED_TYPES = {
     ".md": ("text/markdown", None),
 }
 MAX_FILENAME_LENGTH = 255
+# Uploads can be .md themselves, so the extracted text gets a suffix of its own.
+EXTRACTED_SUFFIX = ".extracted.md"
 CHUNK_SIZE = 1024 * 1024
 
 
@@ -104,8 +107,23 @@ class DocumentStore:
             sha256=digest.hexdigest(),
         )
 
+    def text_path_for(self, project_id, stored_name):
+        """Where a document's extracted Markdown text is kept, next to the original."""
+        original = self.path_for(project_id, stored_name)
+        return original.with_name(f"{PurePath(stored_name).stem}{EXTRACTED_SUFFIX}")
+
+    def write_text(self, project_id, stored_name, text):
+        path = self.text_path_for(project_id, stored_name)
+        temp_path = path.with_name(f".{path.name}.tmp")
+        temp_path.write_text(text, encoding="utf-8")
+        os.replace(temp_path, path)
+
+    def read_text(self, project_id, stored_name):
+        return self.text_path_for(project_id, stored_name).read_text(encoding="utf-8")
+
     def delete(self, project_id, stored_name):
         self.path_for(project_id, stored_name).unlink(missing_ok=True)
+        self.text_path_for(project_id, stored_name).unlink(missing_ok=True)
 
     def delete_project(self, project_id):
         shutil.rmtree(self.project_dir(project_id), ignore_errors=True)
