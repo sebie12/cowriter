@@ -118,7 +118,7 @@ class Project(db.Model):
         passive_deletes=True,
     )
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    # Not passive: the ORM deletes them with the project (the ON DELETE CASCADE covers bulk deletes).
     documents = db.relationship(
         "Document",
         back_populates="project",
@@ -126,7 +126,7 @@ class Project(db.Model):
         order_by=lambda: (Document.created_at, Document.id),
     )
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    # Not passive: the ORM deletes them with the project (the ON DELETE CASCADE covers bulk deletes).
     memories = db.relationship(
         "Memory",
         back_populates="project",
@@ -351,7 +351,7 @@ class Document(db.Model):
     page_starts = db.Column(db.JSON, nullable=True)
     indexed_at = db.Column(db.DateTime, nullable=True)
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the document.
+    # Not passive: the ORM deletes them with the document (the ON DELETE CASCADE covers bulk deletes).
     chunks = db.relationship(
         "DocumentChunk",
         back_populates="document",
@@ -421,7 +421,7 @@ class DocumentChunk(db.Model):
     # the PDF's own text of the table region, in case the model glued or misread words.
     search_text = db.Column(db.Text, nullable=True)
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the chunk.
+    # Not passive: the ORM deletes them with the chunk (the ON DELETE CASCADE covers bulk deletes).
     embeddings = db.relationship(
         "ChunkEmbedding",
         back_populates="chunk",
