@@ -35,7 +35,15 @@ SKIPPED_LABELS = {
     "aside_text", "chart", "footer", "footer_image", "header", "header_image", "image",
     "inline_formula", "number", "seal",
 }
+# Markdown tables, but math as Unicode text ("β = 1.75 ± 0.15", "Δr₀") rather than TeX, so
+# searches for symbols and numbers match it.
+LATEX_MARKDOWN = "gfm-tex_math_dollars-tex_math_gfm-raw_html"
+# Pandoc italicises single math symbols ("*Δ**r*₀"); unwrap them so words stay whole.
+_SINGLE_EMPHASIS = re.compile(r"\*(\w)\*")
 _IMAGE_LINK = re.compile(r"!\[[^\]]*\]\([^)]*\)(\{[^}]*\})?")
+# "[text](url)" keeps only its text: URLs in the middle of a sentence break phrase searches.
+_LINK = re.compile(r"\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+\)")
+PANDOC_ARGS = ["--wrap=none", "--quiet"]
 _BLANK_LINES = re.compile(r"\n{3,}")
 
 
@@ -75,8 +83,8 @@ def extract_document(
     if extension == "tex":
         source = path.read_text(encoding="utf-8", errors="replace")
         try:
-            text = pypandoc.convert_text(source, "gfm", format="latex", extra_args=["--wrap=none"])
-            return _finish(text, METHOD_PANDOC)
+            text = pypandoc.convert_text(source, LATEX_MARKDOWN, format="latex", extra_args=PANDOC_ARGS)
+            return _finish(_SINGLE_EMPHASIS.sub(r"\1", text), METHOD_PANDOC)
         except (RuntimeError, OSError):
             # Malformed LaTeX still beats no content at all.
             return _finish(source, METHOD_RAW)
@@ -87,13 +95,14 @@ def extract_document(
 
 def _pandoc_file(path: Path, source_format: str) -> str:
     try:
-        return pypandoc.convert_file(str(path), "gfm", format=source_format, extra_args=["--wrap=none"])
+        return pypandoc.convert_file(str(path), "gfm", format=source_format, extra_args=PANDOC_ARGS)
     except (RuntimeError, OSError) as error:
         raise ExtractionError("The document could not be read.") from error
 
 
 def _finish(text: str, method: str) -> Extraction:
-    text = _BLANK_LINES.sub("\n\n", _IMAGE_LINK.sub("", text)).strip()
+    text = _LINK.sub(r"\1", _IMAGE_LINK.sub("", text))
+    text = _BLANK_LINES.sub("\n\n", text).strip()
     if not text:
         raise ExtractionError("The document has no text.")
     return Extraction(text=text, method=method)

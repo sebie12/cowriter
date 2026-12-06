@@ -97,8 +97,52 @@ class _Index:
         frequency = len(self.postings.get(term, ()))
         return math.log(1 + (len(self.rows) - frequency + 0.5) / (frequency + 0.5))
 
+    def rank(
+        self,
+        query: str,
+        *,
+        document_id: int | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[tuple[int, float]], bool | None, list[str], list[str]]:
+        """(position, score) best first, whether quoted text was found, the terms and phrases."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("text is required.")
+        normalized_query = normalize(query)
+        terms = list(dict.fromkeys(tokens(normalized_query)))
+        if not terms:
+            raise ValueError("text has no searchable words or numbers.")
 
-def _build(rows: list[tuple]) -> _Index:
+        candidates = range(len(self.rows))
+        if document_id is not None:
+            candidates = [i for i in candidates if self.rows[i][1] == document_id]
+        phrases = [" ".join(phrase.split()) for phrase in _QUOTED.findall(normalized_query)]
+        phrases = [phrase for phrase in phrases if phrase]
+        exact: bool | None = None
+        if phrases:
+            matching = [i for i in candidates if all(phrase in self.flat[i] for phrase in phrases)]
+            exact = bool(matching)
+            if matching:
+                candidates = matching
+        allowed = set(candidates)
+
+        scores: dict[int, float] = defaultdict(float)
+        average = self.average_length or 1.0
+        for term in terms:
+            idf = self.idf(term)
+            for position, count in self.postings.get(term, ()):
+                if position not in allowed:
+                    continue
+                norm = K1 * (1 - B + B * self.lengths[position] / average)
+                scores[position] += idf * count * (K1 + 1) / (count + norm)
+        if exact:
+            for position in allowed:
+                scores.setdefault(position, 0.0)
+        ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:limit]
+        return ranked, exact, terms, phrases
+
+
+def build_index(rows: list[tuple]) -> _Index:
+    """An in-memory BM25 index over (id, document_id, kind, text, page_start, page_end, char_start) rows."""
     index = _Index(rows=rows)
     postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for position, row in enumerate(rows):
@@ -148,7 +192,7 @@ class KeywordSearch:
             .order_by(DocumentChunk.document_id, DocumentChunk.ordinal)
             .all()
         )
-        index = _build([tuple(row) for row in rows])
+        index = build_index([tuple(row) for row in rows])
         with self._lock:
             self._cache[project_id] = (signature, index)
         return index
@@ -162,42 +206,9 @@ class KeywordSearch:
         limit: int = DEFAULT_LIMIT,
     ) -> tuple[list[SearchHit], bool | None]:
         """Best chunks first, and whether the quoted text was found (None without quotes)."""
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("text is required.")
-        normalized_query = normalize(query)
-        terms = list(dict.fromkeys(tokens(normalized_query)))
-        if not terms:
-            raise ValueError("text has no searchable words or numbers.")
         limit = max(1, min(int(limit), MAX_LIMIT))
         index = self._index(project_id)
-
-        candidates = range(len(index.rows))
-        if document_id is not None:
-            candidates = [i for i in candidates if index.rows[i][1] == document_id]
-        phrases = [" ".join(phrase.split()) for phrase in _QUOTED.findall(normalized_query)]
-        phrases = [phrase for phrase in phrases if phrase]
-        exact: bool | None = None
-        if phrases:
-            matching = [i for i in candidates if all(phrase in index.flat[i] for phrase in phrases)]
-            exact = bool(matching)
-            if matching:
-                candidates = matching
-        allowed = set(candidates)
-
-        scores: dict[int, float] = defaultdict(float)
-        average = index.average_length or 1.0
-        for term in terms:
-            idf = index.idf(term)
-            for position, count in index.postings.get(term, ()):
-                if position not in allowed:
-                    continue
-                norm = K1 * (1 - B + B * index.lengths[position] / average)
-                scores[position] += idf * count * (K1 + 1) / (count + norm)
-        if exact:
-            for position in allowed:
-                scores.setdefault(position, 0.0)
-
-        ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:limit]
+        ranked, exact, terms, phrases = index.rank(query, document_id=document_id, limit=limit)
         filenames = dict(
             db.session.query(Document.id, Document.filename)
             .filter(Document.id.in_({index.rows[position][1] for position, _ in ranked}))
