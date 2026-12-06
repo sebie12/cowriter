@@ -8,7 +8,7 @@ from flask import Flask
 from backend.database import Document, DocumentChunk, Project, db
 from backend.documents.extract import Extraction, ExtractionError
 from backend.documents.indexer import DocumentIndexer
-from backend.documents.search import KeywordSearch, snippet
+from backend.documents.search import KeywordSearch, build_index, snippet
 from backend.services.document_store import DocumentStore
 from backend.services.document_tools import (
     FIND_IN_DOCUMENTS_TOOL,
@@ -251,6 +251,19 @@ class KeywordSearchTests(IndexTestCase):
         self.assertIn("beta equals 1.75", result)
         self.assertTrue(result.startswith("…") and result.endswith("…"))
         self.assertLess(len(result), 520)
+
+
+class InMemoryIndexTests(unittest.TestCase):
+    def test_tex_in_table_cells_is_found_by_its_plain_spelling(self):
+        index = build_index([
+            (1, 1, "table", "| Eccentricity, \\(e_{b}\\) | \\(0.45 \\pm 0.01\\) |", 1, 1, 0),
+            (2, 1, "text", "Eccentricity was discussed at length, eccentricity matters.", 1, 1, 100),
+        ])
+
+        ranked, exact, _terms, _phrases = index.rank('eccentricity eb "0.45 ± 0.01"')
+
+        self.assertTrue(exact)
+        self.assertEqual([position for position, _score in ranked], [0])
 
 
 class DocumentToolTests(IndexTestCase):

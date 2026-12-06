@@ -31,10 +31,11 @@ CROP_SCALE = 2
 CROP_PADDING = 2  # points around a region, so edge glyphs aren't clipped
 HEADING_PREFIX = {"doc_title": "# ", "paragraph_title": "## "}
 # Page furniture, pictures and inline formulas (already inside their text region).
-SKIPPED_LABELS = {
-    "aside_text", "chart", "footer", "footer_image", "header", "header_image", "image",
-    "inline_formula", "number", "seal",
-}
+SKIPPED_LABELS = {"chart", "footer_image", "header_image", "image", "inline_formula", "number", "seal"}
+# Running heads and margin notes: kept the first time each appears (page numbers aside), since
+# that is often the only place a paper names its journal, volume, year or affiliation.
+FURNITURE_LABELS = {"aside_text", "footer", "header"}
+_DIGITS = re.compile(r"\d+")
 # Markdown tables, but math as Unicode text ("β = 1.75 ± 0.15", "Δr₀") rather than TeX, so
 # searches for symbols and numbers match it.
 LATEX_MARKDOWN = "gfm-tex_math_dollars-tex_math_gfm-raw_html"
@@ -130,6 +131,7 @@ def extract_pdf(
     if layout is None:
         method = METHOD_TEXT_LAYER
     pages: list[str] = []
+    seen_furniture: set[str] = set()
     try:
         total = len(document)
         for index in range(total):
@@ -147,7 +149,7 @@ def extract_pdf(
             if boxes is None:
                 pages.append(_page_text_layer(page, vision if use_vision else None))
             else:
-                pages.append(_page_from_layout(page, boxes, vision if use_vision else None))
+                pages.append(_page_from_layout(page, boxes, vision if use_vision else None, seen_furniture))
             if progress is not None:
                 progress(index + 1, total)
     finally:
@@ -191,7 +193,12 @@ def _page_text_layer(page, vision: VisionRecognizer | None) -> str:
         return ""
 
 
-def _page_from_layout(page, boxes: list[LayoutBox], vision: VisionRecognizer | None) -> str:
+def _page_from_layout(
+    page,
+    boxes: list[LayoutBox],
+    vision: VisionRecognizer | None,
+    seen_furniture: set[str] | None = None,
+) -> str:
     textpage = page.get_textpage()
     left, bottom, right, top = page.get_cropbox()
     rendered = None
@@ -229,6 +236,13 @@ def _page_from_layout(page, boxes: list[LayoutBox], vision: VisionRecognizer | N
     for box in boxes:
         label = box.label
         if label in SKIPPED_LABELS:
+            continue
+        if label in FURNITURE_LABELS:
+            text = _clean(bounded_text(box))
+            key = " ".join(_DIGITS.sub("#", text).casefold().split())
+            if text and seen_furniture is not None and key not in seen_furniture:
+                seen_furniture.add(key)
+                blocks.append(text)
             continue
         if label == "table":
             table = read(box, "table")

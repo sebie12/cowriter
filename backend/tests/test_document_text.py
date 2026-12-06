@@ -8,6 +8,7 @@ from backend.documents.chunking import (
     chunk_markdown,
 )
 from backend.documents.otsl import otsl_to_markdown
+from backend.documents.tex_text import flatten_math
 from backend.documents.vision import clean_formula
 
 
@@ -58,6 +59,19 @@ class FormulaTests(unittest.TestCase):
         )
 
 
+class TexTextTests(unittest.TestCase):
+    def test_math_spans_read_as_plain_text(self):
+        self.assertEqual(
+            flatten_math(r"| Eccentricity, \(e_{b}\) | \(\mathcal{B}(0.867,3.03)\) | \(0.45 \pm 0.01\) |"),
+            "| Eccentricity, eb | B(0.867,3.03) | 0.45 ± 0.01 |",
+        )
+        self.assertEqual(flatten_math(r"$$ \log \mathcal{U}(0.03,80) $$ and \(\varpi\)"), "log U(0.03,80) and ϖ")
+
+    def test_dollar_amounts_and_plain_text_are_left_alone(self):
+        for text in ("costs $5 and $6 in total", "no math here_at all"):
+            self.assertEqual(flatten_math(text), text)
+
+
 def sentence(index):
     return f"Sentence {index} talks about commodity futures and contract rolls in detail. "
 
@@ -105,6 +119,23 @@ class ChunkingTests(unittest.TestCase):
             self.assertLessEqual(len(chunk.text), MAX_TABLE_CHARS)
         all_rows = "".join(chunk.text.split(header, 1)[1] + "\n" for chunk in chunks)
         self.assertEqual(all_rows, rows)
+
+    def test_caption_split_into_label_and_title_lines_stays_with_its_table(self):
+        table = "| ITENS | % |\n| --- | --- |\n| Email | 65.2 |"
+        for label in ("Tabela 2", "## Tabla 2"):
+            text = f"Some prose before.\n\n{label}\n\nAlternativas mais utilizadas\n\n{table}"
+
+            chunks = chunk_markdown(text)
+
+            self.assertEqual([chunk.kind for chunk in chunks], [KIND_TEXT, KIND_TABLE])
+            self.assertEqual(chunks[1].text, f"{label}\n\nAlternativas mais utilizadas\n\n{table}")
+            self.assertEqual(chunks[0].text, "Some prose before.")
+
+    def test_a_title_line_without_a_label_is_not_a_caption(self):
+        table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+        chunks = chunk_markdown(f"Intro.\n\nNot a caption\n\n{table}")
+
+        self.assertEqual(chunks[1].text, table)
 
     def test_empty_text_has_no_chunks(self):
         self.assertEqual(chunk_markdown("  \n\n "), [])

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import func
 
 from backend.database import Document, DocumentChunk, db
+from backend.documents.tex_text import flatten_math
 
 K1 = 1.5
 B = 0.75
@@ -146,7 +147,8 @@ def build_index(rows: list[tuple]) -> _Index:
     index = _Index(rows=rows)
     postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for position, row in enumerate(rows):
-        normalized = normalize(row[3])
+        # TeX math is indexed as it reads (r"\(0.45 \pm 0.01\)" as "0.45 ± 0.01").
+        normalized = normalize(flatten_math(row[3]))
         index.flat.append(" ".join(normalized.split()))
         counts = Counter(tokens(normalized))
         index.lengths.append(sum(counts.values()))

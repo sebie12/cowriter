@@ -31,6 +31,7 @@ from typing import Any, Callable, Iterable
 from backend.documents.chunking import chunk_markdown
 from backend.documents.extract import METHOD_LAYOUT_OCR, METHOD_TEXT_LAYER, extract_document
 from backend.documents.search import build_index, normalize
+from backend.documents.tex_text import flatten_math
 from backend.evals import datasets as ds
 from backend.evals.prepare_projects import REPO_ROOT, TEXT_DIR
 
@@ -45,7 +46,7 @@ DEPTH = max(CUTOFFS)
 SHINGLE = 4
 MATCH_COVERAGE = 0.6
 # Bump a format's version when its extraction changes, so its cached text is redone.
-EXTRACTOR_VERSIONS = {"pdf": 1, "tex": 3, "docx": 2, "md": 2, "txt": 2}
+EXTRACTOR_VERSIONS = {"pdf": 2, "tex": 3, "docx": 2, "md": 2, "txt": 2}
 
 _WORD = re.compile(r"\w+")
 
@@ -54,7 +55,7 @@ _WORD = re.compile(r"\w+")
 
 
 def words(text: str) -> list[str]:
-    return _WORD.findall(normalize(text))
+    return _WORD.findall(normalize(flatten_math(text)))
 
 
 @dataclass(frozen=True)
