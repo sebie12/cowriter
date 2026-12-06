@@ -205,8 +205,12 @@ class Corpus:
                              chunk.page_start, chunk.page_end, chunk.char_start, chunk.search_text))
         corpus.index = build_index(rows)
         corpus.chunk_documents = np.array([row[1] for row in rows], dtype=np.int64)
-        corpus.passages = [Passage.of(row[3]) for row in rows]
-        corpus.documents = [Passage.of(item.text) for item in extracted]
+        # Evidence counts as found in what search reads: the text plus any table text layer.
+        corpus.passages = [Passage.of(f"{row[3]}\n{row[7]}" if row[7] else row[3]) for row in rows]
+        corpus.documents = [
+            Passage.of("\n".join([item.text, *(layer[2] for layer in item.table_layers)]))
+            for item in extracted
+        ]
         return corpus
 
     def document_id(self, project: str) -> int:
