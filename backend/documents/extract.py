@@ -58,6 +58,9 @@ class Extraction:
     # Character offset where each page starts; one entry for formats without pages.
     page_starts: list[int] = field(default_factory=lambda: [0])
     method: str = METHOD_RAW
+    # (start, end, text) per table read by the OCR model: the PDF text layer of the table's
+    # region, indexed alongside the table in case the model glued or misread words.
+    table_layers: list[tuple[int, int, str]] = field(default_factory=list)
 
     @property
     def page_count(self) -> int:
@@ -130,7 +133,7 @@ def extract_pdf(
     method = METHOD_LAYOUT_OCR if use_vision else METHOD_LAYOUT
     if layout is None:
         method = METHOD_TEXT_LAYER
-    pages: list[str] = []
+    pages: list[tuple[str, list[tuple[int, int, str]]]] = []
     seen_furniture: set[str] = set()
     try:
         total = len(document)
@@ -147,7 +150,7 @@ def extract_pdf(
                     layout = None
                     method = METHOD_TEXT_LAYER
             if boxes is None:
-                pages.append(_page_text_layer(page, vision if use_vision else None))
+                pages.append((_page_text_layer(page, vision if use_vision else None), []))
             else:
                 pages.append(_page_from_layout(page, boxes, vision if use_vision else None, seen_furniture))
             if progress is not None:
@@ -155,7 +158,7 @@ def extract_pdf(
     finally:
         document.close()
 
-    if not any(page.strip() for page in pages):
+    if not any(page.strip() for page, _layers in pages):
         if use_vision:
             raise ExtractionError("The PDF has no readable text.")
         raise ExtractionError(
@@ -164,12 +167,16 @@ def extract_pdf(
         )
     page_starts: list[int] = []
     parts: list[str] = []
+    table_layers: list[tuple[int, int, str]] = []
     position = 0
-    for page_text in pages:
+    for page_text, layers in pages:
         page_starts.append(position)
         parts.append(page_text)
+        table_layers.extend((position + start, position + end, layer) for start, end, layer in layers)
         position += len(page_text) + 2
-    return Extraction(text="\n\n".join(parts), page_starts=page_starts, method=method)
+    return Extraction(
+        text="\n\n".join(parts), page_starts=page_starts, method=method, table_layers=table_layers
+    )
 
 
 def _clean(text: str) -> str:
@@ -198,11 +205,13 @@ def _page_from_layout(
     boxes: list[LayoutBox],
     vision: VisionRecognizer | None,
     seen_furniture: set[str] | None = None,
-) -> str:
+) -> tuple[str, list[tuple[int, int, str]]]:
+    """The page's markdown, and each OCR'd table's (start, end, text layer) within it."""
     textpage = page.get_textpage()
     left, bottom, right, top = page.get_cropbox()
     rendered = None
     blocks: list[str] = []
+    layers: dict[int, str] = {}  # block index -> text layer of an OCR'd table
     previous_label = None
 
     def bounded_text(box: LayoutBox) -> str:
@@ -246,7 +255,10 @@ def _page_from_layout(
             continue
         if label == "table":
             table = read(box, "table")
-            blocks.append(table if table else _clean(bounded_text(box)))
+            layer = _clean(bounded_text(box))
+            if table and layer:
+                layers[len(blocks)] = layer
+            blocks.append(table if table else layer)
         elif label == "display_formula":
             latex = read(box, "formula")
             blocks.append(f"$$ {latex} $$" if latex else _clean(bounded_text(box)))
@@ -261,4 +273,17 @@ def _page_from_layout(
             if text:
                 blocks.append(HEADING_PREFIX.get(label, "") + text)
         previous_label = label
-    return "\n\n".join(block for block in blocks if block.strip())
+
+    parts: list[str] = []
+    spans: list[tuple[int, int, str]] = []
+    position = 0
+    for index, block in enumerate(blocks):
+        if not block.strip():
+            continue
+        if parts:
+            position += 2
+        if index in layers:
+            spans.append((position, position + len(block), layers[index]))
+        parts.append(block)
+        position += len(block)
+    return "\n\n".join(parts), spans

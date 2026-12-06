@@ -28,7 +28,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+import numpy as np
+
 from backend.documents.chunking import chunk_markdown
+from backend.documents.embeddings import document_input, normalized_matrix, query_input
 from backend.documents.extract import METHOD_LAYOUT_OCR, METHOD_TEXT_LAYER, extract_document
 from backend.documents.search import build_index, normalize
 from backend.documents.tex_text import flatten_math
@@ -46,7 +49,7 @@ DEPTH = max(CUTOFFS)
 SHINGLE = 4
 MATCH_COVERAGE = 0.6
 # Bump a format's version when its extraction changes, so its cached text is redone.
-EXTRACTOR_VERSIONS = {"pdf": 2, "tex": 3, "docx": 2, "md": 2, "txt": 2}
+EXTRACTOR_VERSIONS = {"pdf": 3, "tex": 3, "docx": 2, "md": 2, "txt": 2}
 
 _WORD = re.compile(r"\w+")
 
@@ -125,6 +128,7 @@ class Extracted:
     method: str
     seconds: float
     pages: int
+    table_layers: list = field(default_factory=list)
 
 
 def _sha256(path: Path) -> str:
@@ -160,6 +164,7 @@ def extract_cached(
         method=result.method,
         seconds=round(time.perf_counter() - started, 2),
         pages=result.page_count,
+        table_layers=[list(layer) for layer in result.table_layers],
     )
     if method == METHOD_LAYOUT_OCR and source.kind == "pdf" and result.method != METHOD_LAYOUT_OCR:
         log(f"  warning: {source.project} was extracted as {result.method}, not {method}")
@@ -184,16 +189,22 @@ class Corpus:
     index: Any = None
     passages: list[Passage] = field(default_factory=list)
     documents: list[Passage] = field(default_factory=list)
+    chunk_documents: Any = None  # numpy array: each chunk's document id
+    # Per embedding model: chunk vectors (rows match index.rows) and question vectors.
+    vectors: dict[str, Any] = field(default_factory=dict)
+    query_vectors: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def build(cls, sources: list[Source], extracted: list[Extracted]) -> "Corpus":
         corpus = cls(sources, extracted)
         rows = []
         for document_id, item in enumerate(extracted):
-            for chunk in chunk_markdown(item.text, item.page_starts):
+            layers = [tuple(layer) for layer in item.table_layers]
+            for chunk in chunk_markdown(item.text, item.page_starts, layers):
                 rows.append((len(rows), document_id, chunk.kind, chunk.text,
-                             chunk.page_start, chunk.page_end, chunk.char_start))
+                             chunk.page_start, chunk.page_end, chunk.char_start, chunk.search_text))
         corpus.index = build_index(rows)
+        corpus.chunk_documents = np.array([row[1] for row in rows], dtype=np.int64)
         corpus.passages = [Passage.of(row[3]) for row in rows]
         corpus.documents = [Passage.of(item.text) for item in extracted]
         return corpus
@@ -202,21 +213,56 @@ class Corpus:
         return next(i for i, source in enumerate(self.sources) if source.project == project)
 
 
-def bm25(corpus: Corpus, query: str, document_id: int | None) -> list[int]:
-    ranked, _exact, _terms, _phrases = corpus.index.rank(query, document_id=document_id, limit=DEPTH)
+def bm25(corpus: Corpus, query: str, document_id: int | None, limit: int = DEPTH) -> list[int]:
+    ranked, _exact, _terms, _phrases = corpus.index.rank(query, document_id=document_id, limit=limit)
     return [position for position, _score in ranked]
 
 
-# Phase 2 adds "semantic" and "hybrid" here.
-RANKERS: dict[str, Callable[[Corpus, str, int | None], list[int]]] = {"bm25": bm25}
+def semantic(corpus: Corpus, model: str, query: str, document_id: int | None, limit: int = DEPTH) -> list[int]:
+    scores = corpus.vectors[model] @ corpus.query_vectors[model][query]
+    if document_id is not None:
+        scores = np.where(corpus.chunk_documents == document_id, scores, -np.inf)
+    order = np.argsort(-scores, kind="stable")[:limit]
+    return [int(position) for position in order if np.isfinite(scores[position])]
+
+
+RRF_K = 60
+FUSION_DEPTH = 50
+
+
+def hybrid(corpus: Corpus, model: str, query: str, document_id: int | None, limit: int = DEPTH) -> list[int]:
+    """Reciprocal rank fusion of BM25 and semantic rankings."""
+    fused: dict[int, float] = defaultdict(float)
+    for ranked in (
+        bm25(corpus, query, document_id, FUSION_DEPTH),
+        semantic(corpus, model, query, document_id, FUSION_DEPTH),
+    ):
+        for rank, position in enumerate(ranked, start=1):
+            fused[position] += 1 / (RRF_K + rank)
+    return sorted(fused, key=lambda position: (-fused[position], position))[:limit]
+
+
+# Rankers that need an embedding model are named "<ranker>:<model>" in configs.
+RANKERS = ("bm25", "semantic", "hybrid")
+
+
+def ranked_chunks(corpus: Corpus, ranker: str, query: str, document_id: int | None) -> list[int]:
+    name, _, model = ranker.partition(":")
+    if name == "bm25":
+        return bm25(corpus, query, document_id)
+    if name == "semantic":
+        return semantic(corpus, model, query, document_id)
+    if name == "hybrid":
+        return hybrid(corpus, model, query, document_id)
+    raise ValueError(f"Unknown ranker {ranker}")
 
 
 def evaluate(corpus: Corpus, example: dict[str, Any], scope: str, ranker: str) -> dict[str, Any]:
     evidence = example["expected"]["evidence"]
     document_id = corpus.document_id(example["project"])
     in_text = any(contains(corpus.documents[document_id], quote) for quote in evidence)
-    ranked = RANKERS[ranker](
-        corpus, example["input"]["question"], document_id if scope == "project" else None
+    ranked = ranked_chunks(
+        corpus, ranker, example["input"]["question"], document_id if scope == "project" else None
     )
     rank = next(
         (
@@ -244,6 +290,55 @@ def evaluate(corpus: Corpus, example: dict[str, Any], scope: str, ranker: str) -
     }
 
 
+# ---------------------------------------------------------------- embeddings
+
+EMBED_BATCH = 32
+
+
+def embed_corpus(
+    corpus: Corpus,
+    model: str,
+    questions: list[str],
+    *,
+    embed: Callable[[str, list[str]], list[list[float]]],
+    extraction: str,
+    cache_dir: Path,
+    log: Callable[[str], None] = log_line,
+) -> None:
+    """Fill corpus.vectors[model] and corpus.query_vectors[model], with chunk vectors cached."""
+    folder = cache_dir / "embeddings" / re.sub(r"[^\w.-]+", "_", model) / extraction
+    blocks = []
+    for document_id, source in enumerate(corpus.sources):
+        positions = np.flatnonzero(corpus.chunk_documents == document_id)
+        inputs = [document_input(model, corpus.index.rows[i][3], source.path.name) for i in positions]
+        key = hashlib.sha256("\0".join(inputs).encode("utf-8")).hexdigest()
+        cache_path = folder / f"{source.project}.npy"
+        key_path = folder / f"{source.project}.key"
+        if cache_path.exists() and key_path.exists() and key_path.read_text() == key:
+            blocks.append(np.load(cache_path))
+            continue
+        started = time.perf_counter()
+        vectors = [
+            vector
+            for start in range(0, len(inputs), EMBED_BATCH)
+            for vector in embed(model, inputs[start:start + EMBED_BATCH])
+        ]
+        matrix = normalized_matrix(vectors)
+        folder.mkdir(parents=True, exist_ok=True)
+        np.save(cache_path, matrix)
+        key_path.write_text(key)
+        log(f"  {model} {source.project}: {len(inputs)} chunks in {time.perf_counter() - started:.0f}s")
+        blocks.append(matrix)
+    corpus.vectors[model] = np.vstack(blocks)
+    unique = list(dict.fromkeys(questions))
+    query_matrix = normalized_matrix([
+        vector
+        for start in range(0, len(unique), EMBED_BATCH)
+        for vector in embed(model, [query_input(model, q) for q in unique[start:start + EMBED_BATCH]])
+    ])
+    corpus.query_vectors[model] = dict(zip(unique, query_matrix))
+
+
 # ---------------------------------------------------------------- metrics
 
 
@@ -267,7 +362,8 @@ def groups(results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
         grouped["all"].append(result)
         grouped[f"lang:{result['language']}"].append(result)
         grouped[f"source:{result['source']}"].append(result)
-        grouped["tag:table" if "table" in result["tags"] else "tag:other"].append(result)
+        for tag in result["tags"] or ["none"]:
+            grouped[f"tag:{tag}"].append(result)
     return dict(grouped)
 
 
@@ -327,6 +423,7 @@ def run(
     rankers: list[str],
     run_dir: Path,
     ollama_url: str,
+    embed_models: list[str] | None = None,
     language: str | None = None,
     ids: list[str] | None = None,
     validated_only: bool = False,
@@ -334,6 +431,13 @@ def run(
     cache_dir: Path = CACHE_DIR,
     log: Callable[[str], None] = log_line,
 ) -> dict[str, Any]:
+    embed_models = embed_models or []
+    if any(ranker != "bm25" for ranker in rankers) and not embed_models:
+        raise ValueError("The semantic and hybrid rankers need --embed-model.")
+    configured = [
+        name for ranker in rankers
+        for name in ([ranker] if ranker == "bm25" else [f"{ranker}:{model}" for model in embed_models])
+    ]
     statuses = (ds.VALIDATED,) if validated_only else (ds.VALIDATED, ds.UNVALIDATED)
     examples = select(ds.load_dataset("file_qa", statuses), language=language, ids=ids)
     if not examples:
@@ -359,8 +463,15 @@ def run(
             tools_state["vision"] = vision
         return tools_state["layout"], tools_state["vision"]
 
+    def embed(model: str, texts: list[str]) -> list[list[float]]:
+        from backend.auth.providers.Ollama import OllamaProvider
+        from backend.llm import ProviderConfig
+
+        return OllamaProvider().embed(ProviderConfig(endpoint_url=ollama_url), model, texts)
+
     summary: dict[str, Any] = {
         "examples": len(examples),
+        "embed_models": embed_models,
         "documents": len(sources),
         "filters": {"language": language, "ids": ids, "validated_only": validated_only},
         "match": {"shingle": SHINGLE, "coverage": MATCH_COVERAGE},
@@ -383,8 +494,14 @@ def run(
             }
             corpus = Corpus.build(sources, extracted)
             log(f"Indexed {len(corpus.index.rows)} chunks.")
+            if any(ranker != "bm25" for ranker in rankers):
+                questions = [example["input"]["question"] for example in examples]
+                for model in embed_models:
+                    log(f"Embedding with {model}…")
+                    embed_corpus(corpus, model, questions, embed=embed, extraction=extraction,
+                                 cache_dir=cache_dir, log=log)
             for scope in scopes:
-                for ranker in rankers:
+                for ranker in configured:
                     results = [evaluate(corpus, example, scope, ranker) for example in examples]
                     for result in results:
                         details.append({"extraction": extraction, "scope": scope, "ranker": ranker, **result})

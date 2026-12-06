@@ -7,7 +7,7 @@
     python -m backend.evals.runner run --ollama-url http://127.0.0.1:11435 --model gemma4:31b   # e.g. Modal proxy
     python -m backend.evals.runner bench --ollama-url URL --model a --model b [run options]   # one run per model
     python -m backend.evals.runner report backend/evals/runs/<run> [<other run> ...]
-    python -m backend.evals.runner retrieval [--extraction layout-ocr] [--scope pooled]   # search only, no model
+    python -m backend.evals.runner retrieval [--extraction layout-ocr] [--scope pooled] [--embed-model M]   # search only
 
 Proofreading and autofill call their services directly. Chat cases (tool loop, file QA) go
 through the real ``POST /api/chat`` route, with a throwaway project per example, so the system
@@ -835,7 +835,8 @@ def command_retrieval(args) -> int:
     summary = retrieval.run(
         extractions=args.extraction or list(retrieval.EXTRACTIONS),
         scopes=args.scope or list(retrieval.SCOPES),
-        rankers=args.ranker or list(retrieval.RANKERS),
+        rankers=args.ranker or (list(retrieval.RANKERS) if args.embed_model else ["bm25"]),
+        embed_models=args.embed_model,
         run_dir=run_dir,
         ollama_url=args.ollama_url or DEFAULT_OLLAMA_URL,
         language=args.language,
@@ -889,7 +890,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     retrieval.add_argument("--extraction", action="append", choices=EXTRACTIONS, help="repeatable; default all")
     retrieval.add_argument("--scope", action="append", choices=SCOPES, help="repeatable; default all")
-    retrieval.add_argument("--ranker", action="append", choices=sorted(RANKERS), help="repeatable; default all")
+    retrieval.add_argument(
+        "--ranker", action="append", choices=RANKERS,
+        help="repeatable; default bm25, plus semantic and hybrid with --embed-model",
+    )
+    retrieval.add_argument(
+        "--embed-model", action="append",
+        help="Ollama embedding model for the semantic and hybrid rankers (repeatable)",
+    )
     retrieval.add_argument("--language", choices=sorted(ds.LANGUAGES))
     retrieval.add_argument("--id", action="append", help="only these example ids (repeatable)")
     retrieval.add_argument("--validated-only", action="store_true", help="skip examples nobody has validated")

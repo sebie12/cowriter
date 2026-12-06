@@ -1,6 +1,7 @@
 import type {
   ChatRequest,
   CreateProjectInput,
+  DocumentEmbeddingStatus,
   DraftDocument,
   Project,
   Memory,
@@ -44,6 +45,14 @@ export interface CowriterApi {
   /** Queues a document's text extraction again, e.g. after a failure. */
   reindexDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<ProjectDocument>;
   deleteDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<void>;
+  /** The project's embedding model for semantic document search, and how far embedding got. */
+  getDocumentEmbedding(projectId: string, signal?: AbortSignal): Promise<DocumentEmbeddingStatus>;
+  /** Picks the embedding model (null turns semantic search off); saving it again retries. */
+  setDocumentEmbedding(
+    projectId: string,
+    choice: { connectionId: number; model: string } | null,
+    signal?: AbortSignal,
+  ): Promise<DocumentEmbeddingStatus>;
   /** Partial update of the title, writing settings and prompt overrides. */
   updateProject(projectId: string, update: ProjectUpdate, signal?: AbortSignal): Promise<Project>;
   /** The chat prompt's replaceable sections and their default text. */
@@ -72,6 +81,8 @@ export interface CowriterApi {
   listProviders(signal?: AbortSignal): Promise<SupportedProvider[]>;
   listProviderConnections(signal?: AbortSignal): Promise<ProviderConnection[]>;
   listModels(connectionId: number, signal?: AbortSignal): Promise<ProviderModel[]>;
+  /** The connection's models that can embed text (for semantic document search). */
+  listEmbeddingModels(connectionId: number, signal?: AbortSignal): Promise<ProviderModel[]>;
   connectProvider(
     input: ConnectProviderInput,
     signal?: AbortSignal,

@@ -265,6 +265,18 @@ class InMemoryIndexTests(unittest.TestCase):
         self.assertTrue(exact)
         self.assertEqual([position for position, _score in ranked], [0])
 
+    def test_search_text_is_indexed_but_not_shown(self):
+        glued = "| Estabilidade | InconsistênciasIntracodificador |\n| --- | --- |"
+        index = build_index([
+            (1, 1, "table", glued, 1, 1, 0, "Estabilidade Teste-reteste Inconsistências intracodificador"),
+            (2, 1, "text", "Unrelated prose.", 1, 1, 100, None),
+        ])
+
+        ranked, *_ = index.rank("inconsistências intracodificador")
+
+        self.assertEqual([position for position, _score in ranked], [0])
+        self.assertEqual(index.rows[0][3], glued)
+
 
 class DocumentToolTests(IndexTestCase):
     def setUp(self):

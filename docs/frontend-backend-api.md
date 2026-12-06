@@ -194,9 +194,11 @@ GET    /api/projects/:projectId/documents
 POST   /api/projects/:projectId/documents
 POST   /api/projects/:projectId/documents/:documentId/reindex
 DELETE /api/projects/:projectId/documents/:documentId
+GET    /api/projects/:projectId/documents/embedding
+PUT    /api/projects/:projectId/documents/embedding
 ```
 
-Source files the user uploads to a project (papers, notes). After upload, a background indexer extracts each document's text and splits it into chunks that the chat model searches with the `list_documents`, `find_in_documents` and `read_document` tools (see "Document indexing" below).
+Source files the user uploads to a project (papers, notes). After upload, a background indexer extracts each document's text and splits it into chunks that the chat model searches with the `list_documents`, `find_in_documents` and `read_document` tools, plus `search_documents` when the project has an embedding model (see "Document indexing" and "Semantic search" below).
 
 A document is `{ "id", "project_id", "filename", "extension", "content_type", "size_bytes", "sha256", "index_status", "index_error", "extraction", "pages_done", "page_count", "indexed_at", "created_at" }`. `filename` is the client's file name reduced to a display base name. `extension` is lower-case and has no dot. Indexing fields:
 - `index_status`: `pending` (queued), `extracting`, `ready` (searchable) or `failed`.
@@ -224,7 +226,16 @@ Files are stored at `<documents dir>/<project_id>/<uuid><ext>`, with the extract
 - The OCR model is `hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF` (override with `COWRITER_OCR_MODEL`), served by the first Ollama connection or `http://127.0.0.1:11434`. Install it with `ollama pull hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF`.
 - Word and LaTeX go through pandoc to Markdown (tables stay tables); Markdown and text are used as they are.
 - Chunks (`chunking.py`, `DocumentChunk`): text windows of about 400 tokens with overlap, ending on paragraph or sentence boundaries; every table is its own chunk with its caption, split by rows (header repeated) when large.
-- Search (`search.py`): BM25 over the project's ready chunks, folding case and accents and keeping numbers whole (`12,280` also matches `12280`); quoted text must appear verbatim.
+- Search (`search.py`): BM25 over the project's ready chunks, folding case and accents and keeping numbers whole (`12,280` also matches `12280`); quoted text must appear verbatim. TeX math is indexed as it reads (`\(0.45 \pm 0.01\)` as `0.45 ± 0.01`). A table read by the OCR model also indexes the PDF text layer of its region (`DocumentChunk.search_text`, never shown), in case the model glued or misread words.
+- Page headers, footers and margin notes are kept the first time each appears (page numbers ignored), since they often hold the journal, volume and year.
+
+#### Semantic search
+
+`GET .../documents/embedding` returns the project's embedding model and progress: `{ "state", "connection_id", "model", "embedded", "total", "error" }`. `state` is `off` (no model), `embedding` (vectors are being made), `ready` or `failed` (`error` says why, e.g. the model isn't installed). `embedded` of `total` counts the chunks of ready documents that have a vector. The client polls it while `embedding`.
+
+`PUT .../documents/embedding` with `{ "connection_id", "model" }` picks the model and queues embedding; saving the same model again retries after a failure. `{ "connection_id": null }` turns semantic search off. Either way, vectors from other models are deleted. Returns the status. Errors: `400` for a bad payload or a connection whose provider can't embed (Gemini), `404` for an unknown connection or project.
+
+`backend/documents/embeddings.py`: after a document's chunks are saved, a worker thread embeds the project's missing chunks in batches with the provider's `embed` (Ollama `/api/embed`, OpenAI embeddings), using the instructions each known model was trained with for questions and passages (`prompts_for`: Qwen3-Embedding, EmbeddingGemma, nomic, e5, …). Vectors are stored L2-normalised as float32 bytes in `chunk_embeddings`, keyed by `<connection id>:<model>`, and searched exactly with numpy (a cosine scan over the project's matrix, cached until its vectors change). Projects with a model are queued again when the server starts. `search_documents` falls back to keyword search, saying so, when the model is unreachable. The retrieval eval (`runner retrieval --embed-model`) found `qwen3-embedding:0.6b` best of the local models tried, mostly because it finds passages for questions asked in another language than the document.
 
 ### Project memories
 
@@ -427,6 +438,14 @@ Replaces:
 - Harness `llm.models`.
 - Harness `session.models`.
 - The model-list portion of the Harness model-selection service.
+
+### List embedding models for a connection
+
+```text
+GET /api/provider-connections/:connectionId/embedding-models
+```
+
+Same response shape as the model list, with only the models that can embed text: for Ollama the installed models whose capabilities include `embedding`, for OpenAI the `*embedding*` models. `400` for providers that can't embed. Used by the Documents tab's "Search by meaning" picker.
 
 ### Connect a provider
 

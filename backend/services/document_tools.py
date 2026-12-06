@@ -2,8 +2,10 @@
 
 from typing import Any, Callable
 
-from backend.database import Document, db
+from backend.database import Document, Project, db
+from backend.documents.embeddings import NotConfigured, SemanticSearch, project_model
 from backend.documents.search import DEFAULT_LIMIT, MAX_LIMIT, KeywordSearch
+from backend.llm.contracts import LLMError
 from backend.llm.contracts import ToolDefinition
 from backend.services.chat_service import LocalTool
 from backend.tools.paging import page_text
@@ -11,7 +13,10 @@ from backend.tools.paging import page_text
 LIST_DOCUMENTS_TOOL = "list_documents"
 FIND_IN_DOCUMENTS_TOOL = "find_in_documents"
 READ_DOCUMENT_TOOL = "read_document"
-DOCUMENT_TOOL_NAMES = (LIST_DOCUMENTS_TOOL, FIND_IN_DOCUMENTS_TOOL, READ_DOCUMENT_TOOL)
+SEARCH_DOCUMENTS_TOOL = "search_documents"
+DOCUMENT_TOOL_NAMES = (
+    LIST_DOCUMENTS_TOOL, FIND_IN_DOCUMENTS_TOOL, SEARCH_DOCUMENTS_TOOL, READ_DOCUMENT_TOOL
+)
 
 
 def _project_documents(project_id: int) -> list[Document]:
@@ -24,6 +29,11 @@ def _project_documents(project_id: int) -> list[Document]:
 
 def has_documents(project_id: int) -> bool:
     return db.session.query(Document.id).filter_by(project_id=project_id).first() is not None
+
+
+def has_semantic_search(project_id: int) -> bool:
+    """Whether search_documents is offered: the project has documents and an embedding model."""
+    return has_documents(project_id) and project_model(db.session.get(Project, project_id)) is not None
 
 
 def _parse_document_id(project_id: int, value: Any) -> Document:
@@ -54,16 +64,64 @@ def list_documents(project_id: int, _arguments: dict[str, Any]) -> dict[str, Any
     return {"documents": documents}
 
 
+def _search_arguments(project_id: int, arguments: dict[str, Any]) -> tuple[int | None, int]:
+    document_id = arguments.get("document_id")
+    if document_id is not None:
+        document_id = _parse_document_id(project_id, document_id).id
+    limit = arguments.get("limit", DEFAULT_LIMIT)
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError(f"limit must be a whole number from 1 to {MAX_LIMIT}.")
+    return document_id, limit
+
+
+def _still_indexing(project_id: int) -> list[str]:
+    return [
+        document.filename
+        for document in _project_documents(project_id)
+        if document.index_status in {"pending", "extracting"}
+    ]
+
+
+def search_documents(
+    semantic: SemanticSearch, keyword: KeywordSearch
+) -> Callable[[int, dict[str, Any]], dict[str, Any]]:
+    def run(project_id: int, arguments: dict[str, Any]) -> dict[str, Any]:
+        document_id, limit = _search_arguments(project_id, arguments)
+        query = arguments.get("query")
+        try:
+            hits, coverage = semantic.search(project_id, query, document_id=document_id, limit=limit)
+        except (NotConfigured, LLMError) as error:
+            # Keyword search still answers when the embedding model is off or unreachable.
+            hits, _exact = keyword.search(project_id, query, document_id=document_id, limit=limit)
+            reason = (
+                "no embedding model is set" if isinstance(error, NotConfigured) else error.message
+            )
+            return {
+                "results": [hit.to_dict() for hit in hits],
+                "note": f"Searched by keywords instead ({reason}).",
+            }
+        result: dict[str, Any] = {"results": [hit.to_dict() for hit in hits]}
+        notes = []
+        if coverage["embedded"] < coverage["total"]:
+            notes.append(
+                f"Only {coverage['embedded']} of {coverage['total']} passages are searchable by "
+                "meaning so far; find_in_documents searches all of them by keywords."
+            )
+        pending = _still_indexing(project_id)
+        if pending:
+            notes.append("Still being indexed: " + ", ".join(pending) + ".")
+        if notes:
+            result["note"] = " ".join(notes)
+        return result
+
+    return run
+
+
 def find_in_documents(
     search: KeywordSearch,
 ) -> Callable[[int, dict[str, Any]], dict[str, Any]]:
     def run(project_id: int, arguments: dict[str, Any]) -> dict[str, Any]:
-        document_id = arguments.get("document_id")
-        if document_id is not None:
-            document_id = _parse_document_id(project_id, document_id).id
-        limit = arguments.get("limit", DEFAULT_LIMIT)
-        if isinstance(limit, bool) or not isinstance(limit, int):
-            raise ValueError(f"limit must be a whole number from 1 to {MAX_LIMIT}.")
+        document_id, limit = _search_arguments(project_id, arguments)
         hits, exact = search.search(
             project_id, arguments.get("text"), document_id=document_id, limit=limit
         )
@@ -73,11 +131,7 @@ def find_in_documents(
                 "No document contains the quoted text exactly; these are the closest matches."
             )
         if not hits:
-            pending = [
-                document.filename
-                for document in _project_documents(project_id)
-                if document.index_status in {"pending", "extracting"}
-            ]
+            pending = _still_indexing(project_id)
             result["note"] = "No matches. Try other words, numbers or names."
             if pending:
                 result["note"] += " Still being indexed: " + ", ".join(pending) + "."
@@ -111,10 +165,17 @@ def read_document(project_id: int, arguments: dict[str, Any], store: Any) -> dic
     }
 
 
-def document_tools(store_lookup: Callable[[], Any], search: KeywordSearch | None = None) -> list[LocalTool]:
-    """The tools, offered only when the open project has uploaded documents."""
+def document_tools(
+    store_lookup: Callable[[], Any],
+    search: KeywordSearch | None = None,
+    semantic: SemanticSearch | None = None,
+) -> list[LocalTool]:
+    """The tools, offered only when the open project has uploaded documents.
+
+    search_documents is only offered with `semantic` and a project embedding model.
+    """
     search = search or KeywordSearch()
-    return [
+    tools = [
         LocalTool(
             definition=ToolDefinition(
                 name=LIST_DOCUMENTS_TOOL,
@@ -190,3 +251,39 @@ def document_tools(store_lookup: Callable[[], Any], search: KeywordSearch | None
             available=has_documents,
         ),
     ]
+    if semantic is not None:
+        tools.insert(2, LocalTool(
+            definition=ToolDefinition(
+                name=SEARCH_DOCUMENTS_TOOL,
+                description=(
+                    "Search the user's uploaded source documents by meaning. Use it for ideas, "
+                    "arguments, definitions, methods or a claim to check, phrased as a short "
+                    "question or statement; it finds passages that use other words (or another "
+                    "language) than yours. For exact numbers, names or quotes use "
+                    "find_in_documents. Returns passages with filename, page and offset; call "
+                    "read_document with the offset to read more."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "What the passage should be about.",
+                        },
+                        "document_id": {
+                            "type": "integer",
+                            "description": "Only search this document (from list_documents).",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": f"How many passages to return (1-{MAX_LIMIT}, default {DEFAULT_LIMIT}).",
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            ),
+            run=search_documents(semantic, search),
+            available=has_semantic_search,
+        ))
+    return tools

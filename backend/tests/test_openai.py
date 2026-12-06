@@ -51,6 +51,19 @@ class FakeOpenAIClient:
         return False
 
 
+class FakeEmbeddings:
+    def __init__(self):
+        self.call = None
+
+    def create(self, **options):
+        self.call = options
+        # Returned out of order: the provider sorts by index.
+        return SimpleNamespace(data=[
+            SimpleNamespace(index=index, embedding=[float(index), 0.5])
+            for index in reversed(range(len(options["input"])))
+        ])
+
+
 class OpenAIProviderTests(unittest.TestCase):
     def test_creates_connection_after_validating_api_key(self):
         clients = []
@@ -182,3 +195,28 @@ class OpenAIProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenAIEmbeddingTests(unittest.TestCase):
+    config = ProviderConfig(credentials={"api_key": "test-key"})
+
+    def test_embeds_texts_in_input_order(self):
+        client = FakeOpenAIClient()
+        client.embeddings = FakeEmbeddings()
+
+        vectors = OpenAIProvider(lambda **_options: client).embed(
+            self.config, "text-embedding-3-small", ["a", "b", "c"]
+        )
+
+        self.assertEqual(vectors, [[0.0, 0.5], [1.0, 0.5], [2.0, 0.5]])
+        self.assertEqual(client.embeddings.call, {"model": "text-embedding-3-small", "input": ["a", "b", "c"]})
+
+    def test_lists_embedding_models(self):
+        client = FakeOpenAIClient()
+        client.models_response = SimpleNamespace(data=[
+            SimpleNamespace(id="gpt-5-mini"), SimpleNamespace(id="text-embedding-3-small"),
+        ])
+
+        models = OpenAIProvider(lambda **_options: client).list_embedding_models(self.config)
+
+        self.assertEqual(models, ["text-embedding-3-small"])

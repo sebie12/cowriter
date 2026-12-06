@@ -143,12 +143,14 @@ class _Index:
 
 
 def build_index(rows: list[tuple]) -> _Index:
-    """An in-memory BM25 index over (id, document_id, kind, text, page_start, page_end, char_start) rows."""
+    """An in-memory BM25 index over (id, document_id, kind, text, page_start, page_end, char_start)
+    rows, optionally followed by a search_text that is indexed but never shown."""
     index = _Index(rows=rows)
     postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for position, row in enumerate(rows):
         # TeX math is indexed as it reads (r"\(0.45 \pm 0.01\)" as "0.45 ± 0.01").
-        normalized = normalize(flatten_math(row[3]))
+        searchable = row[3] if len(row) < 8 or not row[7] else f"{row[3]}\n{row[7]}"
+        normalized = normalize(flatten_math(searchable))
         index.flat.append(" ".join(normalized.split()))
         counts = Counter(tokens(normalized))
         index.lengths.append(sum(counts.values()))
@@ -190,6 +192,7 @@ class KeywordSearch:
                 DocumentChunk.page_start,
                 DocumentChunk.page_end,
                 DocumentChunk.char_start,
+                DocumentChunk.search_text,
             )
             .order_by(DocumentChunk.document_id, DocumentChunk.ordinal)
             .all()
@@ -218,7 +221,7 @@ class KeywordSearch:
         ) if ranked else {}
         hits = []
         for position, score in ranked:
-            chunk_id, doc_id, kind, text, page_start, page_end, char_start = index.rows[position]
+            chunk_id, doc_id, kind, text, page_start, page_end, char_start = index.rows[position][:7]
             hits.append(SearchHit(
                 chunk_id=chunk_id,
                 document_id=doc_id,

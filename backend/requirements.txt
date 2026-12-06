@@ -15,5 +15,7 @@ pypdf>=5.0
 paddlepaddle>=3.2.1
 paddleocr>=3.8.0,<3.9
 pypdfium2>=5.0
+# Semantic document search (exact cosine over stored vectors); also installed by paddlepaddle.
+numpy>=2.0
 # Paddle imports setuptools at runtime without declaring it.
 setuptools

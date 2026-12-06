@@ -40,6 +40,7 @@ class SystemPrompts:
         memories: list[dict] | None = None,
         has_project: bool = False,
         has_documents: bool = False,
+        has_semantic_search: bool = False,
         overrides: dict[str, str] | None = None,
     ):
         """The chat system prompt.
@@ -73,6 +74,8 @@ class SystemPrompts:
             instructions.append(section("project"))
             if has_documents:
                 instructions.append(section("sources"))
+                if has_semantic_search:
+                    instructions.append(section("semantic_search"))
 
         instructions.append(section("settings"))
         instructions.append(section("rules"))
@@ -287,6 +290,21 @@ CHAT_PROMPT_SECTIONS: tuple[dict[str, str], ...] = (
             "list_documents shows which documents exist. Base your answer on what the passages "
             "say and cite each source as (filename, p. N). If the documents don't answer the "
             "question, say so instead of guessing."
+        ),
+    },
+    {
+        "key": "semantic_search",
+        "label": "Searching sources by meaning",
+        "description": (
+            "When to search the documents by meaning instead of keywords. Only included when "
+            "the project has an embedding model set in the Documents tab."
+        ),
+        "default": (
+            "search_documents finds passages by meaning, even when they use other words or "
+            "another language than the question. Use it for ideas, arguments, definitions, "
+            "methods and claims to check, written as a short question or statement. Use "
+            "find_in_documents instead for exact numbers, names, terms and quotes. If one "
+            "finds nothing useful, try the other."
         ),
     },
     {

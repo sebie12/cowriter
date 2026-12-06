@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState, type DragEvent } from "react";
+import type { DocumentEmbeddingState } from "../../hooks/useDocumentEmbedding";
 import { MAX_UPLOAD_MEGABYTES, type DocumentsState } from "../../hooks/useDocuments";
 import type { ProjectDocument } from "../../types";
+import type { ProviderOption } from "../composer/ModelSelector";
+import { SemanticSearchBar } from "./SemanticSearchBar";
 
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".tex", ".txt", ".md"];
 
@@ -93,9 +96,12 @@ function hasFiles(event: DragEvent) {
 interface DocumentsTabProps {
   isActive: boolean;
   documents: DocumentsState;
+  embedding: DocumentEmbeddingState;
+  /** Connected providers, to pick the embedding model from. */
+  providers: ProviderOption[];
 }
 
-export function DocumentsTab({ isActive, documents }: DocumentsTabProps) {
+export function DocumentsTab({ isActive, documents, embedding, providers }: DocumentsTabProps) {
   const [sortKey, setSortKey] = useState<SortKey>("added");
   const [ascending, setAscending] = useState(false);
   const [query, setQuery] = useState("");
@@ -213,6 +219,8 @@ export function DocumentsTab({ isActive, documents }: DocumentsTabProps) {
           }}
         />
       </div>
+
+      {count > 0 && <SemanticSearchBar providers={providers} embedding={embedding} />}
 
       {documents.error && <p className="research-error" role="alert">{documents.error}</p>}
 

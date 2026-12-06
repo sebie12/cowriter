@@ -129,6 +129,9 @@ class PdfExtractionTests(unittest.TestCase):
         self.assertEqual(result.text[result.page_starts[1]:], "Second page text.")
         self.assertEqual([kind for kind, _size in vision.calls], ["table", "formula"])
         self.assertEqual(progress, [(1, 2), (2, 2)])
+        [(start, end, layer)] = result.table_layers
+        self.assertEqual(result.text[start:end], "| Horizon | Share |\n| --- | --- |\n| 1 | 2.7 |")
+        self.assertEqual(layer, "Horizon Share 1 2.7")
 
     def test_page_headers_are_kept_once_ignoring_page_numbers(self):
         pdf = self.directory / "journal.pdf"
@@ -149,6 +152,8 @@ class PdfExtractionTests(unittest.TestCase):
 
     def test_without_the_ocr_model_tables_and_formulas_use_the_text_layer(self):
         result = extract_document(self.pdf, "pdf", layout=self.layout, vision=FakeVision(available=False))
+
+        self.assertEqual(result.table_layers, [])
 
         self.assertEqual(result.method, METHOD_LAYOUT)
         self.assertIn("Horizon Share 1 2.7", result.text)
