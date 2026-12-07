@@ -1,9 +1,13 @@
+import re
+from datetime import date
+
 from flask import Blueprint, current_app, jsonify, request, url_for
 from sqlalchemy.exc import IntegrityError
 
 from backend.llm import LLMError
 from backend.database import Conversation, Document, Message, Project, db
 from backend.services.document_store import DocumentError
+from backend.services.file_opener import OpenError, open_with_system
 from backend.services.chat_history import ChatHistoryService
 from backend.services.memory_service import MemoryConflict, MemoryService
 from backend.services.project_service import ProjectService
@@ -373,6 +377,132 @@ def delete_document(project_id, document_id):
     db.session.delete(document)
     db.session.commit()
     _document_store().delete(project_id, stored_name)
+    return ("", 204)
+
+
+def _project_document(project_id, document_id):
+    document = db.session.get(Document, document_id)
+    if document is None or document.project_id != project_id:
+        return None
+    return document
+
+
+DETAIL_LANGUAGE = re.compile(r"^[a-z]{2,3}$")
+MAX_DETAIL_AUTHORS = 30
+
+
+def _optional_text(value, field, limit):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be text or null.")
+    value = " ".join(value.split())
+    if len(value) > limit:
+        raise ValueError(f"{field} must be at most {limit} characters.")
+    return value or None
+
+
+def _parse_details(payload):
+    """The fields present in a details update, validated; absent fields stay as they are."""
+    changes = {}
+    if "title" in payload:
+        changes["title"] = _optional_text(payload["title"], "title", 300)
+    if "authors" in payload:
+        authors = payload["authors"]
+        if authors is None:
+            authors = []
+        if not isinstance(authors, list) or len(authors) > MAX_DETAIL_AUTHORS:
+            raise ValueError(f"authors must be a list of at most {MAX_DETAIL_AUTHORS} names.")
+        names = [_optional_text(name, "Each author", 120) for name in authors]
+        changes["authors"] = [name for name in names if name]
+    if "year" in payload:
+        year = payload["year"]
+        if year is not None and (
+            isinstance(year, bool) or not isinstance(year, int) or not 1000 <= year <= date.today().year + 1
+        ):
+            raise ValueError("year must be a year (e.g. 2021) or null.")
+        changes["year"] = year
+    if "language" in payload:
+        language = payload["language"]
+        if language is not None and (not isinstance(language, str) or not DETAIL_LANGUAGE.match(language)):
+            raise ValueError("language must be a language code such as \"pt\", or null.")
+        changes["language"] = language
+    return changes
+
+
+@projects_bp.put("/<int:project_id>/documents/<int:document_id>/details")
+def update_document_details(project_id, document_id):
+    """Save the student's own title, authors, year and language for a source."""
+    document = _project_document(project_id, document_id)
+    if document is None:
+        return jsonify({"error": "Document not found."}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    try:
+        changes = _parse_details(payload)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    for field, value in changes.items():
+        setattr(document, field, value)
+    document.details_source = "user"
+    db.session.commit()
+    return jsonify(document.to_dict())
+
+
+@projects_bp.get("/<int:project_id>/documents/<int:document_id>/pages")
+def document_pages(project_id, document_id):
+    """The extracted text page by page, as chat's tools read it."""
+    document = _project_document(project_id, document_id)
+    if document is None:
+        return jsonify({"error": "Document not found."}), 404
+    if document.index_status != "ready":
+        return jsonify({"error": "This document has not been read yet."}), 409
+    try:
+        text = _document_store().read_text(project_id, document.stored_name)
+    except OSError:
+        return jsonify({"error": "The document's text is missing; read it again."}), 404
+    starts = [start for start in (document.page_starts or [0]) if 0 <= start <= len(text)] or [0]
+    ends = starts[1:] + [len(text)]
+    pages = [
+        {"number": number, "text": text[start:end].strip()}
+        for number, (start, end) in enumerate(zip(starts, ends), start=1)
+    ]
+    return jsonify({"document_id": document.id, "pages": pages})
+
+
+@projects_bp.get("/<int:project_id>/documents/<int:document_id>/search")
+def search_document(project_id, document_id):
+    """Search one source the way chat's find_in_documents does."""
+    document = _project_document(project_id, document_id)
+    if document is None:
+        return jsonify({"error": "Document not found."}), 404
+    if document.index_status != "ready":
+        return jsonify({"error": "This document has not been read yet."}), 409
+    query = request.args.get("q", "")
+    search = current_app.extensions.get("keyword_search")
+    if search is None:
+        from backend.documents.search import KeywordSearch
+
+        search = current_app.extensions.setdefault("keyword_search", KeywordSearch())
+    try:
+        hits, exact = search.search(project_id, query, document_id=document.id, limit=20)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"results": [hit.to_dict() for hit in hits], "exact": exact})
+
+
+@projects_bp.post("/<int:project_id>/documents/<int:document_id>/open")
+def open_document(project_id, document_id):
+    """Open the uploaded file in the computer's own viewer."""
+    document = _project_document(project_id, document_id)
+    if document is None:
+        return jsonify({"error": "Document not found."}), 404
+    opener = current_app.extensions.get("file_opener", open_with_system)
+    try:
+        opener(_document_store().path_for(project_id, document.stored_name))
+    except OpenError as error:
+        return jsonify({"error": str(error)}), 409
     return ("", 204)
 
 

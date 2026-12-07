@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DuplicateDocumentError, type CowriterApi } from "../services/backend/types";
-import type { ProjectDocument } from "../types";
+import type { DocumentDetailsInput, ProjectDocument } from "../types";
 
 /** One file's outcome in the current upload batch. */
 export interface UploadStatus {
@@ -18,7 +18,12 @@ export interface DocumentsState {
   isUploading: boolean;
   pendingIds: Set<number>;
   upload: (files: File[]) => Promise<void>;
-  remove: (document: ProjectDocument) => Promise<void>;
+  /** Hides the document now and deletes it after UNDO_DELETE_MS unless `undoRemove` is called. */
+  remove: (document: ProjectDocument) => void;
+  undoRemove: () => void;
+  /** The document whose deletion can still be undone. */
+  removing: ProjectDocument | null;
+  updateDetails: (document: ProjectDocument, details: DocumentDetailsInput) => Promise<boolean>;
   /** Queues a failed (or flattened) document's text extraction again. */
   reindex: (document: ProjectDocument) => Promise<void>;
   clearUploads: () => void;
@@ -29,6 +34,15 @@ export const MAX_UPLOAD_MEGABYTES = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MEGABYTES * 1024 * 1024;
 /** How often the list is refreshed while documents are being indexed. */
 const INDEX_POLL_MS = 2000;
+/** How long a deletion can be undone before it is sent. */
+export const UNDO_DELETE_MS = 8000;
+/** File types the backend can read; drops skip the file picker's filter, so they're checked here. */
+export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".tex", ".txt", ".md"];
+
+function hasAcceptedExtension(name: string) {
+  const lower = name.toLowerCase();
+  return ACCEPTED_EXTENSIONS.some((extension) => lower.endsWith(extension));
+}
 
 export function isIndexing(document: ProjectDocument) {
   return document.indexStatus === "pending" || document.indexStatus === "extracting";
@@ -43,7 +57,11 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState<UploadStatus[]>([]);
-  const [isUploading, setIsUploading] = useState(false);
+  // Batches still sending; a second drop while one runs is appended, not swapped in.
+  const [activeBatches, setActiveBatches] = useState(0);
+  const isUploading = activeBatches > 0;
+  const [removing, setRemoving] = useState<ProjectDocument | null>(null);
+  const removeTimer = useRef<number | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<number>>(() => new Set());
   // Upload results that arrive after the user switched projects are dropped.
   const projectRef = useRef(projectId);
@@ -53,7 +71,7 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
     setDocuments([]);
     setError(null);
     setUploads([]);
-    setIsUploading(false);
+    setActiveBatches(0);
     if (!projectId) {
       return;
     }
@@ -118,13 +136,24 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
         state: "uploading" as const,
       },
     }));
-    setUploads(batch.map((item) => item.status));
-    setIsUploading(true);
+    setUploads((current) => [
+      // Finished rows of an earlier batch make way; ones still uploading stay.
+      ...current.filter((item) => item.state === "uploading"),
+      ...batch.map((item) => item.status),
+    ]);
+    setActiveBatches((count) => count + 1);
     try {
       // One at a time keeps memory flat and the server's duplicate check deterministic.
       for (const { file, status } of batch) {
         if (projectRef.current !== projectId) {
           return;
+        }
+        if (!hasAcceptedExtension(file.name)) {
+          setUpload(status.key, {
+            state: "failed",
+            message: "Only PDF, Word (.docx), LaTeX, Markdown and plain text files can be read.",
+          });
+          continue;
         }
         if (file.size > MAX_UPLOAD_BYTES) {
           setUpload(status.key, {
@@ -159,7 +188,7 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
       }
     } finally {
       if (projectRef.current === projectId) {
-        setIsUploading(false);
+        setActiveBatches((count) => Math.max(0, count - 1));
       }
     }
   }, [api, projectId]);
@@ -176,17 +205,76 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
     });
   };
 
-  const remove = useCallback(async (document: ProjectDocument) => {
+  const sendDelete = useCallback(async (document: ProjectDocument) => {
     if (!projectId) {
       return;
     }
-    markPending(document.id, true);
     try {
       await api.deleteDocument(projectId, document.id);
-      setDocuments((current) => current.filter((item) => item.id !== document.id));
       setError(null);
     } catch (removeError) {
-      setError(errorMessage(removeError, "Could not delete the document."));
+      // Put it back so the list doesn't hide a file that still exists.
+      if (projectRef.current === projectId) {
+        setDocuments((current) => (current.some((item) => item.id === document.id) ? current : [...current, document]));
+        setError(errorMessage(removeError, "Could not delete the document."));
+      }
+    }
+  }, [api, projectId]);
+
+  const removingRef = useRef<ProjectDocument | null>(null);
+  removingRef.current = removing;
+
+  const flushRemove = useCallback(() => {
+    if (removeTimer.current !== null) {
+      window.clearTimeout(removeTimer.current);
+      removeTimer.current = null;
+    }
+    const pending = removingRef.current;
+    removingRef.current = null;
+    setRemoving(null);
+    if (pending) {
+      void sendDelete(pending);
+    }
+  }, [sendDelete]);
+
+  const remove = useCallback((document: ProjectDocument) => {
+    // A second delete sends the first one straight away; only the latest can be undone.
+    flushRemove();
+    setDocuments((current) => current.filter((item) => item.id !== document.id));
+    removingRef.current = document;
+    setRemoving(document);
+    removeTimer.current = window.setTimeout(flushRemove, UNDO_DELETE_MS);
+  }, [flushRemove]);
+
+  const undoRemove = useCallback(() => {
+    if (removeTimer.current !== null) {
+      window.clearTimeout(removeTimer.current);
+      removeTimer.current = null;
+    }
+    const pending = removingRef.current;
+    removingRef.current = null;
+    setRemoving(null);
+    if (pending) {
+      setDocuments((current) => (current.some((item) => item.id === pending.id) ? current : [...current, pending]));
+    }
+  }, []);
+
+  // Leaving the project (or the app view) sends a waiting deletion rather than dropping it.
+  useEffect(() => () => flushRemove(), [flushRemove]);
+
+  const updateDetails = useCallback(async (document: ProjectDocument, details: DocumentDetailsInput) => {
+    if (!projectId) {
+      return false;
+    }
+    markPending(document.id, true);
+    try {
+      const updated = await api.updateDocumentDetails(projectId, document.id, details);
+      setDocuments((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setError(null);
+      return true;
+    } catch (updateError) {
+      setError(errorMessage(updateError, "Could not save the details."));
+      return false;
     } finally {
       markPending(document.id, false);
     }
@@ -210,7 +298,22 @@ export function useDocuments(api: CowriterApi, projectId: string | null): Docume
 
   const clearUploads = useCallback(() => setUploads([]), []);
 
+  // A refresh mid-undo would otherwise bring the hidden document back.
+  const visible = removing ? documents.filter((item) => item.id !== removing.id) : documents;
+
   return {
-    documents, isLoading, error, uploads, isUploading, pendingIds, upload, remove, reindex, clearUploads,
+    documents: visible,
+    isLoading,
+    error,
+    uploads,
+    isUploading,
+    pendingIds,
+    upload,
+    remove,
+    undoRemove,
+    removing,
+    updateDetails,
+    reindex,
+    clearUploads,
   };
 }

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { ToolCall } from "../../types";
 import { MarkdownContent } from "../MarkdownContent";
+import { useSourceLinks } from "../documents/SourceLinks";
+import { sourceCitation } from "../documents/sourceFormat";
 
 /** The document tools whose results are shown as cards instead of raw JSON. */
 export const SOURCE_TOOLS = new Set(["find_in_documents", "search_documents", "read_document"]);
@@ -14,8 +16,12 @@ export type CardKind = "table" | "formula" | "passage" | "reading";
 export interface SourceCard {
   key: string;
   kind: CardKind;
+  /** The project document it came from, when the tool result says (older results only name the file). */
+  documentId: number | null;
   filename: string;
   pages: string | null;
+  /** The first page it is on, to open the source there. */
+  page: number | null;
   text: string;
   continues: boolean;
 }
@@ -41,6 +47,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
+}
+
+function firstPage(pages: unknown): number | null {
+  const value = typeof pages === "number" ? pages : Number.parseInt(String(pages ?? ""), 10);
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function documentIdOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
 }
 
 function pageLabel(pages: unknown): string | null {
@@ -95,8 +110,10 @@ export function sourceResult(toolCall: ToolCall): SourceResult | null {
       cards: [{
         key: `${filename}-${String(output.offset ?? 0)}`,
         kind: "reading",
+        documentId: documentIdOf(output.document_id),
         filename,
         pages: pageLabel(output.page),
+        page: firstPage(output.page),
         text: content,
         continues: output.truncated === true,
       }],
@@ -116,8 +133,10 @@ export function sourceResult(toolCall: ToolCall): SourceResult | null {
     return [{
       key: `${String(hit.document_id ?? filename)}-${String(hit.offset ?? index)}`,
       kind: hit.kind === "table" ? "table" : isFormula(content) ? "formula" : "passage",
+      documentId: documentIdOf(hit.document_id),
       filename,
       pages: pageLabel(hit.pages),
+      page: firstPage(hit.pages),
       text: content,
       continues: false,
     }];
@@ -132,16 +151,41 @@ const KIND_LABELS: Record<CardKind, string> = {
   reading: "Reading",
 };
 
+/** How a card names its source: "Flores et al. 2021" once the source's details are known. */
+export function useSourceName() {
+  const links = useSourceLinks();
+  return (documentId: number | null, filename: string) => {
+    const document = links?.find(documentId, filename);
+    return document ? sourceCitation(document) : filename;
+  };
+}
+
 function Card({ card }: { card: SourceCard }) {
   const foldable = card.kind !== "formula" && card.text.length > FOLD_CHARS;
   const [open, setOpen] = useState(false);
   const folded = foldable && !open;
+  const links = useSourceLinks();
+  const source = links?.find(card.documentId, card.filename) ?? null;
+  const name = source ? sourceCitation(source) : card.filename;
+  const where = [name, card.pages].filter(Boolean).join(", ");
 
   return (
     <figure className={`source-card source-card--${card.kind}`}>
       <figcaption className="source-card-label">
         <span className="source-card-kind">{KIND_LABELS[card.kind]}</span>
-        <span className="source-card-file" title={card.filename}>{card.filename}</span>
+        {source && links ? (
+          <button
+            type="button"
+            className="source-card-file source-card-open"
+            title={`${source.title ?? card.filename}\nOpen in Documents${card.page ? ` at page ${card.page}` : ""}`}
+            aria-label={`Open ${where} in Documents`}
+            onClick={() => links.open(source.id, card.page)}
+          >
+            {name}
+          </button>
+        ) : (
+          <span className="source-card-file" title={card.filename}>{name}</span>
+        )}
         {card.pages && <span className="source-card-pages">{card.pages}</span>}
       </figcaption>
       <div className={`source-card-body${folded ? " source-card-body--folded" : ""}`}>

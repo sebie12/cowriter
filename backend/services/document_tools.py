@@ -155,6 +155,7 @@ def read_document(project_id: int, arguments: dict[str, Any], store: Any) -> dic
         raise ValueError("offset is past the end of the document.")
     content, next_offset = page_text(text, offset, max_chars)
     return {
+        "document_id": document.id,
         "filename": document.filename,
         "page": document.page_of(offset),
         "content": content,

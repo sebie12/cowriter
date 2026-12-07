@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from "react";
 import { useMemories } from "../hooks/useMemories";
 import { useDocuments } from "../hooks/useDocuments";
 import { useDocumentEmbedding } from "../hooks/useDocumentEmbedding";
@@ -8,6 +9,7 @@ import type { DraftDocument, Project } from "../types";
 import type { ProviderModel } from "../types/providers";
 import { ChatTab } from "./chat/ChatTab";
 import { DocumentsTab } from "./documents/DocumentsTab";
+import { SourceLinksContext, type SourceLinks, type SourceOpenRequest } from "./documents/SourceLinks";
 import { InstructionsTab } from "./instructions/InstructionsTab";
 import { MemoriesTab } from "./memories/MemoriesTab";
 import type { ProviderOption } from "./composer/ModelSelector";
@@ -18,6 +20,8 @@ interface WorkspaceProps {
   api: CowriterApi;
   project: Project;
   activeView: ProjectView;
+  /** Switches tabs, e.g. to Documents when a chat source card is opened. */
+  onSelectView: (view: ProjectView) => void;
   isSending: boolean;
   isThinking: boolean;
   error: string | null;
@@ -45,6 +49,7 @@ export function Workspace({
   api,
   project,
   activeView,
+  onSelectView,
   isSending,
   isThinking,
   error,
@@ -73,6 +78,21 @@ export function Workspace({
     .join(",");
   const embedding = useDocumentEmbedding(api, project.id, documentsVersion);
   const memories = useMemories(api, project.id, activeView === "memories");
+  const [openRequest, setOpenRequest] = useState<SourceOpenRequest | null>(null);
+  useEffect(() => setOpenRequest(null), [project.id]);
+
+  const allDocuments = documents.documents;
+  const sourceLinks = useMemo<SourceLinks>(() => ({
+    find: (documentId, filename) => (
+      (documentId !== null ? allDocuments.find((document) => document.id === documentId) : undefined)
+      ?? allDocuments.find((document) => document.filename === filename)
+      ?? null
+    ),
+    open: (documentId, page) => {
+      setOpenRequest({ documentId, page, nonce: Date.now() });
+      onSelectView("documents");
+    },
+  }), [allDocuments, onSelectView]);
 
   const composer = {
     onSend: onSendMessage,
@@ -95,7 +115,7 @@ export function Workspace({
           <span>{error}</span>
         </div>
       )}
-      <>
+      <SourceLinksContext.Provider value={sourceLinks}>
           <WorkTab
             key={project.id}
             api={api}
@@ -116,10 +136,13 @@ export function Workspace({
             onDraftChange={onDraftChange}
           />
           <DocumentsTab
+            api={api}
+            projectId={project.id}
             isActive={activeView === "documents"}
             documents={documents}
             embedding={embedding}
             providers={providers}
+            openRequest={openRequest}
           />
           <ChatTab
             project={project}
@@ -138,7 +161,7 @@ export function Workspace({
             isActive={activeView === "instructions"}
             onProjectUpdated={onProjectUpdated}
           />
-      </>
+      </SourceLinksContext.Provider>
     </main>
   );
 }

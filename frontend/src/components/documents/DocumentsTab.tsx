@@ -1,136 +1,233 @@
-import { useMemo, useRef, useState, type DragEvent } from "react";
+import { BreakableName } from "./BreakableName";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import type { DocumentEmbeddingState } from "../../hooks/useDocumentEmbedding";
-import { MAX_UPLOAD_MEGABYTES, type DocumentsState } from "../../hooks/useDocuments";
+import { ACCEPTED_EXTENSIONS, MAX_UPLOAD_MEGABYTES, isIndexing, type DocumentsState } from "../../hooks/useDocuments";
+import type { CowriterApi } from "../../services/backend/types";
 import type { ProjectDocument } from "../../types";
 import type { ProviderOption } from "../composer/ModelSelector";
+import { PlusIcon, SearchIcon } from "../ui/Icons";
 import { SemanticSearchBar } from "./SemanticSearchBar";
+import type { SourceOpenRequest } from "./SourceLinks";
+import { SourcePreview } from "./SourcePreview";
+import { StatusGlyph } from "./StatusGlyph";
+import {
+  LANGUAGE_NAMES,
+  failureHelp,
+  isFlattened,
+  sourceCitation,
+  sourceHeading,
+  sourceStatus,
+  timeLeft,
+} from "./sourceFormat";
 
-export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".tex", ".txt", ".md"];
+type SortKey = "added" | "author" | "year" | "title";
+type StatusFilter = "all" | "reading" | "failed" | "flattened";
 
-type SortKey = "name" | "type" | "status" | "size" | "added";
-
-const COLUMNS: Array<{ key: SortKey; label: string; className: string }> = [
-  { key: "name", label: "Name", className: "col-name" },
-  { key: "type", label: "Type", className: "col-type" },
-  { key: "status", label: "Status", className: "col-status" },
-  { key: "size", label: "Size", className: "col-size" },
-  { key: "added", label: "Added", className: "col-added" },
+const SORTS: Array<{ key: SortKey; label: string }> = [
+  { key: "added", label: "Newest first" },
+  { key: "author", label: "Author" },
+  { key: "year", label: "Year" },
+  { key: "title", label: "Title" },
 ];
 
-function sortValue(document: ProjectDocument, key: SortKey): string | number {
+function compare(first: ProjectDocument, second: ProjectDocument, key: SortKey): number {
+  const text = (value: string | null | undefined) => (value ?? "").toLocaleLowerCase();
   switch (key) {
-    case "name":
-      return document.filename.toLowerCase();
-    case "type":
-      return document.extension;
-    case "status":
-      return STATUS_ORDER[document.indexStatus];
-    case "size":
-      return document.sizeBytes;
     case "added":
-      return document.createdAt;
+      return second.createdAt.localeCompare(first.createdAt) || second.id - first.id;
+    case "author":
+      return text(first.authors[0]?.split(/\s+/).pop() ?? first.title ?? first.filename)
+        .localeCompare(text(second.authors[0]?.split(/\s+/).pop() ?? second.title ?? second.filename));
+    case "year":
+      return (second.year ?? -1) - (first.year ?? -1);
+    case "title":
+      return text(first.title ?? first.filename).localeCompare(text(second.title ?? second.filename));
   }
 }
 
-const STATUS_ORDER: Record<ProjectDocument["indexStatus"], number> = {
-  failed: 0,
-  extracting: 1,
-  pending: 2,
-  ready: 3,
-};
-
-/** PDFs read without the OCR model: searchable, but tables and formulas may be flattened. */
-export function isFlattened(document: ProjectDocument) {
-  return document.indexStatus === "ready"
-    && document.extension === "pdf"
-    && (document.extraction === "layout" || document.extraction === "text-layer");
+function matches(document: ProjectDocument, needle: string) {
+  if (!needle) {
+    return true;
+  }
+  return [document.filename, document.title ?? "", document.authors.join(" "), String(document.year ?? "")]
+    .some((value) => value.toLocaleLowerCase().includes(needle));
 }
 
-export function indexStatusLabel(document: ProjectDocument): { text: string; detail?: string } {
-  switch (document.indexStatus) {
-    case "pending":
-      return { text: "Queued" };
-    case "extracting":
-      return {
-        text: document.pageCount
-          ? `Reading p. ${Math.min(document.pagesDone + 1, document.pageCount)} of ${document.pageCount}`
-          : "Reading…",
-      };
+function inFilter(document: ProjectDocument, filter: StatusFilter) {
+  switch (filter) {
+    case "all":
+      return true;
+    case "reading":
+      return isIndexing(document);
     case "failed":
-      return { text: "Failed", detail: document.indexError ?? "Indexing failed." };
-    case "ready":
-      return isFlattened(document)
-        ? {
-          text: "Searchable, tables may be flattened",
-          detail: "Read without the OCR model. Pull it in Ollama, then retry to read tables and formulas properly.",
-        }
-        : { text: "Searchable" };
+      return document.indexStatus === "failed";
+    case "flattened":
+      return isFlattened(document);
   }
-}
-
-export function formatSize(bytes: number) {
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  const units = ["KB", "MB", "GB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-function formatAdded(value: string) {
-  const date = new Date(value.endsWith("Z") || value.includes("+") ? value : `${value}Z`);
-  return Number.isNaN(date.getTime())
-    ? ""
-    : date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
 function hasFiles(event: DragEvent) {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
 
+function isTyping(target: EventTarget | null) {
+  return target instanceof HTMLElement
+    && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
+/** Seconds per page for each document being read, measured from its progress since we first saw it. */
+function useReadingRates(documents: ProjectDocument[]) {
+  const seen = useRef(new Map<number, { at: number; pages: number }>());
+  const [rates, setRates] = useState<Map<number, number>>(() => new Map());
+  useEffect(() => {
+    const now = Date.now();
+    const next = new Map<number, number>();
+    for (const document of documents) {
+      if (document.indexStatus !== "extracting") {
+        seen.current.delete(document.id);
+        continue;
+      }
+      const first = seen.current.get(document.id);
+      if (!first || document.pagesDone < first.pages) {
+        seen.current.set(document.id, { at: now, pages: document.pagesDone });
+        continue;
+      }
+      const pages = document.pagesDone - first.pages;
+      if (pages >= 2) {
+        next.set(document.id, (now - first.at) / 1000 / pages);
+      }
+    }
+    setRates(next);
+  }, [documents]);
+  return rates;
+}
+
 interface DocumentsTabProps {
+  api: CowriterApi;
+  projectId: string;
   isActive: boolean;
   documents: DocumentsState;
   embedding: DocumentEmbeddingState;
   /** Connected providers, to pick the embedding model from. */
   providers: ProviderOption[];
+  /** A source to show, e.g. from a chat card. */
+  openRequest: SourceOpenRequest | null;
 }
 
-export function DocumentsTab({ isActive, documents, embedding, providers }: DocumentsTabProps) {
+export function DocumentsTab({ api, projectId, isActive, documents, embedding, providers, openRequest }: DocumentsTabProps) {
   const [sortKey, setSortKey] = useState<SortKey>("added");
-  const [ascending, setAscending] = useState(false);
   const [query, setQuery] = useState("");
-  const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [target, setTarget] = useState<{ page: number; nonce: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
   const dragDepth = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const all = documents.documents;
+  const rates = useReadingRates(all);
+
+  // Queue order is upload order: the indexer takes documents first come, first served.
+  const queuePositions = useMemo(() => {
+    const positions = new Map<number, number>();
+    const reading = all.filter((document) => document.indexStatus === "extracting").length;
+    all.filter((document) => document.indexStatus === "pending")
+      .sort((a, b) => a.id - b.id)
+      .forEach((document, index) => positions.set(document.id, index + 1 + reading));
+    return positions;
+  }, [all]);
+
+  const counts = useMemo(() => ({
+    total: all.length,
+    ready: all.filter((document) => document.indexStatus === "ready").length,
+    reading: all.filter(isIndexing).length,
+    failed: all.filter((document) => document.indexStatus === "failed").length,
+    flattened: all.filter(isFlattened).length,
+  }), [all]);
+
+  const readingLeft = useMemo(() => {
+    let seconds = 0;
+    let known = false;
+    for (const document of all) {
+      const rate = rates.get(document.id);
+      if (document.indexStatus === "extracting" && rate && document.pageCount) {
+        seconds += (document.pageCount - document.pagesDone) * rate;
+        known = true;
+      }
+    }
+    return known ? timeLeft(Math.max(1, Math.round(seconds)), 1) : null;
+  }, [all, rates]);
 
   const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const filtered = needle
-      ? documents.documents.filter((document) => document.filename.toLowerCase().includes(needle))
-      : documents.documents;
-    return [...filtered].sort((first, second) => {
-      const a = sortValue(first, sortKey);
-      const b = sortValue(second, sortKey);
-      const order = a < b ? -1 : a > b ? 1 : 0;
-      return ascending ? order : -order;
-    });
-  }, [documents.documents, query, sortKey, ascending]);
+    const needle = query.trim().toLocaleLowerCase();
+    return all
+      .filter((document) => matches(document, needle) && inFilter(document, statusFilter))
+      .sort((a, b) => compare(a, b, sortKey) || a.id - b.id);
+  }, [all, query, statusFilter, sortKey]);
 
-  const toggleSort = (key: SortKey) => {
-    if (key === sortKey) {
-      setAscending((value) => !value);
-    } else {
-      setSortKey(key);
-      setAscending(key === "name" || key === "type");
+  const selected = all.find((document) => document.id === selectedId) ?? null;
+
+  // A filter that no longer matches anything (the failed one was retried) falls back to all.
+  useEffect(() => {
+    if (statusFilter !== "all" && !all.some((document) => inFilter(document, statusFilter))) {
+      setStatusFilter("all");
     }
-  };
+  }, [all, statusFilter]);
+
+  useEffect(() => {
+    if (selectedId !== null && !all.some((document) => document.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [all, selectedId]);
+
+  useEffect(() => {
+    if (openRequest) {
+      setSelectedId(openRequest.documentId);
+      setTarget(openRequest.page ? { page: openRequest.page, nonce: openRequest.nonce } : null);
+      setQuery("");
+      setStatusFilter("all");
+    }
+  }, [openRequest]);
+
+  // Say when a source finishes or fails, once, not on every page of progress.
+  const lastStatus = useRef(new Map<number, string>());
+  useEffect(() => {
+    const messages: string[] = [];
+    for (const document of all) {
+      const before = lastStatus.current.get(document.id);
+      if (before && before !== document.indexStatus) {
+        if (document.indexStatus === "ready") {
+          messages.push(`${sourceCitation(document)} is ready.`);
+        } else if (document.indexStatus === "failed") {
+          messages.push(`${sourceCitation(document)} couldn’t be read.`);
+        }
+      }
+    }
+    lastStatus.current = new Map(all.map((document) => [document.id, document.indexStatus]));
+    if (messages.length > 0) {
+      setAnnouncement(messages.join(" "));
+    }
+  }, [all]);
+
+  // "/" filters and Ctrl+O adds sources while this tab is showing.
+  useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "/" && !isTyping(event.target) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        filterInput.current?.focus();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
+        event.preventDefault();
+        fileInput.current?.click();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isActive]);
 
   const uploadFiles = (files: FileList | null) => {
     if (files && files.length > 0) {
@@ -167,8 +264,46 @@ export function DocumentsTab({ isActive, documents, embedding, providers }: Docu
     uploadFiles(event.dataTransfer.files);
   };
 
+  const onListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
+      return;
+    }
+    const buttons = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(".source-row") ?? []);
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? buttons.length - 1
+        : Math.min(buttons.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)));
+    event.preventDefault();
+    buttons[next]?.focus();
+  };
+
+  const closePreview = () => {
+    const id = selectedId;
+    setSelectedId(null);
+    setTarget(null);
+    // Back to the row it was opened from.
+    window.requestAnimationFrame(() => {
+      listRef.current?.querySelector<HTMLButtonElement>(`[data-source-id="${id}"]`)?.focus();
+    });
+  };
+
   const finishedUploads = documents.uploads.length > 0 && !documents.isUploading;
-  const count = documents.documents.length;
+  const count = all.length;
+  const removing = documents.removing;
+
+  const summaryParts: Array<{ filter: StatusFilter; text: string }> = [];
+  if (counts.reading) {
+    summaryParts.push({
+      filter: "reading",
+      text: `${counts.reading} being read${readingLeft ? ` (${readingLeft})` : ""}`,
+    });
+  }
+  if (counts.failed) {
+    summaryParts.push({ filter: "failed", text: `${counts.failed} couldn’t be read` });
+  }
+  if (counts.flattened) {
+    summaryParts.push({ filter: "flattened", text: `${counts.flattened} with flattened tables` });
+  }
 
   return (
     <div
@@ -186,38 +321,81 @@ export function DocumentsTab({ isActive, documents, embedding, providers }: Docu
       }}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && selected && !event.defaultPrevented) {
+          event.preventDefault();
+          closePreview();
+        }
+      }}
     >
-      <div className="research-toolbar">
-        <span className="reference-count">
-          {count} {count === 1 ? "document" : "documents"}
-        </span>
-        <input
-          type="search"
-          className="reference-filter"
-          placeholder="Filter by name…"
-          aria-label="Filter documents"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <button
-          className="provider-primary-button documents-upload-button"
-          type="button"
-          disabled={documents.isUploading}
-          onClick={() => fileInput.current?.click()}
-        >
-          {documents.isUploading ? "Uploading…" : "Upload documents"}
-        </button>
-        <input
-          ref={fileInput}
-          type="file"
-          multiple
-          hidden
-          accept={ACCEPTED_EXTENSIONS.join(",")}
-          onChange={(event) => {
-            uploadFiles(event.target.files);
-            event.target.value = "";
-          }}
-        />
+      <div className="sources-toolbar">
+        <div className="sources-summary">
+          {count === 0 ? (
+            <h2 className="sources-summary-lead">Sources</h2>
+          ) : (
+            <h2 className="sources-summary-lead">
+              {counts.ready === count
+                ? `${count} ${count === 1 ? "source" : "sources"}, all ready`
+                : `${counts.ready} of ${count} ${count === 1 ? "source" : "sources"} ready`}
+            </h2>
+          )}
+          {summaryParts.map((part) => (
+            <button
+              key={part.filter}
+              type="button"
+              className={`sources-summary-chip sources-summary-chip--${part.filter}`}
+              aria-pressed={statusFilter === part.filter}
+              onClick={() => setStatusFilter((current) => (current === part.filter ? "all" : part.filter))}
+            >
+              {part.text}
+            </button>
+          ))}
+        </div>
+        <div className="sources-actions">
+          {count > 0 && (
+            <>
+              <label className="sources-filter">
+                <SearchIcon size={14} aria-hidden="true" />
+                <input
+                  ref={filterInput}
+                  type="search"
+                  placeholder="Filter by author, title or file"
+                  aria-label="Filter sources"
+                  aria-keyshortcuts="/"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              <label className="sources-sort">
+                <span className="sr-only">Sort by</span>
+                <select value={sortKey} aria-label="Sort sources" onChange={(event) => setSortKey(event.target.value as SortKey)}>
+                  {SORTS.map((sort) => <option key={sort.key} value={sort.key}>{sort.label}</option>)}
+                </select>
+              </label>
+            </>
+          )}
+          <button
+            className="provider-primary-button sources-add"
+            type="button"
+            aria-keyshortcuts="Control+O"
+            title="Add sources (Ctrl+O)"
+            onClick={() => fileInput.current?.click()}
+          >
+            <PlusIcon size={14} aria-hidden="true" />
+            Add sources
+          </button>
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            accept={ACCEPTED_EXTENSIONS.join(",")}
+            onChange={(event) => {
+              uploadFiles(event.target.files);
+              event.target.value = "";
+            }}
+          />
+        </div>
       </div>
 
       {count > 0 && <SemanticSearchBar providers={providers} embedding={embedding} />}
@@ -234,7 +412,7 @@ export function DocumentsTab({ isActive, documents, embedding, providers }: Docu
                   {upload.state === "uploading"
                     ? "Uploading…"
                     : upload.state === "done"
-                      ? "Uploaded"
+                      ? "Added, queued for reading"
                       : upload.message}
                 </span>
               </li>
@@ -248,129 +426,126 @@ export function DocumentsTab({ isActive, documents, embedding, providers }: Docu
         </div>
       )}
 
-      <div className="reference-table-pane">
-        {documents.isLoading && count === 0 ? (
-          <p className="research-empty">Loading documents…</p>
-        ) : count === 0 ? (
-          <button
-            type="button"
-            className="documents-dropzone"
-            disabled={documents.isUploading}
-            onClick={() => fileInput.current?.click()}
-          >
-            <strong>Drop files here or click to upload</strong>
-            <span>
-              Add the papers, notes and sources you are writing from; chat can search them once they are read.
-              PDF, Word (.docx), LaTeX (.tex), Markdown and plain text, up to {MAX_UPLOAD_MEGABYTES} MB each.
-            </span>
-          </button>
-        ) : (
-          <div className="reference-table-scroll">
-            <table className="reference-table documents-table">
-              <thead>
-                <tr>
-                  {COLUMNS.map((column) => (
-                    <th
-                      key={column.key}
-                      className={column.className}
-                      aria-sort={sortKey === column.key ? (ascending ? "ascending" : "descending") : "none"}
+      <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
+
+      <div className={`sources-layout${selected ? " has-preview" : ""}`}>
+        <div className="sources-list-pane">
+          {documents.isLoading && count === 0 ? (
+            <p className="research-empty">Loading sources…</p>
+          ) : count === 0 ? (
+            <button
+              type="button"
+              className="documents-dropzone"
+              onClick={() => fileInput.current?.click()}
+            >
+              <strong>Drop papers here or click to add them</strong>
+              <span>
+                Add the papers, notes and sources you are writing from. Chat can search them once they are read,
+                and you can check every page it reads.
+              </span>
+              <span className="documents-dropzone-meta">
+                PDF, Word (.docx), LaTeX (.tex), Markdown and plain text, up to {MAX_UPLOAD_MEGABYTES} MB each.
+                Files stay on this computer.
+              </span>
+            </button>
+          ) : (
+            <ul className="sources-list" ref={listRef} aria-label="Sources" onKeyDown={onListKeyDown}>
+              {rows.map((document) => {
+                const heading = sourceHeading(document);
+                const status = sourceStatus(document, queuePositions.get(document.id) ?? null);
+                const rate = rates.get(document.id);
+                const left = document.indexStatus === "extracting" && document.pageCount
+                  ? timeLeft(document.pageCount - document.pagesDone, rate ?? null)
+                  : null;
+                const language = document.language ? LANGUAGE_NAMES[document.language] ?? document.language.toUpperCase() : null;
+                const isSelected = document.id === selectedId;
+                const meta = [
+                  // The lead already is the filename when nothing better is known.
+                  heading.lead === document.filename ? null : document.filename,
+                  language,
+                  document.pageCount && document.indexStatus === "ready"
+                    ? `${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`
+                    : null,
+                ].filter(Boolean).join(" · ");
+                return (
+                  <li key={document.id}>
+                    <button
+                      type="button"
+                      className={`source-row${isSelected ? " is-selected" : ""}`}
+                      data-source-id={document.id}
+                      aria-current={isSelected ? "true" : undefined}
+                      onClick={() => {
+                        setSelectedId(isSelected ? null : document.id);
+                        setTarget(null);
+                      }}
                     >
-                      <button type="button" onClick={() => toggleSort(column.key)}>
-                        {column.label}
-                        <span className="sort-indicator" aria-hidden="true">
-                          {sortKey === column.key ? (ascending ? "▲" : "▼") : ""}
+                      <span className="source-row-lead"><BreakableName text={heading.lead} /></span>
+                      <span className={`source-status source-status--${status.tone}`}>
+                        <StatusGlyph tone={status.tone} />
+                        <span>{status.label}</span>
+                      </span>
+                      {heading.title && <span className="source-row-title">{heading.title}</span>}
+                      <span className="source-row-meta">{meta}</span>
+                      {status.progress !== null && (
+                        <span className="source-progress" aria-hidden="true">
+                          <span style={{ transform: `scaleX(${Math.max(0.02, status.progress)})` }} />
                         </span>
-                      </button>
-                    </th>
-                  ))}
-                  <th className="col-actions"><span className="sr-only">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((document) => {
-                  const isPending = documents.pendingIds.has(document.id);
-                  const isConfirming = confirmingId === document.id;
-                  const status = indexStatusLabel(document);
-                  const canRetry = document.indexStatus === "failed" || isFlattened(document);
-                  return (
-                    <tr key={document.id}>
-                      <td className="col-name" title={document.filename}>{document.filename}</td>
-                      <td className="col-type">{document.extension.toUpperCase()}</td>
-                      <td
-                        className={`col-status documents-status documents-status--${document.indexStatus}${isFlattened(document) ? " documents-status--flattened" : ""}`}
-                        title={status.detail}
-                      >
-                        <span>{status.text}</span>
-                        {document.indexStatus === "failed" && status.detail && (
-                          <span className="documents-status-detail">{status.detail}</span>
-                        )}
-                      </td>
-                      <td className="col-size">{formatSize(document.sizeBytes)}</td>
-                      <td className="col-added">{formatAdded(document.createdAt)}</td>
-                      <td className="col-actions">
-                        {isConfirming ? (
-                          <span className="documents-row-actions">
-                            <button
-                              className="provider-secondary-button"
-                              type="button"
-                              onClick={() => setConfirmingId(null)}
-                            >
-                              Keep
-                            </button>
-                            <button
-                              className="provider-danger-button"
-                              type="button"
-                              disabled={isPending}
-                              onClick={() => {
-                                setConfirmingId(null);
-                                void documents.remove(document);
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </span>
-                        ) : (
-                          <span className="documents-row-actions">
-                            {canRetry && (
-                              <button
-                                className="provider-secondary-button"
-                                type="button"
-                                disabled={isPending}
-                                aria-label={`Read ${document.filename} again`}
-                                onClick={() => void documents.reindex(document)}
-                              >
-                                Retry
-                              </button>
-                            )}
-                            <button
-                              className="provider-danger-button"
-                              type="button"
-                              disabled={isPending}
-                              aria-label={`Delete ${document.filename}`}
-                              onClick={() => setConfirmingId(document.id)}
-                            >
-                              Delete
-                            </button>
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-                {rows.length === 0 && (
-                  <tr className="reference-no-match">
-                    <td colSpan={COLUMNS.length + 1}>No documents match “{query}”.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                      )}
+                      {left && <span className="source-row-note">{left}</span>}
+                      {document.indexStatus === "failed" && (
+                        <span className="source-row-note source-row-note--failed">{failureHelp(document)}</span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+              {rows.length === 0 && (
+                <li className="sources-no-match">
+                  No sources match{query.trim() ? ` “${query.trim()}”` : " this filter"}.{" "}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery("");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    Show all
+                  </button>
+                </li>
+              )}
+            </ul>
+          )}
+        </div>
+
+        {selected && (
+          <SourcePreview
+            key={selected.id}
+            api={api}
+            projectId={projectId}
+            document={selected}
+            targetPage={target}
+            isBusy={documents.pendingIds.has(selected.id)}
+            onClose={closePreview}
+            onReindex={() => void documents.reindex(selected)}
+            onDelete={() => {
+              setSelectedId(null);
+              documents.remove(selected);
+            }}
+            onSaveDetails={(details) => documents.updateDetails(selected, details)}
+          />
         )}
       </div>
 
+      {removing && (
+        <div className="sources-undo" role="status">
+          <span>Deleted {sourceCitation(removing)}.</span>
+          <button type="button" onClick={documents.undoRemove}>Undo</button>
+        </div>
+      )}
+
       {isDragging && (
         <div className="documents-drop-overlay" aria-hidden="true">
-          <p>Drop to upload</p>
+          <p>Drop to add sources</p>
         </div>
       )}
     </div>

@@ -6,6 +6,8 @@ export interface ProviderOption {
   id: number;
   name: string;
   detail: string;
+  /** Runs on this computer (Ollama); nothing sent to it leaves the machine. */
+  local?: boolean;
 }
 
 interface ModelSelectorProps {

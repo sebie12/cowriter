@@ -43,6 +43,7 @@ from backend.services.document_store import DocumentStore
 from backend.services.document_tools import document_tools, has_documents, has_semantic_search
 from backend.documents.embeddings import Embedder, EmbeddingIndexer, SemanticSearch
 from backend.documents.indexer import DocumentIndexer
+from backend.documents.search import KeywordSearch
 from backend.services.project_suggestions import ProjectSuggestionService
 from backend.prompts import SystemPrompts
 from backend.services.chat_service import FollowUp
@@ -72,6 +73,8 @@ migrate.init_app(app, db, compare_type=True, render_as_batch=True)
 # Resolved lazily: the chat service that owns provider connections is created just below.
 embedder = Embedder(lambda connection_id: app.extensions["chat_service"].embedder_for_connection(connection_id))
 app.extensions["semantic_search"] = SemanticSearch(embedder)
+# One keyword index cache shared by the chat tools and the Documents tab's per-source search.
+app.extensions["keyword_search"] = KeywordSearch()
 app.extensions["chat_service"] = ChatService(
     connection_lookup=lambda connection_id: db.session.get(ProviderConnection, connection_id),
     credential_store=CredentialStore(),
@@ -82,7 +85,9 @@ app.extensions["chat_service"] = ChatService(
         update_project_settings_tool(),
         save_memory_tool(),
         *document_tools(
-            lambda: app.extensions["document_store"], semantic=app.extensions["semantic_search"]
+            lambda: app.extensions["document_store"],
+            search=app.extensions["keyword_search"],
+            semantic=app.extensions["semantic_search"],
         ),
     ],
     history_loader=lambda project_id: ChatHistoryService().timeline(project_id),
@@ -161,5 +166,6 @@ if __name__ == "__main__":
     # With the debug reloader only the child process (WERKZEUG_RUN_MAIN) serves requests.
     if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
         app.extensions["document_indexer"].resume_pending()
+        app.extensions["document_indexer"].fill_missing_details()
         app.extensions["embedding_indexer"].resume_all()
     app.run(host="127.0.0.1", port=5000, debug=True)

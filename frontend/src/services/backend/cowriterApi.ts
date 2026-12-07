@@ -18,6 +18,8 @@ import type {
   ProjectContextValue,
   PromptSection,
   DocumentEmbeddingStatus,
+  DocumentPage,
+  DocumentSearchHit,
   DocumentIndexStatus,
   EmbeddingState,
   ProjectDocument,
@@ -346,7 +348,44 @@ function normalizeDocument(value: unknown): ProjectDocument {
     extraction: typeof value.extraction === "string" ? value.extraction : null,
     pagesDone: optionalInteger(value.pages_done) ?? 0,
     pageCount: optionalInteger(value.page_count),
+    title: optionalString(value.title),
+    authors: Array.isArray(value.authors)
+      ? value.authors.filter((name): name is string => typeof name === "string" && name.trim() !== "")
+      : [],
+    year: optionalInteger(value.year),
+    language: optionalString(value.language),
+    detailsSource: value.details_source === "file" || value.details_source === "user" ? value.details_source : null,
   };
+}
+
+function normalizePages(value: unknown): DocumentPage[] {
+  if (!isRecord(value) || !Array.isArray(value.pages)) {
+    throw new Error("Backend returned invalid pages.");
+  }
+  return value.pages.flatMap((page): DocumentPage[] => (
+    isRecord(page) && typeof page.number === "number" && typeof page.text === "string"
+      ? [{ number: page.number, text: page.text }]
+      : []
+  ));
+}
+
+function normalizeSearchHits(value: unknown): DocumentSearchHit[] {
+  if (!isRecord(value) || !Array.isArray(value.results)) {
+    throw new Error("Backend returned invalid search results.");
+  }
+  return value.results.flatMap((hit): DocumentSearchHit[] => {
+    if (!isRecord(hit) || typeof hit.text !== "string") {
+      return [];
+    }
+    const pages = typeof hit.pages === "string" ? hit.pages : String(hit.pages ?? "1");
+    return [{
+      kind: typeof hit.kind === "string" ? hit.kind : "text",
+      pages,
+      firstPage: Number.parseInt(pages, 10) || 1,
+      text: hit.text,
+      offset: optionalInteger(hit.offset) ?? 0,
+    }];
+  });
 }
 
 const EMBEDDING_STATES: readonly EmbeddingState[] = ["off", "embedding", "ready", "failed"];
@@ -613,6 +652,34 @@ export const cowriterApi: CowriterApi = {
     await request(
       `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}`,
       { method: "DELETE", signal },
+    );
+  },
+
+  async updateDocumentDetails(projectId, documentId, details, signal) {
+    return normalizeDocument(await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}/details`,
+      { method: "PUT", signal, body: JSON.stringify(details) },
+    ));
+  },
+
+  async getDocumentPages(projectId, documentId, signal) {
+    return normalizePages(await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}/pages`,
+      { signal },
+    ));
+  },
+
+  async searchDocument(projectId, documentId, query, signal) {
+    return normalizeSearchHits(await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}/search?q=${encodeURIComponent(query)}`,
+      { signal },
+    ));
+  },
+
+  async openDocument(projectId, documentId, signal) {
+    await request(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(documentId)}/open`,
+      { method: "POST", signal },
     );
   },
 
