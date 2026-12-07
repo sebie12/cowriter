@@ -1,3 +1,4 @@
+import { MAX_TITLE_LENGTH } from "./projectLimits";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import type { ProjectFilesystemService } from "../../services/projectFilesystem";
 import type {
@@ -117,7 +118,7 @@ export function ProjectModal({
         controller.signal,
       );
       if (suggestion.title) {
-        setName(suggestion.title.slice(0, 100));
+        setName(suggestion.title.slice(0, MAX_TITLE_LENGTH));
       }
       // Only fill what the model gave; additional instructions always stay the user's.
       const filled = Object.fromEntries(
@@ -197,7 +198,7 @@ export function ProjectModal({
             <input
               ref={nameInputRef}
               value={name}
-              maxLength={100}
+              maxLength={MAX_TITLE_LENGTH}
               readOnly={busy}
               placeholder="Research Essay"
               aria-invalid={status === "error" && !name.trim() ? true : undefined}

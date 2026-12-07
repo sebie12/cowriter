@@ -7,6 +7,7 @@ from flask import Flask
 
 from backend.blueprints.projects import projects_bp
 from backend.database import db
+from backend.services.project_settings import MAX_TITLE_LENGTH
 from backend.llm.contracts import ChatResult, LLMError
 from backend.services.project_suggestions import (
     SUGGESTION_SCHEMA,
@@ -56,7 +57,7 @@ class ParseSuggestionTests(unittest.TestCase):
         self.assertNotIn("additional_instructions", suggestion)
 
     def test_drops_invalid_values_and_long_titles(self):
-        suggestion = parse_suggestion(json.dumps({"title": "x" * 101, "tone": "Angry", "language": "English"}))
+        suggestion = parse_suggestion(json.dumps({"title": "x" * (MAX_TITLE_LENGTH + 1), "tone": "Angry", "language": "English"}))
         self.assertIsNone(suggestion["title"])
         self.assertIsNone(suggestion["tone"])
         self.assertEqual(suggestion["language"], "English")

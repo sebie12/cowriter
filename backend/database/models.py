@@ -94,8 +94,8 @@ class Project(db.Model):
     __tablename__ = "projects"
 
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(100), nullable=False, unique=True)
-    description = db.Column(db.String(255), nullable=True)
+    name = db.Column(db.String(200), nullable=False, unique=True)
+    description = db.Column(db.Text, nullable=True)
     path = db.Column(db.String(255), nullable=True, unique=True)
     language = db.Column(db.String(10), nullable=True, default="en")
     # Structured writing settings; `description` is the prose rendered from them.

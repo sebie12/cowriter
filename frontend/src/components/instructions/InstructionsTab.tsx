@@ -5,7 +5,7 @@ import { DEFAULT_PROJECT_CONTEXT, ProjectContextFields } from "../projects/Proje
 import { ChevronDownIcon, ChevronRightIcon } from "../ui/Icons";
 
 // Mirror MAX_TITLE_LENGTH / MAX_PROMPT_SECTION_LENGTH in backend/services/project_settings.py.
-const MAX_TITLE_LENGTH = 100;
+const MAX_TITLE_LENGTH = 200;
 const MAX_SECTION_LENGTH = 8000;
 
 function sameSettings(first: ProjectContextValue, second: ProjectContextValue) {

@@ -1,3 +1,4 @@
+import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH } from "./projectLimits";
 import type { ProjectContextValue } from "../../types";
 
 export type { ProjectContextValue };
@@ -111,7 +112,7 @@ export function ProjectContextFields({
         <textarea
           value={value.additionalInstructions}
           rows={3}
-          maxLength={110}
+          maxLength={MAX_ADDITIONAL_INSTRUCTIONS_LENGTH}
           placeholder="Citation expectations, structural preferences, or other writing rules"
           onChange={(event) => onChange({ ...value, additionalInstructions: event.target.value })}
         />

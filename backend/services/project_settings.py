@@ -27,9 +27,10 @@ DEFAULT_SETTINGS = {
     "essay_type": "Argumentative",
     "additional_instructions": None,
 }
-MAX_TITLE_LENGTH = 100
-MAX_ADDITIONAL_INSTRUCTIONS_LENGTH = 110
-MAX_DESCRIPTION_LENGTH = 255
+# Thesis titles with a subtitle often pass 100 characters; instructions are a paragraph, not a line.
+MAX_TITLE_LENGTH = 200
+MAX_ADDITIONAL_INSTRUCTIONS_LENGTH = 1000
+MAX_DESCRIPTION_LENGTH = 1500
 MAX_PROMPT_SECTION_LENGTH = 8000
 
 
