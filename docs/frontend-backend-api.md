@@ -221,17 +221,23 @@ GET    /api/projects/:projectId/documents
 POST   /api/projects/:projectId/documents
 POST   /api/projects/:projectId/documents/:documentId/reindex
 DELETE /api/projects/:projectId/documents/:documentId
+PUT    /api/projects/:projectId/documents/:documentId/details
+GET    /api/projects/:projectId/documents/:documentId/pages
+GET    /api/projects/:projectId/documents/:documentId/search?q=
+POST   /api/projects/:projectId/documents/:documentId/open
 GET    /api/projects/:projectId/documents/embedding
 PUT    /api/projects/:projectId/documents/embedding
 ```
 
 Source files the user uploads to a project (papers, notes). After upload, a background indexer extracts each document's text and splits it into chunks that the chat model searches with the `list_documents`, `find_in_documents` and `read_document` tools, plus `search_documents` when the project has an embedding model (see "Document indexing" and "Semantic search" below).
 
-A document is `{ "id", "project_id", "filename", "extension", "content_type", "size_bytes", "sha256", "index_status", "index_error", "extraction", "pages_done", "page_count", "indexed_at", "created_at" }`. `filename` is the client's file name reduced to a display base name. `extension` is lower-case and has no dot. Indexing fields:
+A document is `{ "id", "project_id", "filename", "extension", "content_type", "size_bytes", "sha256", "index_status", "index_error", "extraction", "pages_done", "page_count", "indexed_at", "created_at", "title", "authors", "year", "language", "details_source" }`. `filename` is the client's file name reduced to a display base name. `extension` is lower-case and has no dot. Indexing fields:
 - `index_status`: `pending` (queued), `extracting`, `ready` (searchable) or `failed`.
 - `index_error`: why indexing failed, readable by the user; `null` otherwise.
 - `pages_done` / `page_count`: progress while extracting, then the page count (1 for formats without pages).
 - `extraction`: how the text was obtained: `layout-ocr` (PDF layout plus the OCR model for tables, formulas and scanned regions), `layout` or `text-layer` (PDF read without the OCR model; tables and formulas may be flattened), `pandoc` (Word, LaTeX) or `raw` (Markdown, text, malformed LaTeX).
+
+- Source details: `title`, `authors` (list of names), `year` and `language` (`en`, `pt`, `es`, … or `null`). They are read from the file when it is indexed, without a model (`documents/metadata.py`): PDF info fields and the first page's heading and byline, LaTeX `\title`/`\author`/`\date`, Word `docProps/core.xml`, and the language from stopword counts. `details_source` is `file` when they were read, `user` once the user has edited them (re-indexing then leaves them alone), or `null` before reading. Ready documents without details are filled from their stored text at startup.
 
 The client polls the list while any document is `pending` or `extracting`.
 
@@ -242,7 +248,15 @@ The client polls the list while any document is `pending` or `extracting`.
 
 `POST .../reindex` queues the document's extraction again (e.g. after a failure, or after pulling the OCR model) and returns `202` with the document, now `pending`. `409` while it is `extracting`, `404` if it belongs to another project.
 
-`DELETE` returns `204`, or `404` if the document belongs to another project. It also deletes the document's chunks and extracted text.
+`DELETE` returns `204`, or `404` if the document belongs to another project. It also deletes the document's chunks and extracted text. The Documents tab waits 8 seconds before sending it so the user can undo.
+
+`PUT .../details` takes any of `{ "title", "authors", "year", "language" }` (title up to 300 characters, up to 30 authors of up to 120, year from 1000 to next year, language a 2–3 letter code, `null` clears a field), marks the details as the user's and returns the document. `400` for invalid values.
+
+`GET .../pages` returns the extracted text split at its pages: `{ "document_id", "pages": [{ "number", "text" }] }` (Markdown, with tables and TeX math). `409` while the document isn't `ready`.
+
+`GET .../search?q=` searches one document with the same keyword search the chat uses: `{ "results": [ { "document_id", "filename", "pages", "kind", "offset", "text" } ], "exact" }` (`pages` is `"4"` or `"4-5"`), at most 20. `400` for an empty query, `409` while the document isn't `ready`.
+
+`POST .../open` opens the stored file in the system's default app (`services/file_opener.py`: `xdg-open`, `open` or `os.startfile`) and returns `204`, or `409` with `{ "error" }` when it can't. Tests replace the opener through `app.extensions["file_opener"]`.
 
 Files are stored at `<documents dir>/<project_id>/<uuid><ext>`, with the extracted Markdown text beside them as `<uuid>.extracted.md`. The documents dir defaults to `<repo>/instance/documents/` and can be overridden with `COWRITER_DOCUMENTS_DIR`. The client's file name is never used on disk. Deleting a document removes its file, and deleting a project removes its documents and its folder.
 

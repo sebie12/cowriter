@@ -653,8 +653,10 @@ export default function App({ api }: { api: CowriterApi }) {
           id: connection.id,
           name: providerState.providers.find((provider) => provider.id === connection.providerId)?.name ?? connection.providerId,
           detail: connection.accountLabel,
+          local: connection.providerId === "ollama",
         }))}
         activeProviderId={activeConnectionId}
+        onSelectView={setActiveView}
         models={models}
         selectedModelId={selectedModelId}
         isModelsLoading={isModelsLoading}

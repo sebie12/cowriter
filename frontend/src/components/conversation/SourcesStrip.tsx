@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import type { ToolCall } from "../../types";
 import { ChevronDownIcon, ChevronRightIcon } from "../ui/Icons";
 import { IconSwap } from "../ui/IconSwap";
-import { SourceCards, sourceResult, type CardKind, type SourceResult } from "./SourceCards";
+import { SourceCards, sourceResult, useSourceName, type CardKind, type SourceResult } from "./SourceCards";
 
 const DISCLOSURE_ICONS = { closed: <ChevronRightIcon size={14} />, open: <ChevronDownIcon size={14} /> };
 
@@ -36,13 +36,17 @@ function dedupedResults(toolCalls: ToolCall[]): SourceResult[] {
   });
 }
 
-function summary(results: SourceResult[]): { counts: string; files: string } {
+function summary(
+  results: SourceResult[],
+  nameOf: (documentId: number | null, filename: string) => string,
+): { counts: string; files: string } {
   const counts = new Map<CardKind, number>();
   const files: string[] = [];
   for (const card of results.flatMap((result) => result.cards)) {
     counts.set(card.kind, (counts.get(card.kind) ?? 0) + 1);
-    if (!files.includes(card.filename)) {
-      files.push(card.filename);
+    const name = nameOf(card.documentId, card.filename);
+    if (!files.includes(name)) {
+      files.push(name);
     }
   }
   const order: CardKind[] = ["passage", "reading", "table", "formula"];
@@ -63,11 +67,12 @@ function summary(results: SourceResult[]): { counts: string; files: string } {
 export function SourcesStrip({ toolCalls }: { toolCalls: ToolCall[] }) {
   const [open, setOpen] = useState(false);
   const panelId = `sources-${useId().replace(/:/g, "")}`;
+  const nameOf = useSourceName();
   const results = dedupedResults(toolCalls);
   if (results.length === 0) {
     return null;
   }
-  const { counts, files } = summary(results);
+  const { counts, files } = summary(results, nameOf);
 
   return (
     <section className="sources-strip" data-open={open}>

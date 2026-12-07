@@ -2,7 +2,10 @@ import type {
   ChatRequest,
   ConversationStats,
   CreateProjectInput,
+  DocumentDetailsInput,
   DocumentEmbeddingStatus,
+  DocumentPage,
+  DocumentSearchHit,
   DraftDocument,
   Project,
   Memory,
@@ -50,6 +53,19 @@ export interface CowriterApi {
   /** Queues a document's text extraction again, e.g. after a failure. */
   reindexDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<ProjectDocument>;
   deleteDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<void>;
+  /** Saves the student's own title, authors, year or language for a source. */
+  updateDocumentDetails(
+    projectId: string,
+    documentId: number,
+    details: DocumentDetailsInput,
+    signal?: AbortSignal,
+  ): Promise<ProjectDocument>;
+  /** A read document's extracted text, page by page. */
+  getDocumentPages(projectId: string, documentId: number, signal?: AbortSignal): Promise<DocumentPage[]>;
+  /** Searches one source by its words, the way chat's find_in_documents does. */
+  searchDocument(projectId: string, documentId: number, query: string, signal?: AbortSignal): Promise<DocumentSearchHit[]>;
+  /** Opens the uploaded file in the computer's own viewer. */
+  openDocument(projectId: string, documentId: number, signal?: AbortSignal): Promise<void>;
   /** The project's embedding model for semantic document search, and how far embedding got. */
   getDocumentEmbedding(projectId: string, signal?: AbortSignal): Promise<DocumentEmbeddingStatus>;
   /** Picks the embedding model (null turns semantic search off); saving it again retries. */

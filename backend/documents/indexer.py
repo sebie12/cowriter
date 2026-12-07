@@ -16,6 +16,7 @@ from backend.database import ChunkEmbedding, Document, DocumentChunk, ProviderCo
 from backend.documents.chunking import chunk_markdown
 from backend.documents.extract import Extraction, ExtractionError, extract_document
 from backend.documents.layout import LayoutClient
+from backend.documents.metadata import read_details
 from backend.documents.vision import DEFAULT_OLLAMA_URL, VisionRecognizer
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,45 @@ class DocumentIndexer:
         for document_id in ids:
             self.enqueue(document_id)
         return len(ids)
+
+    def fill_missing_details(self) -> int:
+        """Read title, authors, year and language for indexed documents that have none yet.
+
+        Uses the saved extracted text, so nothing is extracted again.
+        """
+        count = 0
+        with self.app.app_context():
+            documents = Document.query.filter(
+                Document.index_status == STATUS_READY, Document.details_source.is_(None)
+            ).all()
+            for document in documents:
+                try:
+                    text = self.store.read_text(document.project_id, document.stored_name)
+                except OSError:
+                    continue
+                self._read_details(document, text)
+                count += 1
+            db.session.commit()
+        return count
+
+    def _read_details(self, document: Document, text: str) -> None:
+        """Guess the source's details from the file; the student's own edits are kept."""
+        if document.details_source == "user":
+            return
+        try:
+            details = read_details(
+                self.store.path_for(document.project_id, document.stored_name),
+                document.extension,
+                text,
+            )
+        except Exception:
+            logger.exception("Reading the details of document %s failed", document.id)
+            return
+        document.title = details.title
+        document.authors = details.authors
+        document.year = details.year
+        document.language = details.language
+        document.details_source = "file"
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block until the queue is empty (for tests and scripts)."""
@@ -203,6 +243,7 @@ class DocumentIndexer:
             document.pages_done = extraction.page_count
             document.page_starts = extraction.page_starts
             document.indexed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            self._read_details(document, extraction.text)
             db.session.commit()
         if self.on_ready is not None:
             try:

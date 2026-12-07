@@ -376,6 +376,15 @@ class Document(db.Model):
     page_starts = db.Column(db.JSON, nullable=True)
     indexed_at = db.Column(db.DateTime, nullable=True)
 
+    # Bibliographic details shown in the sources list (backend/documents/metadata.py).
+    # details_source: "file" while they are guesses read from the file, "user" once edited;
+    # None until the document has been read.
+    title = db.Column(db.String(300), nullable=True)
+    authors = db.Column(db.JSON, nullable=True)
+    year = db.Column(db.Integer, nullable=True)
+    language = db.Column(db.String(8), nullable=True)
+    details_source = db.Column(db.String(10), nullable=True)
+
     # Not passive: the ORM deletes them with the document (the ON DELETE CASCADE covers bulk deletes).
     chunks = db.relationship(
         "DocumentChunk",
@@ -413,6 +422,11 @@ class Document(db.Model):
             "page_count": self.page_count,
             "indexed_at": _isoformat(self.indexed_at),
             "created_at": _isoformat(self.created_at),
+            "title": self.title,
+            "authors": list(self.authors or []),
+            "year": self.year,
+            "language": self.language,
+            "details_source": self.details_source,
         }
 
 

@@ -199,6 +199,37 @@ export interface ProjectDocument {
   extraction: string | null;
   pagesDone: number;
   pageCount: number | null;
+  /** Bibliographic details: guesses read from the file ("file") until the student edits them ("user"). */
+  title: string | null;
+  authors: string[];
+  year: number | null;
+  /** Language code such as "pt", or null when it couldn't be told. */
+  language: string | null;
+  detailsSource: "file" | "user" | null;
+}
+
+/** The fields of a source's details the student can edit; absent fields stay as they are. */
+export interface DocumentDetailsInput {
+  title?: string | null;
+  authors?: string[];
+  year?: number | null;
+  language?: string | null;
+}
+
+/** One page of a document's extracted text, as chat's tools read it. */
+export interface DocumentPage {
+  number: number;
+  text: string;
+}
+
+/** A passage found inside one source. */
+export interface DocumentSearchHit {
+  kind: string;
+  /** "3" or "3-4". */
+  pages: string;
+  firstPage: number;
+  text: string;
+  offset: number;
 }
 
 export type DocumentIndexStatus = "pending" | "extracting" | "ready" | "failed";
