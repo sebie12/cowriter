@@ -14,9 +14,6 @@ export function PanelIcon(props: IconProps) {
   return <Icon {...props}><rect x="1.5" y="2" width="13" height="12" rx="2" stroke="currentColor" /><path d="M5.5 2v12" stroke="currentColor" /></Icon>;
 }
 
-export function NewChatIcon(props: IconProps) {
-  return <Icon {...props}><path d="M3 2.5h7.5A2.5 2.5 0 0 1 13 5v4a2.5 2.5 0 0 1-2.5 2.5H7L3.5 14v-2.5H3A2 2 0 0 1 1 9.5v-5a2 2 0 0 1 2-2Z" stroke="currentColor" /><path d="M7 5v4M5 7h4" stroke="currentColor" strokeLinecap="round" /></Icon>;
-}
 
 export function PlusIcon(props: IconProps) {
   return <Icon {...props}><path d="M8 3v10M3 8h10" stroke="currentColor" strokeLinecap="round" /></Icon>;
@@ -82,13 +79,7 @@ export function PenIcon(props: IconProps) {
   return <Icon {...props}><path d="M10.5 2.5 13.5 5.5 5.5 13.5H2.5v-3l8-8Z" stroke="currentColor" strokeLinejoin="round" /><path d="m9 4 3 3" stroke="currentColor" /></Icon>;
 }
 
-export function SlidersIcon(props: IconProps) {
-  return <Icon {...props}><path d="M2.5 4h6M11.5 4h2M2.5 8h2M7.5 8h6M2.5 12h7M12.5 12h1" stroke="currentColor" strokeLinecap="round" /><circle cx="10" cy="4" r="1.5" stroke="currentColor" /><circle cx="6" cy="8" r="1.5" stroke="currentColor" /><circle cx="11" cy="12" r="1.5" stroke="currentColor" /></Icon>;
-}
 
-export function MemoryIcon(props: IconProps) {
-  return <Icon {...props}><path d="M4 1.5h8a1 1 0 0 1 1 1V14l-5-3-5 3V2.5a1 1 0 0 1 1-1Z" stroke="currentColor" strokeLinejoin="round" /><path d="M6 5h4M6 7.5h2.5" stroke="currentColor" strokeLinecap="round" /></Icon>;
-}
 
 export function ChatIcon(props: IconProps) {
   return <Icon {...props}><path d="M3 2.5h10A1.5 1.5 0 0 1 14.5 4v6a1.5 1.5 0 0 1-1.5 1.5H7.5L4 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z" stroke="currentColor" strokeLinejoin="round" /></Icon>;
@@ -96,4 +87,41 @@ export function ChatIcon(props: IconProps) {
 
 export function StatsIcon(props: IconProps) {
   return <Icon {...props}><path d="M2.5 13.5h11" stroke="currentColor" strokeLinecap="round" /><path d="M4.5 11V8M8 11V4M11.5 11V6.5" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
+export function FolderPlusIcon(props: IconProps) {
+  return <Icon {...props}><path d="M1.5 4.5A1.5 1.5 0 0 1 3 3h3l1.5 1.5H13A1.5 1.5 0 0 1 14.5 6v6A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12V4.5Z" stroke="currentColor" strokeLinejoin="round" /><path d="M8 7v4M6 9h4" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
+/** A clipboard with lines: the project's brief for the chat and proofreader. */
+export function BriefIcon(props: IconProps) {
+  return <Icon {...props}><path d="M5.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8.5A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5V4A1.5 1.5 0 0 0 12 2.5h-1.5" stroke="currentColor" strokeLinejoin="round" /><rect x="5.5" y="1.5" width="5" height="2.5" rx="0.75" stroke="currentColor" /><path d="M5.5 7h5M5.5 9.5h5M5.5 12h3" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
+/** A spiral notebook: what the assistant has noted about the project. */
+export function NotebookIcon(props: IconProps) {
+  return <Icon {...props}><rect x="3.5" y="1.5" width="10" height="13" rx="1.5" stroke="currentColor" /><path d="M2 4.5h3M2 8h3M2 11.5h3" stroke="currentColor" strokeLinecap="round" /><path d="M7.5 5h3.5M7.5 7.5h3.5" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
+/** Stacked sheets: the project switcher in the collapsed sidebar. */
+export function ProjectsIcon(props: IconProps) {
+  return <Icon {...props}><rect x="2" y="4.5" width="10" height="9.5" rx="1.5" stroke="currentColor" /><path d="M4.5 2h8A1.5 1.5 0 0 1 14 3.5V11" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
+export function ChevronUpDownIcon(props: IconProps) {
+  return <Icon {...props}><path d="m5 6 3-3 3 3M5 10l3 3 3-3" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" /></Icon>;
+}
+
+export function HelpIcon(props: IconProps) {
+  return <Icon {...props}><circle cx="8" cy="8" r="6.5" stroke="currentColor" /><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.75c-.5.22-.8.6-.8 1.15v.4" stroke="currentColor" strokeLinecap="round" /><circle cx="8" cy="11.6" r="0.8" fill="currentColor" /></Icon>;
+}
+
+/** A laptop: the chat model runs on this computer. */
+export function LocalIcon(props: IconProps) {
+  return <Icon {...props}><rect x="3" y="3" width="10" height="7.5" rx="1" stroke="currentColor" /><path d="M1.5 13h13" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
+/** A cloud: the chat model is an online service. */
+export function CloudIcon(props: IconProps) {
+  return <Icon {...props}><path d="M4.5 12.5a3 3 0 0 1-.4-5.97A4 4 0 0 1 11.8 6 2.75 2.75 0 0 1 11.75 12.5H4.5Z" stroke="currentColor" strokeLinejoin="round" /></Icon>;
 }

@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Landing } from "./components/Landing";
 import { ProjectModal } from "./components/projects/ProjectModal";
 import { SettingsModal } from "./components/settings/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, type TabStatus } from "./components/Sidebar";
+import { SIDEBAR_TEXT } from "./components/sidebar/sidebarText";
 import { Workspace } from "./components/Workspace";
 import { WindowControls } from "./components/ui/WindowControls";
-import type { ProjectView } from "./components/projectViews";
+import { PROJECT_VIEWS, type ProjectView } from "./components/projectViews";
 import { useProviders } from "./hooks/useProviders";
 import { useConversationStats } from "./hooks/useConversationStats";
 import type { SettingsSection } from "./components/settings/SettingsSidebar";
@@ -16,6 +17,8 @@ import type { ConversationItem, CreateProjectInput, DraftDocument, Message, Proj
 import type { ProviderModel } from "./types/providers";
 import { createId } from "./utils/ids";
 import { useAppZoom } from "./hooks/useAppZoom";
+import { isIndexing, useDocuments } from "./hooks/useDocuments";
+import { useSidebarCollapse } from "./hooks/useSidebarCollapse";
 
 const CHAT_PREFERENCES_KEY = "cowriter.chat-preferences.v1";
 const DRAFT_SAVE_DELAY_MS = 800;
@@ -92,7 +95,7 @@ export default function App({ api }: { api: CowriterApi }) {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("model-providers");
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const sidebar = useSidebarCollapse();
   const [isSending, setIsSending] = useState(false);
   const [sendingProjectId, setSendingProjectId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,17 +112,13 @@ export default function App({ api }: { api: CowriterApi }) {
   const isSendingRef = useRef(false);
   const chatControllerRef = useRef<AbortController | null>(null);
   const providerState = useProviders(api);
-  const collapseSidebarOnNarrowScreen = () => {
-    if (window.matchMedia("(max-width: 720px)").matches) {
-      setSidebarCollapsed(true);
-    }
-  };
-
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
   const chatStats = useConversationStats(api, selectedProject?.id ?? null);
+  // Loaded here rather than in the Documents tab, so the sidebar can show reading and failures from any tab.
+  const documents = useDocuments(api, selectedProject?.id ?? null);
   const chatProviderIds = new Set(
     providerState.providers
       .filter((provider) => provider.chatSupported)
@@ -348,6 +347,8 @@ export default function App({ api }: { api: CowriterApi }) {
           writingContext: updated.writingContext,
           settings: updated.settings,
           promptOverrides: updated.promptOverrides,
+          path: updated.path,
+          pathMissing: updated.pathMissing,
           updatedAt: updated.updatedAt,
         }
       : project));
@@ -491,14 +492,12 @@ export default function App({ api }: { api: CowriterApi }) {
     setProjects((currentProjects) => [project, ...currentProjects]);
     setProjectsError(null);
     setSelectedProjectId(project.id);
-    collapseSidebarOnNarrowScreen();
     setIsSettingsOpen(false);
     setError(null);
   };
 
   const handleSelectProject = (projectId: string) => {
     setSelectedProjectId(projectId);
-    collapseSidebarOnNarrowScreen();
     setIsSettingsOpen(false);
     setIsProjectModalOpen(false);
     setError(null);
@@ -609,6 +608,68 @@ export default function App({ api }: { api: CowriterApi }) {
     setError(null);
   };
 
+  const handleLocateFolder = async () => {
+    if (!selectedProject) {
+      return;
+    }
+    try {
+      const folder = await projectFilesystemService.selectDirectory();
+      if (folder) {
+        handleProjectUpdated(await api.updateProject(selectedProject.id, { path: folder }));
+      }
+    } catch (locateError) {
+      setError(locateError instanceof Error ? locateError.message : "Could not change the project's folder.");
+    }
+  };
+
+  const isThinking = isSending && sendingProjectId === selectedProject?.id;
+  const readingCount = documents.documents.filter(isIndexing).length
+    + documents.uploads.filter((upload) => upload.state === "uploading").length;
+  const failedCount = documents.documents.filter((document) => document.indexStatus === "failed").length;
+  const tabStatus: Partial<Record<ProjectView, TabStatus>> = {};
+  if (readingCount > 0) {
+    tabStatus.documents = { tone: "running", count: readingCount, label: SIDEBAR_TEXT.reading(readingCount) };
+  } else if (failedCount > 0) {
+    tabStatus.documents = { tone: "failed", count: failedCount, label: SIDEBAR_TEXT.failed(failedCount) };
+  }
+  if (isThinking) {
+    tabStatus.chat = { tone: "running", label: SIDEBAR_TEXT.replying };
+  }
+  const sidebarModel = activeConnection && selectedModelId
+    ? {
+        id: selectedModelId,
+        name: selectedModelId.split("/").pop() || selectedModelId,
+        local: activeConnection.providerId === "ollama",
+      }
+    : null;
+
+  // Ctrl/Cmd+\ shows or hides the sidebar; Ctrl/Cmd+1…5 open a tab. Not while a dialog is open.
+  const shortcutStateRef = useRef({ enabled: false, toggle: sidebar.toggle });
+  shortcutStateRef.current = {
+    enabled: selectedProject !== null && !isSettingsOpen && !isProjectModalOpen,
+    toggle: sidebar.toggle,
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const state = shortcutStateRef.current;
+      if (!state.enabled || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.key === "\\") {
+        event.preventDefault();
+        state.toggle();
+        return;
+      }
+      const index = Number(event.key) - 1;
+      if (Number.isInteger(index) && index >= 0 && index < PROJECT_VIEWS.length) {
+        event.preventDefault();
+        setActiveView(PROJECT_VIEWS[index].id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const proofreadTarget = activeConnection && selectedModelId && !isModelsLoading
     ? { connectionId: activeConnection.id, provider: activeConnection.providerId, model: selectedModelId }
     : null;
@@ -629,25 +690,33 @@ export default function App({ api }: { api: CowriterApi }) {
       ) : (
       <>
       <Sidebar
-        collapsed={sidebarCollapsed}
+        collapsed={sidebar.collapsed}
         project={selectedProject}
+        recentProjects={projects.filter((project) => project.id !== selectedProject.id).slice(0, 6)}
         activeView={activeView}
         settingsActive={isSettingsOpen}
+        tabStatus={tabStatus}
+        model={sidebarModel}
+        canLocateFolder={projectFilesystemService.directorySelectionAvailable}
+        onLocateFolder={() => void handleLocateFolder()}
         onNewProject={openNewProject}
-        onClearActiveProject={() => {
+        onShowAllProjects={() => {
           setSelectedProjectId(null);
           setError(null);
         }}
+        onSelectProject={handleSelectProject}
         onOpenSettings={() => openSettings()}
+        onChooseModel={() => openSettings("chat-model")}
         onSelectView={setActiveView}
-        onToggleCollapsed={() => setSidebarCollapsed((collapsed) => !collapsed)}
+        onToggleCollapsed={sidebar.toggle}
       />
       <Workspace
         api={api}
         project={selectedProject}
         activeView={activeView}
         isSending={isSending}
-        isThinking={isSending && sendingProjectId === selectedProject?.id}
+        isThinking={isThinking}
+        documents={documents}
         error={error}
         providers={connectedProviders.map((connection) => ({
           id: connection.id,
