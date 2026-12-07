@@ -46,6 +46,7 @@ interface ProjectResponse {
   name?: unknown;
   description?: unknown;
   path?: unknown;
+  path_missing?: unknown;
   settings?: unknown;
   prompt_overrides?: unknown;
   draft?: unknown;
@@ -220,6 +221,7 @@ function normalizeProject(value: unknown): Project {
     id: String(project.id),
     title: project.name,
     path: project.path,
+    pathMissing: project.path_missing === true,
     writingContext: project.description,
     settings: normalizeProjectSettings(project.settings),
     promptOverrides: normalizePromptOverrides(project.prompt_overrides),
@@ -700,6 +702,9 @@ export const cowriterApi: CowriterApi = {
     }
     if (update.promptOverrides !== undefined) {
       body.prompt_overrides = update.promptOverrides;
+    }
+    if (update.path !== undefined) {
+      body.path = update.path;
     }
     const project = await requestJson<unknown>(
       `/api/projects/${encodeURIComponent(projectId)}`,

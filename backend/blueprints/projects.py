@@ -1,3 +1,4 @@
+import os
 import re
 from datetime import date
 
@@ -33,6 +34,21 @@ def parse_project_description(description):
         return None, None
     settings = parse_settings(description)
     return settings, render_description(settings)
+
+
+def parse_project_folder(path, project_id):
+    """A new folder for an existing project: it must exist and not belong to another project."""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path must be a folder path.")
+    path = path.strip()
+    if len(path) > 255:
+        raise ValueError("path must be 255 characters or fewer.")
+    if not os.path.isdir(path):
+        raise ValueError("That folder doesn't exist.")
+    other = Project.query.filter(Project.path == path, Project.id != project_id).first()
+    if other is not None:
+        raise ValueError("Another project already uses this folder.")
+    return path
 
 
 def parse_project_payload(payload):
@@ -134,14 +150,14 @@ def create_project():
 
 @projects_bp.route("/<int:project_id>", methods=["PUT"], strict_slashes=False)
 def update_project(project_id):
-    """Partial update of the title, writing settings (`description`) and prompt overrides."""
+    """Partial update of the title, writing settings (`description`), prompt overrides and folder (`path`)."""
     project = ProjectService().get_project_by_id(project_id)
     if not project:
         return jsonify({"error": "Project not found."}), 404
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "Request body must be a JSON object."}), 400
-    unknown = set(payload) - {"name", "description", "prompt_overrides"}
+    unknown = set(payload) - {"name", "description", "prompt_overrides", "path"}
     if unknown:
         return jsonify({"error": f"Unknown field: {', '.join(sorted(unknown))}."}), 400
 
@@ -155,9 +171,12 @@ def update_project(project_id):
             if "prompt_overrides" in payload
             else None
         )
+        path = parse_project_folder(payload["path"], project_id) if "path" in payload else None
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
 
+    if path is not None:
+        project.path = path
     if name is not None:
         project.name = name
     if "description" in payload:

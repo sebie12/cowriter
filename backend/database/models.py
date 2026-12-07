@@ -1,4 +1,5 @@
 import bisect
+import os
 
 from sqlalchemy import false
 
@@ -164,6 +165,8 @@ class Project(db.Model):
                 conversation.to_dict() for conversation in self.conversations
             ],
             "path": self.path,
+            # The folder can be moved or deleted outside the app; the sidebar offers to locate it.
+            "path_missing": bool(self.path) and not os.path.isdir(self.path),
             "draft": self.draft,
             "embedding": (
                 {"connection_id": self.embedding_connection_id, "model": self.embedding_model}

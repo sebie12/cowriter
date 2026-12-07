@@ -129,6 +129,7 @@ Response: an array of project objects.
     },
     "prompt_overrides": {},
     "path": "/home/user/thesis",
+    "path_missing": false,
     "conversations": [
       { "id": 3, "project_id": 12, "messages": [], "tool_calls": [], "created_at": "...", "updated_at": "..." }
     ],
@@ -139,7 +140,7 @@ Response: an array of project objects.
 ]
 ```
 
-`settings` holds the structured writing settings and `description` is the prose prompt rendered from them; both, and `path`, may be `null`. `prompt_overrides` maps chat prompt section keys to the project's replacement text (`{}` when the project uses the default prompt). The frontend merges each conversation's `messages` and `tool_calls` into its chat view, ordered by `created_at`.
+`settings` holds the structured writing settings and `description` is the prose prompt rendered from them; both, and `path`, may be `null`. `path_missing` is `true` when the project has a `path` but that folder no longer exists (moved or deleted outside the app). `prompt_overrides` maps chat prompt section keys to the project's replacement text (`{}` when the project uses the default prompt). The frontend merges each conversation's `messages` and `tool_calls` into its chat view, ordered by `created_at`.
 
 ### Delete a project's chat
 
@@ -186,7 +187,7 @@ Response: `201` with the created project object. `400` on validation errors, `40
 PUT /api/projects/:projectId
 ```
 
-Partial update. The request may hold any of `name`, `description` (a settings object like in create, or `null` to clear the settings) and `prompt_overrides` (an object keyed by chat prompt section, or `null` to restore the whole default prompt). `prompt_overrides` replaces the stored overrides. Sections that are blank or equal to the default are dropped, so they follow later changes to the default prompt. Each section is at most 8,000 characters. Everything is validated before anything changes. Response: `200` with the project object; `400` for validation errors or unknown fields, `404` for an unknown project, `409` if another project has the name.
+Partial update. The request may hold any of `name`, `description` (a settings object like in create, or `null` to clear the settings) `prompt_overrides` (an object keyed by chat prompt section, or `null` to restore the whole default prompt) and `path` (a new folder for the project, e.g. after it was moved: it must exist and not belong to another project). `prompt_overrides` replaces the stored overrides. Sections that are blank or equal to the default are dropped, so they follow later changes to the default prompt. Each section is at most 8,000 characters. Everything is validated before anything changes. Response: `200` with the project object; `400` for validation errors or unknown fields, `404` for an unknown project, `409` if another project has the name.
 
 ### Chat prompt sections
 

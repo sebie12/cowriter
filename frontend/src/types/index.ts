@@ -113,12 +113,16 @@ export interface ProjectUpdate {
   settings?: ProjectContextValue;
   /** Replaced prompt sections by key; omitted sections use the default. */
   promptOverrides?: Record<string, string>;
+  /** A new folder for the project, e.g. after the old one was moved. */
+  path?: string;
 }
 
 export interface Project {
   id: string;
   title: string;
   path: string | null;
+  /** The project has a folder, but it no longer exists on disk. */
+  pathMissing: boolean;
   writingContext: string | null;
   settings: ProjectContextValue | null;
   promptOverrides: Record<string, string>;

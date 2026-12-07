@@ -207,8 +207,10 @@ textarea:focus-visible {
   height: 40px;
 }
 
-/* Ported from Harness ui-sidebar: fixed full sidebar and compact 56px rail. */
+/* Sidebar: 248px with labels, or a 56px rail of icons. The tabs sit at the same height
+   in both, so they stay where the hand remembers them. */
 .sidebar {
+  --sidebar-ink: var(--ds-accent);
   position: relative;
   z-index: 10;
   display: flex;
@@ -219,7 +221,7 @@ textarea:focus-visible {
   flex-direction: column;
   border-right: 1px solid var(--ds-border-soft);
   background: var(--ds-sidebar);
-  transition: width 160ms ease, flex-basis 160ms ease;
+  transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar.collapsed {
@@ -227,29 +229,12 @@ textarea:focus-visible {
   width: 56px;
 }
 
-.sidebar-logo-row {
-  display: flex;
-  height: 48px;
-  flex: 0 0 48px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 8px 4px 12px;
+.sidebar button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
-.sidebar.collapsed .sidebar-logo-row {
-  height: 86px;
-  flex-basis: 86px;
-  flex-direction: column;
-  padding: 9px 8px 5px;
-}
-
-.sidebar-brand,
-.rail-brand,
-.sidebar-icon-button,
-.new-project-button,
-.project-item,
-.settings-trigger,
-.sidebar-search button,
 .landing-project,
 .landing-new-project,
 .landing-settings {
@@ -258,32 +243,50 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
+.sidebar-logo-row {
+  display: flex;
+  height: 48px;
+  flex: 0 0 48px;
+  align-items: center;
+  padding: 0 8px;
+}
+
+.sidebar.collapsed .sidebar-logo-row {
+  justify-content: center;
+}
+
+/* The quill and the handwritten name from the start screen, so the project view keeps its voice. */
 .sidebar-brand {
   display: flex;
+  height: 38px;
   min-width: 0;
   align-items: center;
-  gap: 8px;
-  padding: 0;
-}
-
-.brand-mark {
-  display: grid;
-  place-items: center;
-}
-
-.brand-mark {
-  width: 40px;
-  height: 40px;
-}
-
-.brand-mark {
+  gap: 7px;
+  padding: 0 10px 0 6px;
+  border-radius: 8px;
   color: var(--ds-text);
 }
 
-.brand-mark .quill-mark,
-.rail-brand .quill-mark {
-  width: 30px;
-  height: 30px;
+.sidebar-brand .quill-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--sidebar-ink);
+}
+
+.sidebar.collapsed .sidebar-brand {
+  width: 38px;
+  justify-content: center;
+  padding: 0;
+}
+
+.sidebar.collapsed .sidebar-brand .quill-mark {
+  width: 26px;
+  height: 26px;
+}
+
+.sidebar-brand:hover {
+  background: var(--ds-hover);
 }
 
 .brand-name {
@@ -298,56 +301,90 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-.rail-brand,
-.sidebar-icon-button {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border-radius: 7px;
+/* The open project, which is also the way to another one. Same height open or collapsed. */
+.sidebar-project {
+  display: flex;
+  height: 60px;
+  flex: 0 0 60px;
+  align-items: center;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--ds-border-soft);
+}
+
+.sidebar.collapsed .sidebar-project {
+  justify-content: center;
+}
+
+.project-switcher {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  color: var(--ds-text-3);
+  text-align: left;
+}
+
+.sidebar.collapsed .project-switcher {
+  width: 38px;
+  height: 38px;
+  justify-content: center;
+  padding: 0;
   color: var(--ds-text-2);
 }
 
-.rail-brand {
-  width: 38px;
-  height: 38px;
-  padding: 2px;
-}
-
-.sidebar-icon-button:hover,
-.rail-brand:hover,
-.sidebar-search button:hover {
+.project-switcher:hover,
+.project-switcher[aria-expanded="true"] {
   background: var(--ds-hover);
   color: var(--ds-text);
 }
 
-.new-project-button {
+.project-switcher-text {
   display: flex;
-  height: 38px;
-  flex: 0 0 38px;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-switcher-title {
+  overflow: hidden;
+  color: var(--ds-text);
+  font-size: 13.5px;
+  font-weight: 620;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-switcher-meta {
+  overflow: hidden;
+  color: var(--ds-text-3);
+  font-size: 12px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Cut from the start, so the folder's own name is what stays visible. */
+.project-switcher-path {
+  direction: rtl;
+  text-align: left;
+}
+
+.project-switcher-warning {
+  display: flex;
   align-items: center;
-  gap: 9px;
-  margin: 5px 8px 8px;
-  padding: 0 11px;
-  border: 1px solid var(--ds-border);
-  border-radius: 9px;
-  background: #1c1c1f;
-  color: #dedee1;
-  font-size: 13px;
-  font-weight: 560;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  gap: 5px;
+  color: var(--ds-status-warning);
 }
 
-.new-project-button:hover {
-  border-color: #3a3a42;
-  background: #242428;
-}
-
-.sidebar.collapsed .new-project-button {
-  width: 38px;
-  margin: 4px auto 8px;
-  padding: 0;
-  justify-content: center;
+.project-switcher-warning .status-glyph {
+  width: 13px;
+  height: 13px;
 }
 
 .sidebar-region {
@@ -355,199 +392,44 @@ textarea:focus-visible {
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  overflow: hidden;
-}
-
-.sidebar-section-header {
-  display: flex;
-  height: 38px;
-  flex: 0 0 38px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px 3px 14px;
-  color: var(--ds-text-3);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
-}
-
-.sidebar-search {
-  display: flex;
-  min-width: 28px;
-  align-items: center;
-  justify-content: flex-end;
-}
-
-.sidebar-search.open {
-  width: 100%;
-}
-
-.sidebar-search button {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  place-items: center;
-  border-radius: 7px;
-  color: var(--ds-text-3);
-}
-
-.sidebar-search input {
-  min-width: 0;
-  width: 100%;
-  height: 28px;
-  padding: 0 3px;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ds-text);
-  font-size: 12px;
-  letter-spacing: normal;
-  text-transform: none;
-}
-
-.project-list {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  gap: 1px;
   overflow-y: auto;
-  padding: 0 7px 10px;
   scrollbar-width: thin;
-  scrollbar-color: #393940 transparent;
-}
-
-.project-item {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
-  min-height: 32px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 7px;
-  border-radius: 7px;
-  color: #adadb5;
-  text-align: left;
-}
-
-.project-item:hover {
-  background: #1e1e22;
-  color: #d5d5d9;
-}
-
-.project-item.active {
-  background: #27272b;
-  color: #f0f0f2;
-}
-
-.project-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #5b5b65;
-}
-
-.project-item.active .project-dot {
-  background: #acacb5;
-}
-
-.project-title {
-  overflow: hidden;
-  font-size: 12.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.project-time {
-  color: var(--ds-text-3);
-  font-size: 10.5px;
-}
-
-.project-list-empty {
-  margin: 12px 8px;
-  color: var(--ds-text-3);
-  font-size: 12px;
-}
-
-.active-project-sidebar {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  padding: 4px 8px 12px;
-}
-
-.active-project-back {
-  display: flex;
-  width: fit-content;
-  height: 30px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ds-text-3);
-  cursor: pointer;
-  font-size: 11.5px;
-}
-
-.active-project-back:hover {
-  background: var(--ds-hover);
-  color: var(--ds-text);
-}
-
-.active-project-heading {
-  padding: 10px 7px 14px;
-  border-bottom: 1px solid var(--ds-border-soft);
-}
-
-.active-project-heading h2 {
-  overflow: hidden;
-  margin: 0;
-  color: #ededee;
-  font-size: 14px;
-  font-weight: 620;
-  letter-spacing: -0.015em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.active-project-heading p {
-  overflow: hidden;
-  margin: 0;
-  color: var(--ds-text-3);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rail-search {
-  margin: 8px auto;
+  scrollbar-color: var(--ds-border) transparent;
 }
 
 .project-view-nav {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-top: 10px;
+  padding: 10px 8px;
 }
 
 .project-view-nav button {
   display: flex;
   width: 100%;
-  height: 32px;
+  height: 34px;
   align-items: center;
-  gap: 9px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: 8px;
   color: var(--ds-text-2);
-  cursor: pointer;
-  font-size: 12.5px;
+  font-size: 13.5px;
   text-align: left;
+}
+
+.project-view-icon {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.project-view-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .project-view-nav button:hover {
@@ -555,14 +437,20 @@ textarea:focus-visible {
   color: var(--ds-text);
 }
 
+/* The open tab is inked in the accent: tinted fill, a full hairline, the icon in colour. */
 .project-view-nav button.active {
-  background: var(--ds-active);
+  background: color-mix(in srgb, var(--sidebar-ink) 13%, var(--ds-sidebar));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sidebar-ink) 34%, transparent);
   color: var(--ds-text);
+  font-weight: 620;
+}
+
+.project-view-nav button.active .project-view-icon {
+  color: var(--sidebar-ink);
 }
 
 .project-view-nav.rail {
   align-items: center;
-  padding-top: 0;
 }
 
 .project-view-nav.rail button {
@@ -572,23 +460,133 @@ textarea:focus-visible {
   justify-content: center;
 }
 
+/* Live work behind a tab: reading sources, a failed one, a reply being written. */
+.tab-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 560;
+}
+
+.tab-status--running { color: var(--ds-status-running); }
+.tab-status--failed { color: var(--ds-status-failed); }
+.tab-status--warning { color: var(--ds-status-warning); }
+
+.tab-status--running .status-glyph-arc {
+  transform-origin: 8px 8px;
+  animation: status-glyph-spin 1100ms linear infinite;
+}
+
+.tab-status-dot {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--ds-sidebar);
+}
+
 .sidebar-foot {
+  display: flex;
   flex: 0 0 auto;
+  flex-direction: column;
+  gap: 4px;
   padding: 8px;
   border-top: 1px solid var(--ds-border-soft);
 }
 
-.settings-trigger {
+.sidebar-foot-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sidebar.collapsed .sidebar-foot,
+.sidebar.collapsed .sidebar-foot-row {
+  align-items: center;
+}
+
+.sidebar.collapsed .sidebar-foot-row {
+  flex-direction: column;
+}
+
+/* Which model answers, and whether it runs here: privacy is visible, not a setting to look up. */
+.sidebar-model {
   display: flex;
   width: 100%;
-  height: 34px;
+  min-height: 44px;
   align-items: center;
-  gap: 9px;
-  padding: 0 9px;
-  border-radius: 7px;
+  gap: 10px;
+  padding: 4px 10px;
+  border-radius: 8px;
   color: var(--ds-text-2);
-  font-size: 12.5px;
   text-align: left;
+}
+
+.sidebar.collapsed .sidebar-model {
+  width: 38px;
+  min-height: 38px;
+  justify-content: center;
+  padding: 0;
+}
+
+.sidebar-model:hover {
+  background: var(--ds-hover);
+  color: var(--ds-text);
+}
+
+.sidebar-model-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sidebar-model-name {
+  overflow: hidden;
+  color: var(--ds-text);
+  font-size: 12.5px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-model-where {
+  color: var(--ds-text-3);
+  font-size: 12px;
+}
+
+.sidebar-model.empty .sidebar-model-name {
+  color: var(--ds-text-2);
+  font-weight: 400;
+}
+
+.settings-trigger {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  height: 36px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--ds-text-2);
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.sidebar.collapsed .settings-trigger,
+.sidebar.collapsed .sidebar-icon-button {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  justify-content: center;
+  padding: 0;
 }
 
 .settings-trigger:hover,
@@ -597,12 +595,266 @@ textarea:focus-visible {
   color: var(--ds-text);
 }
 
-.settings-trigger.rail {
-  width: 38px;
-  height: 38px;
-  margin: 0 auto;
-  padding: 0;
-  justify-content: center;
+.sidebar-icon-button {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--ds-text-2);
+}
+
+.sidebar-icon-button:hover,
+.sidebar-icon-button[aria-expanded="true"] {
+  background: var(--ds-hover);
+  color: var(--ds-text);
+}
+
+/* Tooltips beside the sidebar; they also show on keyboard focus, unlike `title`. */
+.sidebar-tooltip {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  max-width: 280px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-elevated);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+  color: var(--ds-text-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+  pointer-events: none;
+  transform: translateY(-50%);
+  animation: sidebar-tooltip-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-tooltip strong {
+  color: var(--ds-text);
+  font-weight: 620;
+}
+
+.sidebar-tooltip .shortcut {
+  margin-top: 2px;
+}
+
+.tooltip-warning {
+  color: var(--ds-status-warning);
+}
+
+@keyframes sidebar-tooltip-in {
+  from { opacity: 0; transform: translate(-4px, -50%); }
+}
+
+.shortcut {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.shortcut kbd {
+  min-width: 20px;
+  padding: 1px 5px;
+  border: 1px solid var(--ds-border);
+  border-radius: 5px;
+  background: var(--ds-bg);
+  color: var(--ds-text-2);
+  font: 500 11.5px/1.4 "SN Pro", ui-sans-serif, system-ui, sans-serif;
+  text-align: center;
+}
+
+/* Project switcher and help, opened from the sidebar. */
+.sidebar-popover {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  width: 272px;
+  max-height: min(480px, calc(100vh - 24px));
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--ds-border);
+  border-radius: 10px;
+  background: var(--ds-elevated);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 32%);
+  color: var(--ds-text);
+  animation: sidebar-popover-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes sidebar-popover-in {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+
+.sidebar-popover:focus {
+  outline: none;
+}
+
+.sidebar-popover p {
+  margin: 0;
+}
+
+.sidebar-popover [role="menuitem"] {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.sidebar-popover [role="menuitem"]:hover,
+.sidebar-popover [role="menuitem"]:focus-visible {
+  background: var(--ds-hover);
+  color: var(--ds-text);
+}
+
+.sidebar-popover [role="menuitem"]:focus-visible {
+  outline-offset: -2px;
+}
+
+.switcher-project span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switcher-heading {
+  padding: 8px 10px 4px;
+  color: var(--ds-text-3);
+  font-size: 12px;
+  font-weight: 560;
+}
+
+.switcher-hint {
+  padding: 4px 10px 8px;
+  color: var(--ds-text-3);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.switcher-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--ds-border-soft);
+}
+
+.switcher-folder-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 4px;
+  padding: 6px 0 6px;
+  border-bottom: 1px solid var(--ds-border-soft);
+}
+
+.switcher-folder-missing > p:first-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 10px;
+  color: var(--ds-status-warning);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.switcher-folder-path {
+  overflow: hidden;
+  padding: 0 10px 4px;
+  color: var(--ds-text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.sidebar-help {
+  width: 320px;
+  gap: 0;
+  padding: 6px 14px 12px;
+}
+
+.sidebar-help h2 {
+  margin: 10px 0 6px;
+  color: var(--ds-text-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sidebar-help dl {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+}
+
+.sidebar-help dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 12px;
+}
+
+.sidebar-help dt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ds-text);
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.sidebar-help-views dt svg {
+  color: var(--ds-text-2);
+}
+
+.sidebar-help dd {
+  margin: 0;
+  color: var(--ds-text-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.sidebar-help-views dd:not(.sidebar-help-keys) {
+  grid-column: 1;
+  padding-left: 22px;
+}
+
+.sidebar-help-keys {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.sidebar-help-shortcuts dt {
+  color: var(--ds-text-2);
+  font-weight: 400;
+}
+
+.sidebar-help-close {
+  align-self: flex-end;
+  height: 30px;
+  margin-top: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--ds-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.sidebar-help-close:hover {
+  background: var(--ds-hover);
+  color: var(--ds-text);
 }
 
 /* Ported from Harness ui-layout and ui-conversation. */
@@ -2819,16 +3071,6 @@ textarea:focus-visible {
     min-width: 0;
   }
 
-  .sidebar.collapsed {
-    flex-basis: 56px;
-    width: 56px;
-  }
-
-  .sidebar:not(.collapsed) {
-    width: min(280px, calc(100vw - 48px));
-    flex-basis: min(280px, calc(100vw - 48px));
-  }
-
   .conversation {
     width: calc(100% - 28px);
     padding-top: 38px;
@@ -2988,7 +3230,6 @@ textarea:focus-visible {
     filter: none;
   }
 
-  .new-project-button,
   .composer,
   .model-selector-menu,
   .project-modal,
@@ -3031,7 +3272,6 @@ textarea:focus-visible {
     background: #f2f2f4;
   }
 
-  .project-item:hover,
   .settings-sidebar button:hover,
   .model-menu-cell:hover,
   .model-menu-option:hover,
@@ -3040,7 +3280,6 @@ textarea:focus-visible {
     background: var(--ds-hover);
   }
 
-  .project-item:hover,
   .settings-sidebar button:hover,
   .model-selector-trigger:hover,
   .model-menu-cell:hover,
@@ -3059,14 +3298,11 @@ textarea:focus-visible {
     color: var(--ds-text-2);
   }
 
-  .project-item.active,
   .settings-sidebar button.active {
     background: var(--ds-active);
   }
 
   .brand-name,
-  .project-item.active,
-  .active-project-heading h2,
   .workspace-title-row h1,
   .hero-headline,
   .project-empty-state h2,
@@ -3089,8 +3325,6 @@ textarea:focus-visible {
     color: var(--ds-text);
   }
 
-  .project-item,
-  .new-project-button,
   .settings-sidebar button,
   .settings-close-button,
   .project-directory-field > button,
@@ -3157,7 +3391,6 @@ textarea:focus-visible {
     box-shadow: 0 10px 28px rgb(0 0 0 / 0.12);
   }
 
-  .new-project-button:hover,
   .project-modal-continue:hover:not(:disabled),
   .provider-primary-button:hover {
     background: #35353b;
@@ -3194,7 +3427,6 @@ textarea:focus-visible {
   }
 }
 
-.sidebar-search input:focus-visible,
 .active-provider-setting select:focus-visible,
 .auth-form input:focus-visible {
   outline: 2px solid var(--ds-focus);
@@ -3217,6 +3449,9 @@ textarea:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
+  .sidebar-tooltip,
+  .sidebar-popover,
+  .tab-status--running .status-glyph-arc,
   .provider-auth-panel,
   .ascii-quill,
   .model-selector-trigger svg {

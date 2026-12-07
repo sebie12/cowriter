@@ -228,6 +228,26 @@ class ProjectRouteTests(unittest.TestCase):
         self.assertEqual(client.get(f"/api/projects/{project_id}").get_json()["name"], "Thesis")
         self.assertEqual(client.put("/api/projects/999", json={"name": "x"}).status_code, 404)
 
+    def test_update_moves_the_project_folder_and_reports_a_missing_one(self):
+        import tempfile
+
+        project_id = self.make_project()
+        client = self.app.test_client()
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as other:
+            moved = client.put(f"/api/projects/{project_id}", json={"path": folder})
+            self.assertEqual(moved.status_code, 200)
+            self.assertEqual(moved.get_json()["path"], folder)
+            self.assertFalse(moved.get_json()["path_missing"])
+
+            with self.app.app_context():
+                db.session.add(Project(name="Other", path=other))
+                db.session.commit()
+            for payload in ({"path": other}, {"path": f"{folder}/nowhere"}, {"path": "  "}, {"path": None}):
+                self.assertEqual(client.put(f"/api/projects/{project_id}", json=payload).status_code, 400)
+
+        # The folder is gone now that the temporary directory was removed.
+        self.assertTrue(client.get(f"/api/projects/{project_id}").get_json()["path_missing"])
+
     def test_project_resource_does_not_accept_bodyless_patch(self):
         response = self.app.test_client().patch("/api/projects/999")
 

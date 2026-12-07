@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMemories } from "../hooks/useMemories";
-import { useDocuments } from "../hooks/useDocuments";
+import type { DocumentsState } from "../hooks/useDocuments";
 import { useDocumentEmbedding } from "../hooks/useDocumentEmbedding";
 import { handleWindowDragMouseDown } from "../services/appWindow";
 import type { ConversationStatsState } from "../hooks/useConversationStats";
@@ -24,6 +24,8 @@ interface WorkspaceProps {
   onSelectView: (view: ProjectView) => void;
   isSending: boolean;
   isThinking: boolean;
+  /** The project's documents, loaded by App so the sidebar can show their status too. */
+  documents: DocumentsState;
   error: string | null;
   providers: ProviderOption[];
   activeProviderId: number | null;
@@ -52,6 +54,7 @@ export function Workspace({
   onSelectView,
   isSending,
   isThinking,
+  documents,
   error,
   providers,
   activeProviderId,
@@ -71,7 +74,6 @@ export function Workspace({
   onChooseModel,
   chatStats,
 }: WorkspaceProps) {
-  const documents = useDocuments(api, project.id);
   // Refreshes the passage count whenever a document finishes (or restarts) indexing.
   const documentsVersion = documents.documents
     .map((document) => `${document.id}:${document.indexStatus}`)
