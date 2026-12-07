@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Project } from "../types";
-import { NewChatIcon, SearchIcon, SettingsIcon } from "./ui/Icons";
+import { PlusIcon, SearchIcon, SettingsIcon } from "./ui/Icons";
 import { AsciiQuill } from "./ui/AsciiQuill";
 import { displayPath } from "../utils/paths";
 import { handleWindowDragMouseDown } from "../services/appWindow";
@@ -93,14 +93,14 @@ export function Landing({
               >
                 <span className="landing-project-title">{project.title}</span>
                 {project.path && <span className="landing-project-path">{displayPath(project.path)}</span>}
-                <span className="landing-project-time">{projectTime(project)}</span>
+                <time className="landing-project-time" dateTime={project.updatedAt}>{projectTime(project)}</time>
               </button>
             ))
           )}
         </nav>
 
         <button className="landing-new-project" type="button" onClick={onNewProject}>
-          <NewChatIcon size={16} aria-hidden="true" />
+          <PlusIcon size={16} aria-hidden="true" />
           <span>New project</span>
         </button>
       </section>
