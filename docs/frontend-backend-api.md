@@ -64,7 +64,7 @@ Response: `application/x-ndjson`. Each event is one JSON object followed by a ne
 {"type":"done"}
 ```
 
-During tool-enabled turns, each state change of a tool call is emitted as a `tool_call` event carrying the persisted record. Status moves `pending` → `running` → `completed` or `failed`, and the frontend replaces the previous state by `id`.
+During tool-enabled turns, each state change of a tool call is emitted as a `tool_call` event carrying the persisted record. Status moves `pending` → `running` → `completed` or `failed`, and the frontend replaces the previous state by `id`. Completed `find_in_documents` and `search_documents` calls (`output_data.results[]`: `filename`, `pages`, `kind`, `text`, optional `note`) and `read_document` calls (`filename`, `page`, `content`, `truncated`) are shown as source cards: each result's markdown `text` is rendered with its tables and TeX math, so these output fields are part of the contract.
 
 ```json
 {"type":"tool_call","tool_call":{"id":7,"conversation_id":3,"provider_call_id":"call_abc","tool_name":"read_file","input_data":{"path":"main.tex"},"output_data":null,"status":"running","error":null,"created_at":"2026-09-19T10:00:00Z","completed_at":null}}

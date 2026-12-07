@@ -236,6 +236,21 @@ class KeywordSearch:
         return hits, exact
 
 
+# Display formulas and inline math (also with markdown-escaped backslashes, as in tables).
+_MATH_SPAN = re.compile(r"\$\$.+?\$\$|(\\\\?)\(.+?\1\)", re.DOTALL)
+
+
+def _outside_math(text: str, start: int, end: int) -> tuple[int, int]:
+    """Moves the snippet's edges out of formulas: half a formula can't be shown as math."""
+    for match in _MATH_SPAN.finditer(text, max(0, start - SNIPPET_CHARS * 2), min(len(text), end + SNIPPET_CHARS * 2)):
+        low, high = match.span()
+        if low < start < high:
+            start = low if end - low <= SNIPPET_CHARS * 2 else high
+        if low < end < high:
+            end = high if high - start <= SNIPPET_CHARS * 2 else low
+    return start, max(start, end)
+
+
 def snippet(text: str, kind: str, terms: list[str], phrases: list[str], index: _Index | None = None) -> str:
     """The part of a chunk around its best match; tables come whole (up to a cap)."""
     if kind == "table" or len(text) <= SNIPPET_CHARS:
@@ -274,4 +289,5 @@ def snippet(text: str, kind: str, terms: list[str], phrases: list[str], index: _
     if end < len(text):
         space = text.rfind(" ", end - 40, end)
         end = space if space > start else end
+    start, end = _outside_math(text, start, end)
     return ("…" if start > 0 else "") + text[start:end].strip() + ("…" if end < len(text) else "")

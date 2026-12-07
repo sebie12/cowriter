@@ -2,6 +2,9 @@ import { useState } from "react";
 import type { Message } from "../../types";
 import { MarkdownContent } from "../MarkdownContent";
 import { CheckIcon, CopyIcon } from "../ui/Icons";
+import { IconSwap } from "../ui/IconSwap";
+
+const COPY_ICONS = { copy: <CopyIcon />, copied: <CheckIcon /> };
 
 interface MessageItemProps {
   message: Message;
@@ -37,8 +40,8 @@ function MessageActions({ message, quiet = false }: MessageItemProps & { quiet?:
       <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
         {new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
       </time>
-      <button type="button" onClick={() => void copy()} aria-label={copied ? "Copied" : "Copy message"}>
-        {copied ? <CheckIcon /> : <CopyIcon />}
+      <button className="squircle" type="button" onClick={() => void copy()} aria-label={copied ? "Copied" : "Copy message"}>
+        <IconSwap active={copied ? "copied" : "copy"} icons={COPY_ICONS} />
       </button>
       {copyStatus && <span className="sr-only" role="status">{copyStatus}</span>}
     </div>

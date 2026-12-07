@@ -62,6 +62,9 @@
   --ds-active: #2d2d32;
   --ds-border: #303036;
   --ds-border-soft: #28282d;
+  /* Alpha borders sit on any surface (cards on cards) without going muddy. */
+  --ds-border-alpha: rgb(255 255 255 / 8%);
+  --ds-border-alpha-strong: rgb(255 255 255 / 13%);
   --ds-text: #e7e7e9;
   --ds-text-2: #b2b2ba;
   --ds-text-3: #92929c;
@@ -1002,6 +1005,8 @@ textarea:focus-visible {
 }
 
 .message-actions {
+  /* The reply text is regular weight, so the icons are drawn lighter. */
+  --icon-stroke: 1.25;
   display: flex;
   min-height: 26px;
   align-items: center;
@@ -1033,7 +1038,7 @@ textarea:focus-visible {
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  --squircle-radius: 8px;
   background: transparent;
   color: #7c7c85;
   cursor: pointer;
@@ -1061,11 +1066,14 @@ textarea:focus-visible {
 }
 
 .tool-call-item {
+  /* Radii inside the row are this minus their inset, so the curves stay concentric. */
+  --tool-call-radius: 14px;
+  --tool-call-inset: 7px;
   width: 100%;
   margin: -10px 0 28px;
   overflow: hidden;
-  border: 1px solid var(--ds-border-soft);
-  border-radius: var(--ds-radius-md);
+  border: 1px solid var(--ds-border-alpha);
+  border-radius: var(--tool-call-radius);
   background: color-mix(in srgb, var(--ds-elevated) 72%, transparent);
   color: var(--ds-text-2);
   font-family: "SN Pro", ui-sans-serif, system-ui, sans-serif;
@@ -1078,7 +1086,9 @@ textarea:focus-visible {
   grid-template-columns: 22px minmax(0, 1fr) auto 18px;
   align-items: center;
   gap: 8px;
-  padding: 5px 9px;
+  padding: var(--tool-call-inset);
+  /* Icon strokes match the 600-weight 12px label beside them. */
+  --icon-stroke: 1.35;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1095,8 +1105,9 @@ textarea:focus-visible {
   width: 22px;
   height: 22px;
   place-items: center;
-  border-radius: 5px;
+  border-radius: calc(var(--tool-call-radius) - var(--tool-call-inset));
   background: var(--ds-hover);
+  box-shadow: inset 0 0 0 1px var(--ds-border-alpha);
   color: var(--ds-text-2);
 }
 
@@ -1118,6 +1129,8 @@ textarea:focus-visible {
   gap: 5px;
   font-size: 11px;
   font-weight: 600;
+  /* 11px/600 text beside a 14px icon drawn on a 16-unit grid. */
+  --icon-stroke: 1.4;
 }
 
 .tool-call-status svg {
@@ -1165,7 +1178,7 @@ textarea:focus-visible {
 
 .tool-call-details {
   padding: 12px;
-  border-top: 1px solid var(--ds-border-soft);
+  border-top: 1px solid var(--ds-border-alpha);
 }
 
 .tool-call-details[hidden] {
@@ -1314,6 +1327,250 @@ textarea:focus-visible {
   padding-left: 14px;
   border-left: 2px solid #55555f;
   color: #bdbdc4;
+}
+
+.markdown-table-scroll {
+  max-width: 100%;
+  margin-bottom: 15px;
+  overflow-x: auto;
+}
+
+.markdown-content table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88em;
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown-content th,
+.markdown-content td {
+  padding: 6px 10px;
+  border: 1px solid var(--ds-border-alpha-strong);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown-content th {
+  background: var(--ds-hover);
+  color: #f0f0f2;
+  font-weight: 650;
+}
+
+.markdown-content tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--ds-hover) 45%, transparent);
+}
+
+.markdown-content .katex-display {
+  margin: 0 0 15px;
+  padding: 4px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown-content .katex {
+  font-size: 1.05em;
+}
+
+/* Passages, tables and formulas fetched from the user's sources by the document tools. */
+.source-cards {
+  --source-inset: 8px;
+  --source-card-radius: calc(var(--tool-call-radius) - var(--source-inset));
+  display: grid;
+  gap: 8px;
+  padding: 0 var(--source-inset) var(--source-inset);
+}
+
+.source-cards-search,
+.source-cards-note,
+.source-cards-empty {
+  margin: 0;
+  padding: 0 6px;
+  color: var(--ds-text-3);
+  font-size: 12px;
+}
+
+.source-cards-note {
+  color: var(--ds-status-pending);
+  font-style: italic;
+}
+
+.source-card {
+  --source-card-accent: var(--ds-accent);
+  --source-card-pad: 10px;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-alpha);
+  border-radius: var(--source-card-radius);
+  background: var(--ds-bg);
+}
+
+.source-card--table { --source-card-accent: var(--ds-status-completed); --source-card-pad: 6px; }
+.source-card--formula { --source-card-accent: var(--issue-grammar); }
+.source-card--reading { --source-card-accent: var(--ds-text-3); }
+
+.source-card-label {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 12px 0;
+  color: var(--ds-text-3);
+  font-size: 11.5px;
+}
+
+.source-card-kind {
+  color: var(--source-card-accent);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.source-card-file {
+  overflow: hidden;
+  color: var(--ds-text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-card-pages {
+  flex: none;
+}
+
+.source-card-body {
+  padding: 6px var(--source-card-pad) var(--source-card-pad);
+  color: var(--ds-text);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.source-card--passage .source-card-body,
+.source-card--reading .source-card-body,
+.source-card--formula .source-card-body {
+  padding-inline: 12px;
+}
+
+.source-card-body .markdown-table-scroll {
+  margin-bottom: 0;
+  border: 1px solid var(--ds-border-alpha-strong);
+  border-radius: max(0px, calc(var(--source-card-radius) - var(--source-card-pad)));
+}
+
+/* The wrapper draws the outer edge; cells keep only the lines between them. */
+.source-card-body table {
+  border-style: hidden;
+}
+
+.source-card-body .katex-display {
+  margin-bottom: 0;
+}
+
+.source-card-body--folded {
+  max-height: 180px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 60%, transparent);
+}
+
+.source-quote {
+  color: var(--ds-text-2);
+}
+
+.source-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px 6px;
+  font-size: 12px;
+}
+
+.source-card-toggle,
+.source-cards-more {
+  --squircle-radius: 7px;
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.source-cards-more {
+  justify-self: start;
+}
+
+.source-card-toggle:hover,
+.source-cards-more:hover {
+  background: color-mix(in srgb, var(--ds-accent) 12%, transparent);
+}
+
+.source-card-continues {
+  color: var(--ds-text-3);
+}
+
+/* Icon strokes follow the weight of the text they sit beside (set per context above). */
+.tool-call-summary svg [stroke],
+.message-actions svg [stroke] {
+  stroke-width: var(--icon-stroke);
+}
+
+/* Icons that swap (copy → copied, status, disclosure) cross-fade through a blur. */
+.icon-swap {
+  display: inline-grid;
+  place-items: center;
+}
+
+.icon-swap-item {
+  display: grid;
+  grid-area: 1 / 1;
+  place-items: center;
+  transition:
+    opacity 160ms ease,
+    filter 220ms ease,
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.icon-swap-item[data-active="false"] {
+  opacity: 0;
+  filter: blur(3px);
+  transform: scale(0.6);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-swap-item {
+    transition: opacity 120ms linear;
+  }
+
+  .icon-swap-item[data-active="false"] {
+    filter: none;
+    transform: none;
+  }
+}
+
+/* Squircle buttons: native corner-shape where supported, else a 9-slice mask (WebKitGTK). */
+.squircle {
+  border-radius: var(--squircle-radius, 8px);
+}
+
+@supports (corner-shape: squircle) {
+  .squircle {
+    border-radius: calc(var(--squircle-radius, 8px) * 1.8);
+    corner-shape: squircle;
+  }
+}
+
+@supports (not (corner-shape: squircle)) and (-webkit-mask-box-image: none) {
+  .squircle {
+    border-radius: 0;
+    -webkit-mask-box-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C20.6 0 24 3.4 24 12s-3.4 12-12 12S0 20.6 0 12 3.4 0 12 0Z'/%3E%3C/svg%3E") 11 / calc(var(--squircle-radius, 8px) * 1.6) stretch;
+  }
+}
+
+/* The mask would clip an outside focus ring, so focus is drawn inside. */
+.squircle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ds-focus);
 }
 
 .typing-indicator {
@@ -2670,6 +2927,8 @@ textarea:focus-visible {
     --ds-active: #d9d9e0;
     --ds-border: #c8c8d0;
     --ds-border-soft: #d8d8de;
+    --ds-border-alpha: rgb(0 0 0 / 9%);
+    --ds-border-alpha-strong: rgb(0 0 0 / 15%);
     --ds-text: #242428;
     --ds-text-2: #494952;
     --ds-text-3: #5f5f69;

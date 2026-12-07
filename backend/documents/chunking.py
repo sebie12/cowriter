@@ -73,7 +73,16 @@ def _cut_point(text: str, start: int, limit: int) -> int:
     return space if space > floor else limit
 
 
+_DISPLAY_MATH = re.compile(r"\$\$.+?\$\$", re.DOTALL)
+
+
 def _text_windows(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    # Display formulas are never cut: half a `$$ … $$` can't be shown or read as math.
+    formulas = [(match.start(), match.end()) for match in _DISPLAY_MATH.finditer(text, start, end)]
+
+    def formula_at(offset: int) -> tuple[int, int] | None:
+        return next((span for span in formulas if span[0] < offset < span[1]), None)
+
     windows: list[tuple[int, int]] = []
     position = start
     while position < end:
@@ -83,12 +92,19 @@ def _text_windows(text: str, start: int, end: int) -> list[tuple[int, int]]:
             break
         stop = end if end - position <= TARGET_CHARS else _cut_point(text, position, position + TARGET_CHARS)
         stop = min(stop, end)
+        if (formula := formula_at(stop)) is not None:
+            # Take the whole formula when it fits a window and a half, else stop before it.
+            fits = formula[1] - position <= TARGET_CHARS * 3 // 2 or formula[0] <= position
+            stop = formula[1] if fits else formula[0]
         windows.append((position, stop))
         if stop >= end:
             break
         # Overlap: restart a little before the cut, at a word boundary.
         restart = text.find(" ", stop - OVERLAP_CHARS, stop)
-        position = restart + 1 if restart > position else stop
+        next_position = restart + 1 if restart > position else stop
+        if (formula := formula_at(next_position)) is not None:
+            next_position = formula[0] if formula[0] > position else formula[1]
+        position = next_position
     return windows
 
 

@@ -1,6 +1,8 @@
 import { useId, useState } from "react";
 import type { ToolCall, ToolCallStatus } from "../../types";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, ToolIcon } from "../ui/Icons";
+import { IconSwap } from "../ui/IconSwap";
+import { SourceCards, sourceResult } from "./SourceCards";
 
 interface ToolCallItemProps {
   toolCall: ToolCall;
@@ -39,15 +41,18 @@ function StructuredValue({ value, unavailable }: { value: unknown; unavailable: 
   return <pre><code>{content}</code></pre>;
 }
 
+const STATUS_MARKS = {
+  progress: <span className="tool-call-status-dot" />,
+  completed: <CheckIcon size={14} />,
+  failed: <CloseIcon size={14} />,
+};
+
 function StatusMark({ status }: { status: ToolCallStatus }) {
-  if (status === "completed") {
-    return <CheckIcon size={14} />;
-  }
-  if (status === "failed") {
-    return <CloseIcon size={14} />;
-  }
-  return <span className="tool-call-status-dot" aria-hidden="true" />;
+  const mark = status === "completed" || status === "failed" ? status : "progress";
+  return <IconSwap className="tool-call-status-mark" active={mark} icons={STATUS_MARKS} />;
 }
+
+const DISCLOSURE_ICONS = { closed: <ChevronRightIcon />, open: <ChevronDownIcon /> };
 
 function formatTimestamp(timestamp: string | null): string {
   if (!timestamp) {
@@ -81,10 +86,11 @@ export function ToolCallItem({ toolCall }: ToolCallItemProps) {
   const generatedId = useId().replace(/:/g, "");
   const detailsId = `tool-call-${generatedId}-details`;
   const nameId = `tool-call-${generatedId}-name`;
+  const sources = sourceResult(toolCall);
 
   return (
     <article
-      className="tool-call-item"
+      className={sources ? "tool-call-item tool-call-item--sources" : "tool-call-item"}
       data-tool-status={toolCall.status}
       aria-labelledby={nameId}
     >
@@ -101,10 +107,9 @@ export function ToolCallItem({ toolCall }: ToolCallItemProps) {
           <StatusMark status={toolCall.status} />
           {STATUS_LABELS[toolCall.status]}
         </span>
-        <span className="tool-call-disclosure" aria-hidden="true">
-          {expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
-        </span>
+        <IconSwap className="tool-call-disclosure" active={expanded ? "open" : "closed"} icons={DISCLOSURE_ICONS} />
       </button>
+      {sources && <SourceCards result={sources} />}
       <div id={detailsId} className="tool-call-details" hidden={!expanded}>
         <dl className="tool-call-metadata">
           <div><dt>Tool</dt><dd><code>{toolCall.toolName}</code></dd></div>
