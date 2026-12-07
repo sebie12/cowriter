@@ -187,6 +187,15 @@ def delete_conversation(project_id):
     return ("", 204)
 
 
+@projects_bp.get("/<int:project_id>/conversation/stats")
+def conversation_stats(project_id):
+    """Token use per model and tool use, for the project's chat."""
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
+        return jsonify({"error": "Project not found."}), 404
+    return jsonify(ChatHistoryService().stats(project_id)), 200
+
+
 MAX_DRAFT_BYTES = 2_000_000
 
 

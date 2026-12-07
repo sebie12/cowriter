@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from backend.auth.connections import normalize_identifier
 from backend.auth.credentials import CredentialStore
+from backend.llm.usage import Usage, collect
 from backend.llm.contracts import (
     ChatRequest,
     ChatResult,
@@ -112,11 +113,39 @@ class ChatService:
         project_path = self._project_path(request.project_id)
         has_local_tools = bool(self.local_tools) and request.project_id is not None
         if project_path is None and not has_local_tools:
-            return self._stream_provider(request, provider, config)
+            return self._with_usage(self._stream_provider(request, provider, config))
 
-        return self._iterate_async_events(
+        return self._with_usage(self._iterate_async_events(
             self._chat_with_tools(request, provider, config, project_path)
-        )
+        ))
+
+    @staticmethod
+    def _with_usage(events: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """Add a `usage` event after each provider call with the tokens it reported.
+
+        The collector is set only while the next event is produced (never across a yield);
+        the tool loop's task copies the context when it starts, so it keeps the collector.
+        """
+        reported: list[Usage] = []
+        iterator = iter(events)
+        while True:
+            with collect(reported.append):
+                try:
+                    event = next(iterator)
+                except StopIteration:
+                    event = None
+            for usage in reported:
+                yield {
+                    "type": "usage",
+                    "provider": usage.provider,
+                    "model": usage.model,
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                }
+            reported.clear()
+            if event is None:
+                return
+            yield event
 
     def _stream_provider(
         self,
@@ -232,7 +261,7 @@ class ChatService:
                             continue
                         if conversation_id is None:
                             conversation_id = self._resolve_conversation_id(request.project_id)
-                        record = self._start_recorded_call(conversation_id, call)
+                        record = self._start_recorded_call(conversation_id, call, request)
                         yield self._tool_call_event(record)
                         record = self._mark_running(record)
                         yield self._tool_call_event(record)
@@ -252,7 +281,7 @@ class ChatService:
                         raise LLMError("Could not record the tool call.", 500)
                     if conversation_id is None:
                         conversation_id = self._resolve_conversation_id(request.project_id)
-                    record = self._start_recorded_call(conversation_id, call)
+                    record = self._start_recorded_call(conversation_id, call, request)
                     yield self._tool_call_event(record)
                     record = self._mark_running(record)
                     yield self._tool_call_event(record)
@@ -326,12 +355,14 @@ class ChatService:
             call.name == self.follow_up.tool_name for call in turn.tool_calls
         )
 
-    def _start_recorded_call(self, conversation_id: int, call: ToolCall) -> Any:
+    def _start_recorded_call(self, conversation_id: int, call: ToolCall, request: ChatRequest) -> Any:
         record = self.tool_call_service.start_tool_call(
             conversation_id=conversation_id,
             provider_call_id=call.id,
             tool_name=call.name,
             input_data=call.arguments,
+            provider=normalize_identifier(request.provider),
+            model=request.model,
         )
         if record is None:
             raise LLMError("Could not record the tool call.", 500)
@@ -540,12 +571,18 @@ class ChatService:
     ) -> Iterator[dict[str, Any]]:
         loop = asyncio.new_event_loop()
         event_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        requested = asyncio.Event()
         consumer = loop.create_task(
-            ChatService._consume_async_events(events, event_queue)
+            ChatService._consume_async_events(events, event_queue, requested)
         )
+
+        async def next_item() -> tuple[str, Any]:
+            requested.set()
+            return await event_queue.get()
+
         try:
             while True:
-                event_type, value = loop.run_until_complete(event_queue.get())
+                event_type, value = loop.run_until_complete(next_item())
                 if event_type == "event":
                     yield value
                     continue
@@ -573,13 +610,28 @@ class ChatService:
     async def _consume_async_events(
         events: AsyncIterator[dict[str, Any]],
         event_queue: asyncio.Queue[tuple[str, Any]],
+        requested: asyncio.Event,
     ) -> None:
+        # Each event is produced only when the client side asks for it. Provider calls block
+        # the loop, so running ahead would hold back every event until the whole tool loop ended.
+        iterator = events.__aiter__()
         try:
-            async for event in events:
+            while True:
+                await requested.wait()
+                requested.clear()
+                try:
+                    event = await iterator.__anext__()
+                except StopAsyncIteration:
+                    break
                 await event_queue.put(("event", event))
         except BaseException as error:
             await event_queue.put(("error", error))
         finally:
+            # A stopped reply leaves the loop paused at an event: close it (and its MCP client).
+            try:
+                await iterator.aclose()
+            except BaseException:
+                pass
             await event_queue.put(("done", None))
 
     def _resolve_conversation_id(self, project_id: int | None) -> int:

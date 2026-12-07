@@ -303,6 +303,15 @@ class OllamaEmbeddingTests(unittest.TestCase):
 
         self.assertEqual(models, ["qwen3-embedding:0.6b"])
 
+    def test_chat_model_list_leaves_out_embedding_only_models(self):
+        client = EmbeddingClient(capabilities={
+            "qwen3-embedding:0.6b": ["embedding"], "qwen3.5:4b": ["completion", "tools"],
+        })
+
+        models = OllamaProvider(lambda **_options: client).list_models(self.config)
+
+        self.assertEqual(models, ["qwen3.5:4b"])
+
     def test_embeds_texts_in_order_and_truncates_long_ones(self):
         client = EmbeddingClient()
 

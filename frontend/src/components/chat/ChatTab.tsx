@@ -1,9 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ConversationStatsState } from "../../hooks/useConversationStats";
 import type { Project } from "../../types";
 import { Composer, type ComposerProps } from "../composer/Composer";
 import { Conversation } from "../Conversation";
+import { StatsIcon } from "../ui/Icons";
+import { ChatStatsPanel } from "./ChatStatsPanel";
 
 const NEAR_BOTTOM_THRESHOLD = 96;
+const STATS_OPEN_KEY = "cowriter.chat-stats-open.v1";
+
+function initialStatsOpen(): boolean {
+  try {
+    return window.localStorage.getItem(STATS_OPEN_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 interface ChatTabProps {
   project: Project;
@@ -12,6 +24,7 @@ interface ChatTabProps {
   canDeleteChat: boolean;
   onDeleteChat: () => Promise<void>;
   composer: ComposerProps;
+  stats: ConversationStatsState;
 }
 
 export function ChatTab({
@@ -21,7 +34,9 @@ export function ChatTab({
   canDeleteChat,
   onDeleteChat,
   composer,
+  stats,
 }: ChatTabProps) {
+  const [isStatsOpen, setIsStatsOpen] = useState(initialStatsOpen);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollContentRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
@@ -34,6 +49,15 @@ export function ChatTab({
   useEffect(() => {
     setIsConfirmingDelete(false);
   }, [project.id, isActive]);
+
+  const toggleStats = (open: boolean) => {
+    setIsStatsOpen(open);
+    try {
+      window.localStorage.setItem(STATS_OPEN_KEY, String(open));
+    } catch {
+      // Not remembered; it still toggles.
+    }
+  };
 
   const deleteChat = async () => {
     setIsDeleting(true);
@@ -83,11 +107,15 @@ export function ChatTab({
   return (
     <div
       id="project-chat-panel"
-      ref={scrollRef}
-      className="workspace-body"
+      className="chat-tab"
       role="tabpanel"
       aria-labelledby="project-chat-tab"
       hidden={!isActive}
+      data-stats-open={isStatsOpen}
+    >
+    <div
+      ref={scrollRef}
+      className="workspace-body chat-scroll"
       data-conversation-scroll
       onScroll={(event) => {
         const scrollContainer = event.currentTarget;
@@ -98,9 +126,8 @@ export function ChatTab({
         setIsNearBottom(isNearBottomRef.current);
       }}
     >
-      {hasChat && (
-        <div className="chat-toolbar">
-          {isConfirmingDelete ? (
+      <div className="chat-toolbar">
+          {hasChat && (isConfirmingDelete ? (
             <div className="chat-delete-confirm" role="group" aria-label="Confirm chat deletion">
               <span>Delete this chat and its tool history?</span>
               <button
@@ -130,14 +157,25 @@ export function ChatTab({
             >
               Delete chat
             </button>
-          )}
-        </div>
-      )}
+          ))}
+          <button
+            className="chat-toolbar-button chat-stats-toggle"
+            type="button"
+            aria-expanded={isStatsOpen}
+            aria-controls="chat-stats-panel"
+            aria-label={isStatsOpen ? "Hide chat statistics" : "Show chat statistics"}
+            title={isStatsOpen ? "Hide chat statistics" : "Tokens and tools used in this chat"}
+            onClick={() => toggleStats(!isStatsOpen)}
+          >
+            <StatsIcon size={15} />
+          </button>
+      </div>
       <div ref={scrollContentRef} className="workspace-scroll-content">
         <Conversation items={project.conversationItems} isSending={isThinking} />
       </div>
-      {!isNearBottom && (
-        <div className="scroll-to-bottom-slot">
+      <div className="composer-seat">
+        {/* Anchored to the composer's top edge, so it clears the input however tall it grows. */}
+        {!isNearBottom && (
           <button
             className="scroll-to-bottom"
             type="button"
@@ -150,11 +188,20 @@ export function ChatTab({
           >
             <span aria-hidden="true">↓</span>
           </button>
-        </div>
-      )}
-      <div className="composer-seat">
+        )}
         <Composer {...composer} />
       </div>
+    </div>
+    {isStatsOpen && (
+      <div id="chat-stats-panel" className="chat-stats-column">
+        <ChatStatsPanel
+          stats={stats.stats}
+          error={stats.error}
+          items={project.conversationItems}
+          onClose={() => toggleStats(false)}
+        />
+      </div>
+    )}
     </div>
   );
 }

@@ -278,6 +278,9 @@ class ToolCall(db.Model):
     output_data = db.Column(db.JSON, nullable=True)
     status = db.Column(db.String(20), nullable=False, default="pending")
     error = db.Column(db.Text, nullable=True)
+    # The model that asked for the call; null for calls recorded before this was tracked.
+    provider = db.Column(db.String(50), nullable=True)
+    model = db.Column(db.String(255), nullable=True)
 
     conversation_id = db.Column(
         db.Integer,
@@ -306,9 +309,31 @@ class ToolCall(db.Model):
             "output_data": self.output_data,
             "status": self.status,
             "error": self.error,
+            "provider": self.provider,
+            "model": self.model,
             "created_at": _isoformat(self.created_at),
             "completed_at": _isoformat(self.completed_at),
         }
+
+
+class ModelCall(db.Model):
+    """One provider call made for a chat (each tool round counts), with its token use."""
+
+    __tablename__ = "model_calls"
+
+    id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(
+        db.Integer,
+        db.ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider = db.Column(db.String(50), nullable=False)
+    model = db.Column(db.String(255), nullable=False)
+    # Null when the provider didn't report them.
+    prompt_tokens = db.Column(db.Integer, nullable=True)
+    completion_tokens = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
 
 
 class Document(db.Model):

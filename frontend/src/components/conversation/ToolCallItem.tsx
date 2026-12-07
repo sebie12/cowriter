@@ -6,6 +6,8 @@ import { SourceCards, sourceResult } from "./SourceCards";
 
 interface ToolCallItemProps {
   toolCall: ToolCall;
+  /** Show document results as source cards above the details. */
+  showSources?: boolean;
 }
 
 const STATUS_LABELS: Record<ToolCallStatus, string> = {
@@ -81,12 +83,12 @@ function formatDuration(start: string, end: string | null): string {
   return `${minutes} min ${seconds} s`;
 }
 
-export function ToolCallItem({ toolCall }: ToolCallItemProps) {
+export function ToolCallItem({ toolCall, showSources = true }: ToolCallItemProps) {
   const [expanded, setExpanded] = useState(false);
   const generatedId = useId().replace(/:/g, "");
   const detailsId = `tool-call-${generatedId}-details`;
   const nameId = `tool-call-${generatedId}-name`;
-  const sources = sourceResult(toolCall);
+  const sources = showSources ? sourceResult(toolCall) : null;
 
   return (
     <article
@@ -114,6 +116,7 @@ export function ToolCallItem({ toolCall }: ToolCallItemProps) {
         <dl className="tool-call-metadata">
           <div><dt>Tool</dt><dd><code>{toolCall.toolName}</code></dd></div>
           <div><dt>Status</dt><dd>{STATUS_LABELS[toolCall.status]}</dd></div>
+          {toolCall.model && <div><dt>Model</dt><dd>{toolCall.model}</dd></div>}
           <div>
             <dt>Called</dt>
             <dd><time dateTime={toolCall.calledAt}>{formatTimestamp(toolCall.calledAt)}</time></dd>

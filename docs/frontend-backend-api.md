@@ -64,10 +64,16 @@ Response: `application/x-ndjson`. Each event is one JSON object followed by a ne
 {"type":"done"}
 ```
 
-During tool-enabled turns, each state change of a tool call is emitted as a `tool_call` event carrying the persisted record. Status moves `pending` → `running` → `completed` or `failed`, and the frontend replaces the previous state by `id`. Completed `find_in_documents` and `search_documents` calls (`output_data.results[]`: `filename`, `pages`, `kind`, `text`, optional `note`) and `read_document` calls (`filename`, `page`, `content`, `truncated`) are shown as source cards: each result's markdown `text` is rendered with its tables and TeX math, so these output fields are part of the contract.
+During tool-enabled turns, each state change of a tool call is emitted as a `tool_call` event carrying the persisted record, as it happens (the tool loop waits for each event to be sent before its next provider call). Status moves `pending` → `running` → `completed` or `failed`, and the frontend replaces the previous state by `id`. `provider` and `model` name the model that asked for the call (`null` on calls recorded before they were tracked). Tool calls are not drawn in the conversation: while one runs, the chat shows a phrase for it (`components/conversation/toolActivity.ts`), and their details are listed in the chat statistics panel. Completed `find_in_documents` and `search_documents` calls (`output_data.results[]`: `filename`, `pages`, `kind`, `text`, optional `note`) and `read_document` calls (`filename`, `page`, `content`, `truncated`) are shown as source cards, folded under the reply that follows them: each result's markdown `text` is rendered with its tables and TeX math, so these output fields are part of the contract.
 
 ```json
-{"type":"tool_call","tool_call":{"id":7,"conversation_id":3,"provider_call_id":"call_abc","tool_name":"read_file","input_data":{"path":"main.tex"},"output_data":null,"status":"running","error":null,"created_at":"2026-09-19T10:00:00Z","completed_at":null}}
+{"type":"tool_call","tool_call":{"id":7,"conversation_id":3,"provider_call_id":"call_abc","tool_name":"read_file","input_data":{"path":"main.tex"},"output_data":null,"status":"running","error":null,"provider":"ollama","model":"qwen3.5:4b","created_at":"2026-09-19T10:00:00Z","completed_at":null}}
+```
+
+After each provider call (every tool round, the hidden `save_memory` follow-up, or a plain streamed reply) a `usage` event reports its tokens; the chat route saves it for the project's chat statistics. Token counts are `null` when the provider doesn't report them (Gemini doesn't yet).
+
+```json
+{"type":"usage","provider":"ollama","model":"qwen3.5:4b","prompt_tokens":3756,"completion_tokens":68}
 ```
 
 An error after streaming starts is:
@@ -141,7 +147,28 @@ Response: an array of project objects.
 DELETE /api/projects/:id/conversation
 ```
 
-Deletes the project's chat: its conversations, messages, and tool calls. The next chat message starts a new conversation. Response: `204`, or `404` for an unknown project.
+Deletes the project's chat: its conversations, messages, tool calls, and recorded token use. The next chat message starts a new conversation. Response: `204`, or `404` for an unknown project.
+
+### Chat statistics
+
+```text
+GET /api/projects/:id/conversation/stats
+```
+
+Token use per model and tool use of the project's chat, for the statistics panel (the frontend counts `usage` events on top while a reply streams, then loads this again).
+
+```json
+{
+  "total_tokens": 76287, "prompt_tokens": 74548, "completion_tokens": 1739,
+  "models": [
+    { "provider": "ollama", "model": "nemotron-3.5-bolt", "calls": 6, "prompt_tokens": 52959, "completion_tokens": 872, "total_tokens": 53831, "tools": { "find_in_documents": 1, "read_document": 1 } }
+  ],
+  "tools": { "find_in_documents": 4, "read_document": 1 },
+  "untracked_replies": 0
+}
+```
+
+`models` is ordered by tokens; tool calls recorded before models were tracked are grouped under `"model": null`. `untracked_replies` counts replies saved before token use was recorded. Response: `200`, or `404` for an unknown project.
 
 ### Create a project
 
@@ -409,7 +436,7 @@ Replaces:
 GET /api/provider-connections/:connectionId/models
 ```
 
-Purpose: populate the model selector for the active provider connection.
+Purpose: populate the chat model choice in Settings (and the proofreading model menu) for the active provider connection. Ollama leaves out embedding-only models.
 
 Used by: workspace model selector and persisted per-connection model preference.
 
@@ -596,7 +623,7 @@ Projects and tool calls are persisted by the backend, but chat messages are not:
 | --- | --- |
 | `session.prompt` | `POST /api/chat` |
 | `session.cancel` | Abort the active `/api/chat` request |
-| `session/event` assistant text frames | NDJSON `assistant_start`, `assistant_delta`, `assistant_end`, `tool_call`, `done`, and `error` events |
+| `session/event` assistant text frames | NDJSON `assistant_start`, `assistant_delta`, `assistant_end`, `tool_call`, `usage`, `done`, and `error` events |
 | `session.models`, `llm.models` | `GET /api/provider-connections/:connectionId/models` |
 | `llm.providers` and LLM adapter registry | `GET /api/providers/` |
 | Provider route/configuration state | `GET /api/provider-connections/` |

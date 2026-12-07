@@ -9,9 +9,9 @@ const VISIBLE_HITS = 3;
 // Longer passages start folded so a search doesn't push the answer off screen.
 const FOLD_CHARS = 700;
 
-type CardKind = "table" | "formula" | "passage" | "reading";
+export type CardKind = "table" | "formula" | "passage" | "reading";
 
-interface SourceCard {
+export interface SourceCard {
   key: string;
   kind: CardKind;
   filename: string;

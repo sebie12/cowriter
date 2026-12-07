@@ -22,9 +22,42 @@ export interface ToolCall {
   error: string | null;
   calledAt: string;
   finishedAt: string | null;
+  /** The model that asked for the call; null for calls recorded before this was tracked. */
+  provider: string | null;
+  model: string | null;
 }
 
 export type ConversationItem = Message | ToolCall;
+
+/** Token use of one provider call, as streamed by the chat. */
+export interface ModelUsage {
+  provider: string;
+  model: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
+export interface ModelStats {
+  provider: string | null;
+  /** Null groups tool calls made before models were recorded. */
+  model: string | null;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  tools: Record<string, number>;
+}
+
+/** Token and tool use of a project's chat. */
+export interface ConversationStats {
+  totalTokens: number;
+  promptTokens: number;
+  completionTokens: number;
+  models: ModelStats[];
+  tools: Record<string, number>;
+  /** Replies saved before token use was recorded. */
+  untrackedReplies: number;
+}
 
 /** TipTap/ProseMirror document JSON as stored by the backend. */
 export interface DraftDocument {

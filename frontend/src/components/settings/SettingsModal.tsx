@@ -4,6 +4,7 @@ import type { ProviderSummary } from "../../types/providers";
 import { ProviderAuthPanel } from "../providers/ProviderAuthPanel";
 import { ProvidersSettings } from "../providers/ProvidersSettings";
 import { CloseIcon } from "../ui/Icons";
+import { ChatModelSettings, type ChatModelChoice } from "./ChatModelSettings";
 import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 
@@ -12,6 +13,8 @@ interface SettingsModalProps {
   activeConnectionId: number | null;
   selectionDisabled: boolean;
   onSelectActiveConnection: (connectionId: number) => void;
+  initialSection?: SettingsSection;
+  chatModel: ChatModelChoice;
   onClose: () => void;
 }
 
@@ -20,9 +23,11 @@ export function SettingsModal({
   activeConnectionId,
   selectionDisabled,
   onSelectActiveConnection,
+  initialSection = "model-providers",
+  chatModel,
   onClose,
 }: SettingsModalProps) {
-  const [selectedSection, setSelectedSection] = useState<SettingsSection>("model-providers");
+  const [selectedSection, setSelectedSection] = useState<SettingsSection>(initialSection);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -114,6 +119,15 @@ export function SettingsModal({
                   onRefresh={() => void refreshProviders()}
                   onSelectActiveConnection={onSelectActiveConnection}
                   onSelectProvider={selectProvider}
+                />
+              )}
+              {selectedSection === "chat-model" && (
+                <ChatModelSettings
+                  {...chatModel}
+                  activeConnectionId={activeConnectionId}
+                  selectionDisabled={selectionDisabled}
+                  onSelectActiveConnection={onSelectActiveConnection}
+                  onOpenProviders={() => setSelectedSection("model-providers")}
                 />
               )}
             </div>

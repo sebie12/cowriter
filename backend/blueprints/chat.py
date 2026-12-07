@@ -113,7 +113,7 @@ def parse_chat_payload(payload):
 
 
 class AssistantMessageRecorder:
-    """Collects streamed assistant segments and saves each one to the project's chat."""
+    """Saves each streamed assistant segment, and each model call's token use, to the project's chat."""
 
     def __init__(self, history: Any | None, project_id: int | None):
         self.history = history if project_id is not None else None
@@ -131,6 +131,14 @@ class AssistantMessageRecorder:
             self.pending[message_id][1].append(event.get("content") or "")
         elif event_type == "assistant_end":
             self._save(message_id)
+        elif event_type == "usage":
+            self.history.add_model_call(
+                self.project_id,
+                event.get("provider") or "",
+                event.get("model") or "",
+                event.get("prompt_tokens"),
+                event.get("completion_tokens"),
+            )
 
     def flush(self) -> None:
         """Save segments cut short by an error or a stopped response."""

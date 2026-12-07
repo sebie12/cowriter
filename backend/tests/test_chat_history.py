@@ -4,7 +4,7 @@ from datetime import datetime
 from flask import Flask
 
 from backend.blueprints.projects import projects_bp
-from backend.database import Conversation, Message, Project, ToolCall, db
+from backend.database import Conversation, Message, ModelCall, Project, ToolCall, db
 from backend.services.chat_history import ChatHistoryService, utc_from_iso
 
 
@@ -31,6 +31,45 @@ class ChatHistoryTests(unittest.TestCase):
         db.drop_all()
         db.engine.dispose()
         self.context.pop()
+
+    def test_stats_add_up_tokens_and_tools_per_model(self):
+        self.history.add_message(self.project.id, "assistant", "Old reply", datetime(2026, 11, 1, 9, 0, 0))
+        conversation = Conversation.query.filter_by(project_id=self.project.id).one()
+        db.session.add(ToolCall(conversation_id=conversation.id, tool_name="read_file", input_data={},
+                                status="completed", created_at=datetime(2026, 11, 1, 9, 0, 0)))
+        for provider, model, prompt, completion, tool in [
+            ("ollama", "qwen3.5:4b", 100, 20, "find_in_documents"),
+            ("ollama", "qwen3.5:4b", 150, 30, "find_in_documents"),
+            ("ollama", "nemotron", 400, 50, "read_document"),
+        ]:
+            self.history.add_model_call(self.project.id, provider, model, prompt, completion)
+            db.session.add(ToolCall(conversation_id=conversation.id, tool_name=tool, input_data={},
+                                    status="completed", provider=provider, model=model))
+        db.session.commit()
+        self.history.add_model_call(self.other.id, "ollama", "qwen3.5:4b", 999, 1)
+
+        stats = self.app.test_client().get(f"/api/projects/{self.project.id}/conversation/stats").get_json()
+
+        self.assertEqual((stats["total_tokens"], stats["prompt_tokens"], stats["completion_tokens"]), (750, 650, 100))
+        self.assertEqual(
+            [(entry["model"], entry["calls"], entry["total_tokens"], entry["tools"]) for entry in stats["models"]],
+            [
+                ("nemotron", 1, 450, {"read_document": 1}),
+                ("qwen3.5:4b", 2, 300, {"find_in_documents": 2}),
+                (None, 0, 0, {"read_file": 1}),
+            ],
+        )
+        self.assertEqual(stats["tools"], {"find_in_documents": 2, "read_document": 1, "read_file": 1})
+        self.assertEqual(stats["untracked_replies"], 1)
+
+    def test_clearing_the_chat_removes_its_usage(self):
+        self.history.add_model_call(self.project.id, "ollama", "qwen3.5:4b", 10, 2)
+
+        self.history.clear(self.project.id)
+
+        self.assertEqual(ModelCall.query.count(), 0)
+        stats = self.app.test_client().get(f"/api/projects/{self.project.id}/conversation/stats").get_json()
+        self.assertEqual((stats["total_tokens"], stats["models"], stats["tools"]), (0, [], {}))
 
     def test_messages_and_tool_calls_come_back_with_the_project(self):
         self.history.add_message(self.project.id, "user", "Rename it", datetime(2026, 11, 16, 14, 0, 0))

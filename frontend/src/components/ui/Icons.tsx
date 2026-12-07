@@ -89,3 +89,7 @@ export function MemoryIcon(props: IconProps) {
 export function ChatIcon(props: IconProps) {
   return <Icon {...props}><path d="M3 2.5h10A1.5 1.5 0 0 1 14.5 4v6a1.5 1.5 0 0 1-1.5 1.5H7.5L4 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z" stroke="currentColor" strokeLinejoin="round" /></Icon>;
 }
+
+export function StatsIcon(props: IconProps) {
+  return <Icon {...props}><path d="M2.5 13.5h11" stroke="currentColor" strokeLinecap="round" /><path d="M4.5 11V8M8 11V4M11.5 11V6.5" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}

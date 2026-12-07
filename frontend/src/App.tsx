@@ -7,6 +7,8 @@ import { Workspace } from "./components/Workspace";
 import { WindowControls } from "./components/ui/WindowControls";
 import type { ProjectView } from "./components/projectViews";
 import { useProviders } from "./hooks/useProviders";
+import { useConversationStats } from "./hooks/useConversationStats";
+import type { SettingsSection } from "./components/settings/SettingsSidebar";
 import { projectFilesystemService } from "./services/projectFilesystem";
 import { normalizeProjectSettings } from "./services/backend/cowriterApi";
 import type { CowriterApi } from "./services/backend/types";
@@ -88,6 +90,7 @@ export default function App({ api }: { api: CowriterApi }) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ProjectView>("work");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("model-providers");
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -116,6 +119,7 @@ export default function App({ api }: { api: CowriterApi }) {
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
+  const chatStats = useConversationStats(api, selectedProject?.id ?? null);
   const chatProviderIds = new Set(
     providerState.providers
       .filter((provider) => provider.chatSupported)
@@ -426,6 +430,8 @@ export default function App({ api }: { api: CowriterApi }) {
           } else if (event.type === "assistant_end") {
             streamingMessageIds.delete(event.messageId);
             updateProjectMessageStatus(activeProject.id, event.messageId, "complete");
+          } else if (event.type === "usage") {
+            chatStats.applyUsage(activeProject.id, event.usage);
           } else if (event.type === "tool_call") {
             upsertProjectToolCall(activeProject.id, event.toolCall);
             applyProjectSettingsChange(activeProject.id, event.toolCall);
@@ -460,6 +466,8 @@ export default function App({ api }: { api: CowriterApi }) {
       isSendingRef.current = false;
       setIsSending(false);
       setSendingProjectId(null);
+      // The stored totals replace the live count (and include calls whose events were cut off).
+      chatStats.refresh();
     }
   };
 
@@ -534,6 +542,7 @@ export default function App({ api }: { api: CowriterApi }) {
     setProjects((currentProjects) => currentProjects.map((project) => project.id === projectId
       ? { ...project, conversationItems: [] }
       : project));
+    chatStats.refresh();
   };
 
   const handleDraftChange = (projectId: string, draft: DraftDocument) => {
@@ -583,7 +592,18 @@ export default function App({ api }: { api: CowriterApi }) {
     setError(null);
   };
 
-  const openSettings = () => {
+  const selectChatModel = (modelId: string) => {
+    if (!activeConnection || !models.some((model) => model.id === modelId)) {
+      return;
+    }
+    setModelByConnectionId((currentModels) => ({
+      ...currentModels,
+      [String(activeConnection.id)]: modelId,
+    }));
+  };
+
+  const openSettings = (section: SettingsSection = "model-providers") => {
+    setSettingsSection(section);
     setIsSettingsOpen(true);
     setIsProjectModalOpen(false);
     setError(null);
@@ -604,7 +624,7 @@ export default function App({ api }: { api: CowriterApi }) {
           error={error}
           onNewProject={openNewProject}
           onSelectProject={handleSelectProject}
-          onOpenSettings={openSettings}
+          onOpenSettings={() => openSettings()}
         />
       ) : (
       <>
@@ -618,7 +638,7 @@ export default function App({ api }: { api: CowriterApi }) {
           setSelectedProjectId(null);
           setError(null);
         }}
-        onOpenSettings={openSettings}
+        onOpenSettings={() => openSettings()}
         onSelectView={setActiveView}
         onToggleCollapsed={() => setSidebarCollapsed((collapsed) => !collapsed)}
       />
@@ -645,21 +665,15 @@ export default function App({ api }: { api: CowriterApi }) {
           setModelsConnectionId(null);
           setActiveConnectionId(connectionId);
         }}
-        onSelectModel={(modelId) => {
-          if (!activeConnection || !models.some((model) => model.id === modelId)) {
-            return;
-          }
-          setModelByConnectionId((currentModels) => ({
-            ...currentModels,
-            [String(activeConnection.id)]: modelId,
-          }));
-        }}
+        onSelectModel={selectChatModel}
         onSendMessage={handleSendMessage}
         onStopMessage={handleStopMessage}
         onDeleteChat={handleDeleteChat}
         onDraftChange={handleDraftChange}
         onProjectUpdated={handleProjectUpdated}
-        onOpenSettings={openSettings}
+        onOpenSettings={() => openSettings()}
+        onChooseModel={() => openSettings("chat-model")}
+        chatStats={chatStats}
       />
       </>
       )}
@@ -681,6 +695,19 @@ export default function App({ api }: { api: CowriterApi }) {
             setModels([]);
             setModelsConnectionId(null);
             setActiveConnectionId(connectionId);
+          }}
+          initialSection={settingsSection}
+          chatModel={{
+            providers: connectedProviders.map((connection) => ({
+              id: connection.id,
+              name: providerState.providers.find((provider) => provider.id === connection.providerId)?.name ?? connection.providerId,
+              detail: connection.accountLabel,
+            })),
+            models,
+            selectedModelId,
+            isLoading: isModelsLoading,
+            error: modelsError,
+            onSelectModel: selectChatModel,
           }}
           onClose={() => setIsSettingsOpen(false)}
         />

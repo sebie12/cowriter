@@ -1,19 +1,11 @@
 import { KeyboardEvent, useEffect, useRef, useState } from "react";
-import type { ProviderModel } from "../../types/providers";
 import { SendIcon } from "../ui/Icons";
-import { ModelSelector, type ProviderOption } from "./ModelSelector";
 
 export interface ComposerProps {
   isSending: boolean;
   canSend: boolean;
-  providers: ProviderOption[];
-  activeProviderId: number | null;
-  models: ProviderModel[];
-  selectedModelId: string | null;
-  isModelsLoading: boolean;
-  modelsError: string | null;
-  onSelectProvider: (id: number) => void;
-  onSelectModel: (id: string) => void;
+  /** No chat model is chosen; the composer points to Settings, where it is picked. */
+  needsModel: boolean;
   onSend: (message: string) => void;
   onStop: () => void;
   onOpenSettings: () => void;
@@ -22,14 +14,7 @@ export interface ComposerProps {
 export function Composer({
   isSending,
   canSend,
-  providers,
-  activeProviderId,
-  models,
-  selectedModelId,
-  isModelsLoading,
-  modelsError,
-  onSelectProvider,
-  onSelectModel,
+  needsModel,
   onSend,
   onStop,
   onOpenSettings,
@@ -72,6 +57,12 @@ export function Composer({
         send();
       }}
     >
+      {needsModel && (
+        <p className="composer-hint">
+          <button type="button" onClick={onOpenSettings}>Choose a chat model in Settings</button>
+          {" "}to start chatting.
+        </p>
+      )}
       <div className="composer" data-composer-card>
         <textarea
           ref={textareaRef}
@@ -82,31 +73,15 @@ export function Composer({
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={handleKeyDown}
         />
-        <div className="composer-toolbar">
-          <div className="composer-trailing">
-            <ModelSelector
-              providers={providers}
-              activeProviderId={activeProviderId}
-              models={models}
-              selectedModelId={selectedModelId}
-              isLoading={isModelsLoading}
-              error={modelsError}
-              disabled={isSending}
-              onOpenSettings={onOpenSettings}
-              onSelectProvider={onSelectProvider}
-              onSelectModel={onSelectModel}
-            />
-            {isSending ? (
-              <button className="send-button stop-button" type="button" onClick={onStop} aria-label="Stop response">
-                <span aria-hidden="true" />
-              </button>
-            ) : (
-              <button className="send-button" type="submit" disabled={!canSend || !value.trim()} aria-label="Send message">
-                <SendIcon />
-              </button>
-            )}
-          </div>
-        </div>
+        {isSending ? (
+          <button className="send-button stop-button" type="button" onClick={onStop} aria-label="Stop response">
+            <span aria-hidden="true" />
+          </button>
+        ) : (
+          <button className="send-button" type="submit" disabled={!canSend || !value.trim()} aria-label="Send message">
+            <SendIcon />
+          </button>
+        )}
       </div>
     </form>
   );

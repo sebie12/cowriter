@@ -1630,13 +1630,16 @@ textarea:focus-visible {
   margin: 0 auto;
 }
 
+/* Concentric: the corner radius is the send button's radius plus its inset. */
 .composer {
+  --composer-inset: 8px;
+  --composer-button: 32px;
   position: relative;
   display: flex;
   width: 100%;
   flex-direction: column;
   border: 1px solid #393940;
-  border-radius: 22px;
+  border-radius: calc(var(--composer-button) / 2 + var(--composer-inset));
   background: #212125;
   box-shadow: 0 14px 42px rgb(0 0 0 / 28%), 0 1px 2px rgb(0 0 0 / 35%);
 }
@@ -1648,9 +1651,9 @@ textarea:focus-visible {
 
 .composer textarea {
   width: 100%;
-  min-height: 62px;
+  min-height: calc(var(--composer-button) + 2 * var(--composer-inset));
   max-height: 180px;
-  padding: 17px 20px 4px;
+  padding: 13px calc(var(--composer-button) + var(--composer-inset) + 10px) 13px 18px;
   overflow-y: auto;
   resize: none;
   border: 0;
@@ -1664,22 +1667,29 @@ textarea:focus-visible {
   color: var(--ds-text-3);
 }
 
-.composer-toolbar {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 4px 8px 8px 14px;
+/* Inline with the text: pinned to the bottom right, so it stays by the last line as the input grows. */
+.composer .send-button {
+  position: absolute;
+  right: var(--composer-inset);
+  bottom: var(--composer-inset);
 }
 
-.composer-trailing {
-  display: flex;
-  align-items: center;
+.composer-hint {
+  margin: 0 0 8px;
+  color: var(--ds-text-3);
+  font-size: 12.5px;
+  text-align: center;
 }
 
-.composer-trailing {
-  gap: 5px;
+.composer-hint button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ds-accent);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .send-button {
@@ -1861,8 +1871,25 @@ textarea:focus-visible {
   overflow: visible;
 }
 
+.chat-toolbar {
+  gap: 6px;
+}
+
 .chat-toolbar > * {
   margin-top: 10px;
+}
+
+.chat-stats-toggle {
+  display: grid;
+  width: 28px;
+  padding: 0;
+  place-items: center;
+}
+
+.chat-stats-toggle[aria-expanded="true"] {
+  border-color: var(--ds-border-alpha-strong);
+  background: var(--ds-active);
+  color: var(--ds-text);
 }
 
 .chat-delete-confirm {
@@ -1908,16 +1935,12 @@ textarea:focus-visible {
   color: var(--ds-danger);
 }
 
-.scroll-to-bottom-slot {
-  position: sticky;
-  z-index: 7;
-  bottom: 112px;
-  display: flex;
-  height: 0;
-  justify-content: center;
-}
-
+/* Sits on the composer seat's top edge, so it never covers the input at any height or width. */
 .scroll-to-bottom {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 50%;
+  transform: translateX(-50%);
   display: grid;
   width: 30px;
   height: 30px;
@@ -4423,4 +4446,431 @@ textarea:focus-visible {
   .issue--active {
     outline-color: Highlight;
   }
+}
+
+
+/* Chat tab: the conversation, with the statistics panel as a right-hand column when open. */
+.chat-tab {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-tab[hidden] {
+  display: none;
+}
+
+.chat-scroll {
+  min-width: 0;
+}
+
+.chat-stats-column {
+  display: flex;
+  width: 300px;
+  flex: 0 0 300px;
+  min-height: 0;
+  border-left: 1px solid var(--ds-border-alpha);
+  background: color-mix(in srgb, var(--ds-sidebar) 70%, var(--ds-bg));
+}
+
+@media (max-width: 900px) {
+  /* Narrow windows: the panel overlays the chat instead of squeezing it. */
+  .chat-stats-column {
+    position: absolute;
+    z-index: 20;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 100%);
+    box-shadow: -18px 0 42px rgb(0 0 0 / 32%);
+  }
+}
+
+.chat-stats {
+  display: flex;
+  width: 100%;
+  min-height: 0;
+  flex-direction: column;
+  color: var(--ds-text-2);
+  font-family: "SN Pro", ui-sans-serif, system-ui, sans-serif;
+  font-size: 12.5px;
+}
+
+.chat-stats-header {
+  display: flex;
+  height: 48px;
+  flex: 0 0 48px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 0 16px;
+}
+
+.chat-stats-header h2 {
+  margin: 0;
+  color: var(--ds-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chat-stats-close {
+  --squircle-radius: 8px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-3);
+  cursor: pointer;
+}
+
+.chat-stats-close:hover {
+  background: var(--ds-hover);
+  color: var(--ds-text);
+}
+
+.chat-stats-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 24px;
+  scrollbar-width: thin;
+}
+
+.chat-stats-total {
+  --stats-radius: 14px;
+  margin: 0 0 18px;
+  padding: 14px;
+  border: 1px solid var(--ds-border-alpha);
+  border-radius: var(--stats-radius);
+  background: var(--ds-elevated);
+}
+
+.chat-stats-total-value {
+  margin: 4px 0 2px;
+  color: var(--ds-text);
+  font-size: 26px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.chat-stats-total-split,
+.chat-stats-subtle,
+.chat-stats-empty {
+  margin: 0;
+  color: var(--ds-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-stats-empty {
+  padding: 4px 6px;
+}
+
+.chat-stats-loading {
+  color: var(--ds-text-3);
+}
+
+.chat-stats-note {
+  margin: 10px 0 0;
+  color: var(--ds-text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.chat-stats-error {
+  margin: 0 0 12px;
+  color: var(--ds-danger);
+}
+
+.chat-stats-section {
+  margin: 0 0 18px;
+}
+
+.chat-stats-section > .eyebrow {
+  margin: 0 0 6px;
+  padding: 0 6px;
+}
+
+.chat-stats-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-stats-row {
+  --squircle-radius: 9px;
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.chat-stats-row:hover,
+.chat-stats-entry[data-open="true"] > .chat-stats-row {
+  background: var(--ds-hover);
+  color: var(--ds-text);
+}
+
+.chat-stats-chevron {
+  flex: 0 0 14px;
+  color: var(--ds-text-3);
+}
+
+.chat-stats-row-label {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--ds-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-stats-row-label small {
+  color: var(--ds-text-3);
+  font-size: 10.5px;
+}
+
+.chat-stats-row-label code,
+.chat-stats-counts code {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  font-size: 11.5px;
+}
+
+.chat-stats-row-detail {
+  flex: 0 0 auto;
+  color: var(--ds-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-stats-entry-body {
+  padding: 6px 8px 10px 24px;
+}
+
+.chat-stats-counts {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-stats-counts li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ds-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-stats-calls {
+  display: grid;
+  gap: 6px;
+  margin-left: -16px;
+}
+
+.chat-stats-calls .tool-call-item {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* Sources the document tools found, folded under the reply that used them. */
+.conversation-turn > .message-row:has(+ .sources-strip) {
+  margin-bottom: 10px;
+}
+
+.sources-strip {
+  --tool-call-radius: 14px;
+  margin: 0 0 34px;
+  border: 1px solid var(--ds-border-alpha);
+  border-radius: var(--tool-call-radius);
+  background: color-mix(in srgb, var(--ds-elevated) 60%, transparent);
+  font-family: "SN Pro", ui-sans-serif, system-ui, sans-serif;
+}
+
+.sources-strip-toggle {
+  /* Concentric with the strip: its radius minus the 4px inset. */
+  --squircle-radius: calc(var(--tool-call-radius) - 4px);
+  display: flex;
+  width: calc(100% - 8px);
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  margin: 4px;
+  padding: 4px 10px 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.sources-strip-toggle:hover {
+  background: var(--ds-hover);
+}
+
+.sources-strip-chevron {
+  flex: 0 0 14px;
+  color: var(--ds-text-3);
+}
+
+.sources-strip-title {
+  color: var(--ds-text);
+  font-weight: 600;
+}
+
+.sources-strip-counts {
+  color: var(--ds-text-2);
+  white-space: nowrap;
+}
+
+.sources-strip-files {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ds-text-3);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sources-strip-body {
+  display: grid;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+/* What the model is doing while a tool runs. */
+.tool-activity {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 9px;
+  color: var(--ds-text-3);
+  font-family: "SN Pro", ui-sans-serif, system-ui, sans-serif;
+  font-size: 13px;
+}
+
+.tool-activity-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--ds-status-running);
+  animation: tool-activity-pulse 1.2s ease-in-out infinite;
+}
+
+.tool-activity-text {
+  animation: tool-activity-in 260ms ease-out;
+}
+
+@keyframes tool-activity-pulse {
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+@keyframes tool-activity-in {
+  from { opacity: 0; filter: blur(3px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-activity-dot,
+  .tool-activity-text {
+    animation: none;
+  }
+}
+
+/* Settings: chat model list. */
+.chat-model-list {
+  display: grid;
+  gap: 2px;
+  margin: 18px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.chat-model-list legend {
+  margin: 0 0 8px;
+  padding: 0;
+  color: #e3e3e6;
+  font-size: 12px;
+  font-weight: 620;
+}
+
+.chat-model-option {
+  --squircle-radius: 9px;
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.chat-model-option:hover,
+.chat-model-option[data-selected="true"] {
+  background: var(--ds-hover);
+  color: var(--ds-text);
+}
+
+.chat-model-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chat-model-option:has(input:focus-visible) {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+
+.chat-model-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-model-check {
+  color: var(--ds-accent);
+}
+
+.chat-model-list:disabled .chat-model-option {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.chat-model-status {
+  margin: 4px 0;
+  color: var(--ds-text-3);
+  font-size: 12px;
+}
+
+.chat-model-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  color: var(--ds-text-2);
+  font-size: 12.5px;
 }
