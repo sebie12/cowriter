@@ -1,5 +1,6 @@
 import type {
   ChatRequest,
+  ConversationStats,
   CreateProjectInput,
   DocumentEmbeddingStatus,
   DraftDocument,
@@ -14,6 +15,7 @@ import type {
   ProofreadRequest,
   ProofreadResult,
   ProjectDocument,
+  ModelUsage,
   ToolCall,
 } from "../../types";
 import type {
@@ -30,6 +32,7 @@ export type ChatStreamEvent =
   | { type: "assistant_delta"; messageId: string; content: string }
   | { type: "assistant_end"; messageId: string; finishedAt: string }
   | { type: "tool_call"; toolCall: ToolCall }
+  | { type: "usage"; usage: ModelUsage }
   | { type: "done" };
 
 export interface CowriterApi {
@@ -39,6 +42,8 @@ export interface CowriterApi {
   saveDraft(projectId: string, draft: DraftDocument | null, signal?: AbortSignal): Promise<void>;
   /** Deletes the project's chat (messages and tool calls); the next message starts a new one. */
   deleteChat(projectId: string, signal?: AbortSignal): Promise<void>;
+  /** Token use per model and tool use of the project's chat. */
+  getConversationStats(projectId: string, signal?: AbortSignal): Promise<ConversationStats>;
   listDocuments(projectId: string, signal?: AbortSignal): Promise<ProjectDocument[]>;
   /** Uploads one file; rejects with DuplicateDocumentError when the project already has it. */
   uploadDocument(projectId: string, file: File, signal?: AbortSignal): Promise<ProjectDocument>;

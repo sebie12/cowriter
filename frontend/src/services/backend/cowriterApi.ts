@@ -9,6 +9,8 @@ import type {
 } from "../../types/providers";
 import type {
   ConversationItem,
+  ConversationStats,
+  ModelStats,
   DraftDocument,
   Memory,
   Message,
@@ -272,6 +274,46 @@ function normalizeToolCall(value: unknown): ToolCall {
     error: value.error,
     calledAt: value.created_at,
     finishedAt: value.completed_at,
+    provider: optionalString(value.provider),
+    model: optionalString(value.model),
+  };
+}
+
+function tokenCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function toolCounts(value: unknown): Record<string, number> {
+  const counts: Record<string, number> = {};
+  if (isRecord(value)) {
+    for (const [name, count] of Object.entries(value)) {
+      const number = tokenCount(count);
+      if (number !== null) counts[name] = number;
+    }
+  }
+  return counts;
+}
+
+function normalizeConversationStats(value: unknown): ConversationStats {
+  if (!isRecord(value) || !Array.isArray(value.models)) {
+    throw new Error("Backend returned invalid conversation statistics.");
+  }
+  const models: ModelStats[] = value.models.filter(isRecord).map((entry) => ({
+    provider: optionalString(entry.provider),
+    model: optionalString(entry.model),
+    calls: tokenCount(entry.calls) ?? 0,
+    promptTokens: tokenCount(entry.prompt_tokens) ?? 0,
+    completionTokens: tokenCount(entry.completion_tokens) ?? 0,
+    totalTokens: tokenCount(entry.total_tokens) ?? 0,
+    tools: toolCounts(entry.tools),
+  }));
+  return {
+    totalTokens: tokenCount(value.total_tokens) ?? 0,
+    promptTokens: tokenCount(value.prompt_tokens) ?? 0,
+    completionTokens: tokenCount(value.completion_tokens) ?? 0,
+    models,
+    tools: toolCounts(value.tools),
+    untrackedReplies: tokenCount(value.untracked_replies) ?? 0,
   };
 }
 
@@ -430,6 +472,17 @@ function processStreamLine(line: string): ChatStreamEvent | { type: "error"; err
   if (value.type === "tool_call") {
     return { type: "tool_call", toolCall: normalizeToolCall(value.tool_call) };
   }
+  if (value.type === "usage" && typeof value.model === "string" && typeof value.provider === "string") {
+    return {
+      type: "usage",
+      usage: {
+        provider: value.provider,
+        model: value.model,
+        promptTokens: tokenCount(value.prompt_tokens),
+        completionTokens: tokenCount(value.completion_tokens),
+      },
+    };
+  }
   if (value.type === "done") {
     return { type: "done" };
   }
@@ -521,6 +574,13 @@ export const cowriterApi: CowriterApi = {
       method: "DELETE",
       signal,
     });
+  },
+
+  async getConversationStats(projectId, signal) {
+    return normalizeConversationStats(await requestJson<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/conversation/stats`,
+      { signal },
+    ));
   },
 
   async reindexDocument(projectId, documentId, signal) {

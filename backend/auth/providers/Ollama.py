@@ -126,7 +126,24 @@ class OllamaProvider:
         if not config.endpoint_url:
             raise LLMError("Ollama server is not configured.", 409)
 
-        return self._list_models(config.endpoint_url)
+        models = self._list_models(config.endpoint_url)
+        # Embedding-only models (no "completion" capability) can't chat; leave them out.
+        chat_models = []
+        try:
+            with self._client(config, 5.0) as client:
+                for model in models:
+                    try:
+                        capabilities = getattr(client.show(model), "capabilities", None) or []
+                    except Exception:
+                        capabilities = []
+                    if "embedding" in capabilities and "completion" not in capabilities:
+                        continue
+                    chat_models.append(model)
+        except LLMError:
+            raise
+        except Exception:
+            return models
+        return chat_models
 
     def _list_models(self, endpoint_url: str) -> list[str]:
         try:

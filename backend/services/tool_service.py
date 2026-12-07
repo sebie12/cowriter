@@ -17,12 +17,16 @@ class ToolCallService:
         provider_call_id,
         tool_name,
         input_data,
+        provider=None,
+        model=None,
     ):
         return self.create_tool_call(ToolCall(
             conversation_id=conversation_id,
             provider_call_id=provider_call_id,
             tool_name=tool_name,
             input_data=input_data,
+            provider=provider,
+            model=model,
             status="pending",
             created_at=self._utcnow(),
         ))

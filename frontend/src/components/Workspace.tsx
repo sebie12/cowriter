@@ -2,6 +2,7 @@ import { useMemories } from "../hooks/useMemories";
 import { useDocuments } from "../hooks/useDocuments";
 import { useDocumentEmbedding } from "../hooks/useDocumentEmbedding";
 import { handleWindowDragMouseDown } from "../services/appWindow";
+import type { ConversationStatsState } from "../hooks/useConversationStats";
 import type { CowriterApi } from "../services/backend/types";
 import type { DraftDocument, Project } from "../types";
 import type { ProviderModel } from "../types/providers";
@@ -35,6 +36,9 @@ interface WorkspaceProps {
   onDraftChange: (projectId: string, draft: DraftDocument) => void;
   onProjectUpdated: (project: Project) => void;
   onOpenSettings: () => void;
+  /** Opens Settings at the chat model choice. */
+  onChooseModel: () => void;
+  chatStats: ConversationStatsState;
 }
 
 export function Workspace({
@@ -59,6 +63,8 @@ export function Workspace({
   onDraftChange,
   onProjectUpdated,
   onOpenSettings,
+  onChooseModel,
+  chatStats,
 }: WorkspaceProps) {
   const documents = useDocuments(api, project.id);
   // Refreshes the passage count whenever a document finishes (or restarts) indexing.
@@ -73,15 +79,8 @@ export function Workspace({
     onStop: onStopMessage,
     isSending,
     canSend: Boolean(selectedModelId) && !isModelsLoading,
-    providers,
-    activeProviderId,
-    models,
-    selectedModelId,
-    isModelsLoading,
-    modelsError,
-    onSelectProvider,
-    onSelectModel,
-    onOpenSettings,
+    needsModel: !selectedModelId && !isModelsLoading,
+    onOpenSettings: onChooseModel,
   };
 
   return (
@@ -129,6 +128,7 @@ export function Workspace({
             canDeleteChat={!isSending}
             onDeleteChat={() => onDeleteChat(project.id)}
             composer={composer}
+            stats={chatStats}
           />
           <MemoriesTab isActive={activeView === "memories"} memories={memories} />
           <InstructionsTab

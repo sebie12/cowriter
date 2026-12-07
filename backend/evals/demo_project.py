@@ -139,6 +139,16 @@ class Conversation:
         self.conversation_id = ConversationService().get_or_create_for_project(project_id).id
         self.tools = {tool.definition.name: tool for tool in app.extensions["chat_service"].local_tools}
         self.count = 0
+        self.provider, self.model = "ollama", "qwen3.5:4b"
+
+    def use(self, model: str) -> None:
+        """The model that answers from here on (the chat statistics group by it)."""
+        self.model = model
+
+    def usage(self, *rounds: tuple[int, int]) -> None:
+        """Record a turn's model calls, one (prompt, completion) token pair per round."""
+        for prompt, completion in rounds:
+            self.history.add_model_call(self.project_id, self.provider, self.model, prompt, completion)
 
     def say(self, role: str, content: str) -> None:
         self.history.add_message(self.project_id, role, content)
@@ -149,7 +159,7 @@ class Conversation:
         self.count += 1
         record = self.calls.start_tool_call(
             conversation_id=self.conversation_id, provider_call_id=f"demo-{self.count}",
-            tool_name=name, input_data=arguments,
+            tool_name=name, input_data=arguments, provider=self.provider, model=self.model,
         )
         self.calls.mark_tool_call_running(record.id)
         run_arguments = {**arguments, **({"max_chars": budget} if budget else {})}
@@ -182,6 +192,7 @@ def _record_conversation(app, project_id: int, document_ids: dict[str, int], sem
     channels = chat.call("find_in_documents", {"text": "alternativas aprendizagem online email"})
     equipment = chat.call("find_in_documents", {"text": "computador próprio internet em casa",
                                                 "document_id": document_ids["pt-ensino-distancia-covid"]})
+    chat.usage((2140, 61), (3388, 58), (4630, 412))
     chat.say("assistant", f"""Almost everyone had the basics, but far fewer had a good place to study.
 
 **Channels** besides the institution's own platform ({survey}, {_pages(channels, survey)}, Tabela 2):
@@ -203,6 +214,7 @@ def _record_conversation(app, project_id: int, document_ids: dict[str, int], sem
     chat.say("user", "What orbit did the joint fit find for HD 164604 b?")
     orbit = chat.call("find_in_documents", {"text": "HD 164604 eccentricity period",
                                             "document_id": document_ids["en-gaia-giant-planet-coplanarity"]})
+    chat.usage((5120, 49), (6311, 287))
     chat.say("assistant", f"""From Table 1 of the Gaia paper ({gaia}, {_pages(orbit, gaia)}), the joint astrometry and RV fit gives:
 
 - period \\(P_b = 650^{{+2}}_{{-1}}\\) days,
@@ -212,6 +224,7 @@ def _record_conversation(app, project_id: int, document_ids: dict[str, int], sem
 So the orbit is quite eccentric and seen close to face-on, which is why the true mass comes out much larger than \\(M_b \\sin i_b\\).""")
 
     dominance = "en-dominance-diploid-populations.pdf"
+    chat.use("nemotron-3.5-bolt")
     chat.say("user", "Which distribution do they use for the gametes in the dominance paper? Show me the equation.")
     query = {"query": "distribution of gametes as an Ising-like exponential family"}
     if semantic:
@@ -221,6 +234,7 @@ So the orbit is quite eccentric and seen close to face-on, which is why the true
             "search_documents", query, run_as="find_in_documents",
             note="Searched by keywords instead (semantic search is not set up for this project).",
         )
+    chat.usage((6702, 74), (8055, 341))
     chat.say("assistant", f"""Under weak selection they write the gamete distribution as an Ising-like exponential family, to pairwise order ({dominance}, {_pages(family, dominance)}, Eq. 3):
 
 $$
@@ -231,6 +245,7 @@ The fields \\(h_i\\) carry the single-locus effects and the couplings \\(J_{{ij}
 
     chat.say("user", "Do any of my sources discuss Proxima Centauri?")
     chat.call("find_in_documents", {"text": "Proxima Centauri"})
+    chat.usage((8530, 38), (8790, 66))
     chat.say("assistant", "No. None of your four sources mentions Proxima Centauri, so I can't cite anything on it. "
                           "The Gaia paper's sample is giant-planet pairs around other stars.")
 
@@ -241,6 +256,7 @@ The fields \\(h_i\\) carry the single-locus effects and the couplings \\(J_{{ij}
     start = text.find("truncated power-law")
     offset = max(0, text.rfind("\n\n", 0, start) + 2) if start > 0 else 0
     reading = chat.call("read_document", {"document_id": document.id, "offset": offset}, budget=READ_CHARS)
+    chat.usage((9012, 55), (11870, 298))
     chat.say("assistant", f"""The displacements follow a **truncated power law** ({mobility}, p. {reading.get('page', 1)}):
 
 $$
