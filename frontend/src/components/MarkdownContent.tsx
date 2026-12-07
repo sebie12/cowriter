@@ -1,123 +1,96 @@
-import type { ReactNode } from "react";
+import "katex/dist/katex.min.css";
+import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
-type Block =
-  | { type: "code"; content: string }
-  | { type: "heading"; level: 1 | 2 | 3; content: string }
-  | { type: "quote"; content: string }
-  | { type: "list"; items: string[]; ordered: boolean; start?: number }
-  | { type: "paragraph"; content: string };
+const TEX_COMMAND = /\\[A-Za-z]+|[\^_]\{/;
+const SEPARATOR_ROW = /^\|[\s:|-]+\|?\s*$/;
 
-function parseBlocks(content: string): Block[] {
-  const lines = content.split("\n");
-  const blocks: Block[] = [];
-  let index = 0;
+/** Inline math for `inner`; `escaped` when it came from markdown that doubled each backslash. */
+function inlineMath(inner: string, escaped: boolean): string {
+  const tex = escaped ? inner.replace(/\\\\/g, "\\") : inner;
+  return `$$${tex.replace(/\s*\n\s*/g, " ").trim()}$$`;
+}
 
-  while (index < lines.length) {
-    const line = lines[index];
-
-    if (!line.trim()) {
-      index += 1;
-      continue;
-    }
-
-    if (line.startsWith("```")) {
-      const codeLines: string[] = [];
-      index += 1;
-      while (index < lines.length && !lines[index].startsWith("```")) {
-        codeLines.push(lines[index]);
-        index += 1;
-      }
-      blocks.push({ type: "code", content: codeLines.join("\n") });
-      index += 1;
-      continue;
-    }
-
-    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
-    if (headingMatch) {
-      blocks.push({
-        type: "heading",
-        level: headingMatch[1].length as 1 | 2 | 3,
-        content: headingMatch[2],
-      });
-      index += 1;
-      continue;
-    }
-
-    if (line.startsWith("> ")) {
-      blocks.push({ type: "quote", content: line.slice(2) });
-      index += 1;
-      continue;
-    }
-
-    if (/^[-*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      const ordered = /^\d+\.\s+/.test(line);
-      const itemPattern = ordered ? /^\d+\.\s+/ : /^[-*]\s+/;
-      const start = ordered ? Number.parseInt(line, 10) : undefined;
-      while (index < lines.length && itemPattern.test(lines[index])) {
-        items.push(lines[index].replace(itemPattern, ""));
-        index += 1;
-      }
-      blocks.push({ type: "list", items, ordered, start });
-      continue;
-    }
-
-    const paragraphLines = [line];
-    index += 1;
-    while (index < lines.length && lines[index].trim() && !/^(#{1,3})\s+/.test(lines[index]) && !/^[-*]\s+/.test(lines[index]) && !/^\d+\.\s+/.test(lines[index]) && !lines[index].startsWith("> ") && !lines[index].startsWith("```")) {
-      paragraphLines.push(lines[index]);
-      index += 1;
-    }
-    blocks.push({ type: "paragraph", content: paragraphLines.join(" ") });
+/** True for a cell that is only a TeX value: no words once the commands are removed. */
+function isBareTex(value: string): boolean {
+  if (!value || value.includes("$$") || /\\\\?\(/.test(value) || !TEX_COMMAND.test(value)) {
+    return false;
   }
-
-  return blocks;
+  return !/[A-Za-z]{3,}/.test(value.replace(/\\+[A-Za-z]+/g, "").replace(/\{[^}]*\}/g, ""));
 }
 
-function renderInlineCode(content: string): ReactNode[] {
-  return content.split(/(`[^`]+`)/g).map((part, index) => {
-    if (part.startsWith("`") && part.endsWith("`")) {
-      return <code key={`${part}-${index}`}>{part.slice(1, -1)}</code>;
-    }
-
-    return part;
-  });
+/**
+ * OCR'd tables write values like `94 \\pm 2` or `166.0^{+5}_{-3}` as bare TeX, without
+ * delimiters and with markdown-escaped backslashes: a cell that is only that becomes math.
+ */
+function tableRowMath(line: string): string {
+  if (!line.startsWith("|") || SEPARATOR_ROW.test(line)) {
+    return line;
+  }
+  return line
+    .split(/(?<!\\)\|/)
+    .map((cell) => (isBareTex(cell.trim()) ? ` ${inlineMath(cell.trim(), cell.includes("\\\\"))} ` : cell))
+    .join("|");
 }
 
-export function MarkdownContent({ content }: { content: string }) {
+/**
+ * Rewrites the TeX delimiters our sources and models use into the `$$` that remark-math reads.
+ *
+ * - `\( … \)` (OCR'd PDFs, many models) becomes inline math, and so does `\\( … \\)`: the same
+ *   delimiters with markdown-escaped backslashes, as OCR'd table cells store them.
+ * - `\[ … \]` becomes display math only when it fills its own lines: LaTeX sources converted by
+ *   pandoc also contain escaped brackets (`[\[sec:intro\]](#sec:intro)`) that are not math.
+ * - Single `$` is never math, so prices ("$150/hour") and raw TeX that pandoc left in a `.tex`
+ *   source stay as they were written.
+ * - Pandoc writes converted subscripts as `r_(g)`; those underscores are escaped so two of them
+ *   don't turn the text between into emphasis.
+ *
+ * Code blocks and inline code are left alone.
+ */
+export function prepareMath(content: string): string {
+  return content
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
+    .map((part, index) => {
+      if (index % 2 === 1) {
+        return part;
+      }
+      return part
+        .replace(/(?<!\\)_\(/g, "\\_(")
+        .replace(/^[ \t]*\\\[([\s\S]+?)\\\][ \t]*$/gm, (_match, math: string) => `\n$$\n${math.trim()}\n$$\n`)
+        .split("\n")
+        .map(tableRowMath)
+        .join("\n")
+        .replace(/(\\\\|\\)\(([\s\S]+?)\1\)/g, (_match, slashes: string, math: string) => inlineMath(math, slashes.length === 2));
+    })
+    .join("");
+}
+
+const COMPONENTS: Components = {
+  // Cross-references in converted LaTeX (`[eq:trunc](#eq:trunc)`) point nowhere in the chat.
+  a: ({ node: _node, href, children, ...props }) => (href?.startsWith("#")
+    ? <span className="markdown-reference">{children}</span>
+    : <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>),
+  table: ({ node: _node, ...props }) => (
+    <div className="markdown-table-scroll">
+      <table {...props} />
+    </div>
+  ),
+};
+
+const KATEX_OPTIONS = { throwOnError: false, strict: "ignore" as const, errorColor: "var(--ds-text-3)" };
+
+export function MarkdownContent({ content, className }: { content: string; className?: string }) {
   return (
-    <div className="markdown-content">
-      {parseBlocks(content).map((block, index) => {
-        if (block.type === "code") {
-          return (
-            <pre key={index}>
-              <code>{block.content}</code>
-            </pre>
-          );
-        }
-
-        if (block.type === "heading") {
-          const HeadingTag = `h${block.level}` as "h1" | "h2" | "h3";
-          return <HeadingTag key={index}>{renderInlineCode(block.content)}</HeadingTag>;
-        }
-
-        if (block.type === "quote") {
-          return <blockquote key={index}>{renderInlineCode(block.content)}</blockquote>;
-        }
-
-        if (block.type === "list") {
-          const ListTag = block.ordered ? "ol" : "ul";
-          return (
-            <ListTag key={index} start={block.ordered ? block.start : undefined}>
-              {block.items.map((item, itemIndex) => (
-                <li key={`${item}-${itemIndex}`}>{renderInlineCode(item)}</li>
-              ))}
-            </ListTag>
-          );
-        }
-
-        return <p key={index}>{renderInlineCode(block.content)}</p>;
-      })}
+    <div className={className ? `markdown-content ${className}` : "markdown-content"}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+        rehypePlugins={[[rehypeKatex, KATEX_OPTIONS]]}
+        components={COMPONENTS}
+      >
+        {prepareMath(content)}
+      </ReactMarkdown>
     </div>
   );
 }

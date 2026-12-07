@@ -77,6 +77,17 @@ def sentence(index):
 
 
 class ChunkingTests(unittest.TestCase):
+    def test_display_formulas_are_never_cut(self):
+        sentence = "The model fits every planet pair with a joint likelihood. "
+        formula = "$$ " + " + ".join(f"x_{{{i}}}^{{2}}" for i in range(60)) + " $$ (1)"
+        text = sentence * 22 + "\n\n" + formula + "\n\n" + sentence * 30
+
+        chunks = chunk_markdown(text)
+
+        self.assertGreater(len(chunks), 2)
+        self.assertTrue(all(chunk.text.count("$$") % 2 == 0 for chunk in chunks))
+        self.assertTrue(any(formula.split(" (1)")[0] in chunk.text for chunk in chunks))
+
     def test_long_text_becomes_overlapping_windows_ending_on_sentences(self):
         text = "".join(sentence(i) for i in range(120)).strip()
 

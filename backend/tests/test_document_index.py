@@ -253,6 +253,21 @@ class KeywordSearchTests(IndexTestCase):
         self.assertLess(len(result), 520)
 
 
+    def test_snippet_never_starts_or_ends_inside_a_formula(self):
+        formula = "$$ P_t(s) = " + " + ".join(f"h_{{{i}}} s_{{{i}}}" for i in range(20)) + " $$"
+        inline = "\\(e_{b} = 0.45 \\pm 0.01\\)"
+        text = (
+            " ".join(["filler words"] * 80) + " " + formula + " so the coupling term is "
+            + "small " * 8 + "here " + inline + " " + " ".join(["more filler"] * 80)
+        )
+
+        result = snippet(text, "text", ["coupling"], [])
+
+        self.assertIn(formula, result)
+        self.assertEqual(result.count("$$") % 2, 0)
+        self.assertEqual(result.count("\\("), result.count("\\)"))
+
+
 class InMemoryIndexTests(unittest.TestCase):
     def test_tex_in_table_cells_is_found_by_its_plain_spelling(self):
         index = build_index([
