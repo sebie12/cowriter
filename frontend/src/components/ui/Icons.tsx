@@ -18,12 +18,16 @@ export function NewChatIcon(props: IconProps) {
   return <Icon {...props}><path d="M3 2.5h7.5A2.5 2.5 0 0 1 13 5v4a2.5 2.5 0 0 1-2.5 2.5H7L3.5 14v-2.5H3A2 2 0 0 1 1 9.5v-5a2 2 0 0 1 2-2Z" stroke="currentColor" /><path d="M7 5v4M5 7h4" stroke="currentColor" strokeLinecap="round" /></Icon>;
 }
 
+export function PlusIcon(props: IconProps) {
+  return <Icon {...props}><path d="M8 3v10M3 8h10" stroke="currentColor" strokeLinecap="round" /></Icon>;
+}
+
 export function SearchIcon(props: IconProps) {
   return <Icon {...props}><circle cx="7" cy="7" r="4.5" stroke="currentColor" /><path d="m10.5 10.5 3 3" stroke="currentColor" strokeLinecap="round" /></Icon>;
 }
 
 export function SettingsIcon(props: IconProps) {
-  return <Icon {...props}><circle cx="8" cy="8" r="2.2" stroke="currentColor" /><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke="currentColor" strokeLinecap="round" /></Icon>;
+  return <Icon {...props}><circle cx="8" cy="8" r="2" stroke="currentColor" /><path d="M6.12 3.47 L6.80 1.82 L9.20 1.82 L9.88 3.47 L9.88 3.47 L11.52 2.78 L13.22 4.48 L12.53 6.12 L12.53 6.12 L14.18 6.80 L14.18 9.20 L12.53 9.88 L12.53 9.88 L13.22 11.52 L11.52 13.22 L9.88 12.53 L9.88 12.53 L9.20 14.18 L6.80 14.18 L6.12 12.53 L6.12 12.53 L4.48 13.22 L2.78 11.52 L3.47 9.88 L3.47 9.88 L1.82 9.20 L1.82 6.80 L3.47 6.12 L3.47 6.12 L2.78 4.48 L4.48 2.78 L6.12 3.47Z" stroke="currentColor" strokeLinejoin="round" /></Icon>;
 }
 
 export function DataIcon(props: IconProps) {

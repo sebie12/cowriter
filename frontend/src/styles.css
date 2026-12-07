@@ -664,7 +664,7 @@ textarea:focus-visible {
   scrollbar-color: #38383f transparent;
 }
 
-/* Landing: no sidebar; the mark on the left, the projects menu on the right, settings bottom right. */
+/* Landing: no sidebar; the mark and the projects menu sit together in the middle, settings bottom right. */
 .landing {
   position: relative;
   display: flex;
@@ -672,8 +672,8 @@ textarea:focus-visible {
   min-width: 0;
   height: 100%;
   align-items: center;
-  justify-content: space-around;
-  gap: 32px;
+  justify-content: center;
+  gap: clamp(48px, 7vw, 112px);
   overflow: hidden auto;
   padding: 40px 32px 72px;
   background: var(--ds-bg);
@@ -724,11 +724,9 @@ textarea:focus-visible {
 
 .landing-menu-header h2 {
   margin: 0;
-  color: var(--ds-text-3);
-  font-size: 12px;
+  color: var(--ds-text-2);
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .landing-filter {
@@ -759,7 +757,7 @@ textarea:focus-visible {
 
 .landing-projects {
   display: flex;
-  min-height: 240px;
+  min-height: 0;
   max-height: min(440px, 55vh);
   flex-direction: column;
   gap: 2px;
@@ -773,11 +771,13 @@ textarea:focus-visible {
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     "title time"
-    "path time";
-  align-items: center;
+    "path path";
+  align-content: center;
+  align-items: baseline;
+  min-height: 56px;
   column-gap: 16px;
-  row-gap: 2px;
-  padding: 11px 12px;
+  row-gap: 3px;
+  padding: 9px 12px;
   border-radius: 9px;
   color: var(--ds-text);
   text-align: left;
@@ -809,6 +809,7 @@ textarea:focus-visible {
   grid-area: time;
   color: var(--ds-text-3);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .landing-empty {
@@ -826,14 +827,22 @@ textarea:focus-visible {
   gap: 8px;
   border-top: 1px solid var(--ds-border-soft);
   border-radius: 0 0 var(--ds-radius-lg) var(--ds-radius-lg);
-  color: var(--ds-text);
+  color: var(--ds-accent);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
+  transition: background-color 120ms ease-out;
 }
 
 .landing-new-project:hover,
 .landing-new-project:focus-visible {
   background: var(--ds-hover);
+}
+
+.landing-project:focus-visible,
+.landing-new-project:focus-visible,
+.landing-settings:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
 }
 
 .landing-settings {
