@@ -135,6 +135,11 @@ export default function App({ api }: { api: CowriterApi }) {
     (connection) => connection.id === activeConnectionId
       && connectedProviders.some((candidate) => candidate.id === connection.id),
   ) ?? null;
+  // Remembered so a replaced connection can be followed by the same provider's new one.
+  const activeProviderIdRef = useRef<string | null>(null);
+  if (activeConnection) {
+    activeProviderIdRef.current = activeConnection.providerId;
+  }
   const preferredModelId = activeConnection
     ? modelByConnectionId[String(activeConnection.id)] ?? null
     : null;
@@ -192,10 +197,12 @@ export default function App({ api }: { api: CowriterApi }) {
       return;
     }
 
+    // A replaced connection (a new API key) keeps the same provider in use.
     setActiveConnectionId((currentConnectionId) => (
       connectedProviders.some((connection) => connection.id === currentConnectionId)
         ? currentConnectionId
-        : connectedProviders[0]?.id ?? null
+        : (connectedProviders.find((connection) => connection.providerId === activeProviderIdRef.current)
+          ?? connectedProviders[0])?.id ?? null
     ));
   }, [
     providerState.isLoading,

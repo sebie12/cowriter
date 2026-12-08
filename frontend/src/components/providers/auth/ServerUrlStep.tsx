@@ -4,9 +4,13 @@ const DEFAULT_OLLAMA_SERVER_URL = "http://127.0.0.1:11434";
 
 interface ServerUrlStepProps {
   isConnecting: boolean;
+  /** The connected server's address: the step edits it rather than connecting anew. */
   initialServerUrl?: string;
-  onBack: () => void;
-  onSubmit: (serverUrl: string, accountLabel?: string) => Promise<void>;
+  /** "Step 2 of 2" when there was a method to choose first; otherwise nothing. */
+  stepLabel: string | null;
+  onBack?: () => void;
+  onCancel: () => void;
+  onSubmit: (serverUrl: string) => Promise<void>;
 }
 
 function validateServerUrl(value: string): string | null {
@@ -36,9 +40,9 @@ function validateServerUrl(value: string): string | null {
   return null;
 }
 
-export function ServerUrlStep({ isConnecting, initialServerUrl, onBack, onSubmit }: ServerUrlStepProps) {
+export function ServerUrlStep({ isConnecting, initialServerUrl, stepLabel, onBack, onCancel, onSubmit }: ServerUrlStepProps) {
+  const editing = initialServerUrl !== undefined;
   const [serverUrl, setServerUrl] = useState(initialServerUrl ?? DEFAULT_OLLAMA_SERVER_URL);
-  const [accountLabel, setAccountLabel] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -54,15 +58,18 @@ export function ServerUrlStep({ isConnecting, initialServerUrl, onBack, onSubmit
       return;
     }
 
-    void onSubmit(normalizedInput, accountLabel.trim() || undefined);
+    void onSubmit(normalizedInput);
   };
 
   return (
     <form className="auth-step auth-form" onSubmit={submit}>
       <div className="auth-step-heading">
-        <span>Step 2 of 2</span>
-        <h3>Connect to Ollama</h3>
-        <p>Enter the address of the Ollama server running on this computer.</p>
+        {stepLabel && <span>{stepLabel}</span>}
+        <h3>Ollama server address</h3>
+        <p>
+          Ollama runs your models on this computer. If it isn't installed yet, get it from ollama.com, open it,
+          and leave the address below as it is unless you changed it.
+        </p>
       </div>
 
       <label>
@@ -83,23 +90,14 @@ export function ServerUrlStep({ isConnecting, initialServerUrl, onBack, onSubmit
         />
       </label>
       {validationError && <p id="server-url-error" className="auth-field-error" role="alert">{validationError}</p>}
-      <p className="auth-field-note">Cowriter checks the Ollama server through its backend. No API key or other credential is sent.</p>
-
-      <label>
-        <span>Connection label <small>Optional</small></span>
-        <input
-          type="text"
-          value={accountLabel}
-          placeholder="Local Ollama"
-          disabled={isConnecting}
-          onChange={(event) => setAccountLabel(event.target.value)}
-        />
-      </label>
+      <p className="auth-field-note">Cowriter checks that the server answers. No key or password is needed.</p>
 
       <div className="auth-panel-actions">
-        <button className="provider-secondary-button" type="button" disabled={isConnecting} onClick={onBack}>Back</button>
+        <button className="provider-secondary-button" type="button" disabled={isConnecting} onClick={onBack ?? onCancel}>
+          {onBack ? "Back" : "Cancel"}
+        </button>
         <button className="provider-primary-button" type="submit" disabled={isConnecting || !serverUrl.trim()}>
-          {isConnecting ? "Checking server..." : "Connect"}
+          {isConnecting ? "Checking server…" : editing ? "Save" : "Connect"}
         </button>
       </div>
     </form>

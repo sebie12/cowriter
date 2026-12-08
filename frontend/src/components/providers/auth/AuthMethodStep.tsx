@@ -15,7 +15,7 @@ function authMethodLabel(method: string): string {
     return "API key";
   }
   if (method === "oauth") {
-    return "OAuth";
+    return "Sign in with Google";
   }
   if (method === "local") {
     return "Local server";
@@ -33,7 +33,7 @@ function authMethodDescription(method: ConnectableAuthMethod): string {
     return "Use a key created in your provider account.";
   }
   if (method === "oauth") {
-    return "Continue in your system browser.";
+    return "Sign in to your Google account in your browser.";
   }
   return "Connect to an Ollama server on this computer. No credentials required.";
 }
@@ -43,8 +43,7 @@ export function AuthMethodStep({ providerId, authMethods, selectedMethod, onSele
     <div className="auth-step">
       <div className="auth-step-heading">
         <span>Step 1 of 2</span>
-        <h3>Choose a connection method</h3>
-        <p>Select one of the connection methods configured for this provider.</p>
+        <h3>How do you want to connect?</h3>
       </div>
 
       <div className="auth-method-list" role="radiogroup" aria-label="Connection method">

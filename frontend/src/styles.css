@@ -3147,7 +3147,79 @@ label.ai-place-choice {
 }
 
 .provider-auth-header h2 {
-  font-size: 15px;
+  margin: 0;
+  color: var(--ds-text);
+  font-size: 16px;
+  font-weight: 620;
+}
+
+.provider-auth-header {
+  min-height: 60px;
+  border-bottom-color: var(--ds-border-soft);
+}
+
+.auth-inline-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ds-accent);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.auth-inline-link:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 2px;
+}
+
+/* Disconnecting sits apart from the form, and asks once, inline. */
+.auth-disconnect {
+  flex: 0 0 auto;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--ds-border-soft);
+}
+
+.auth-disconnect p {
+  margin: 0 0 10px;
+  color: var(--ds-text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.auth-disconnect strong {
+  color: var(--ds-text);
+}
+
+.auth-disconnect-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.auth-disconnect-start {
+  min-height: 30px;
+  padding: 0 10px;
+  margin-left: -10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ds-danger);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.auth-disconnect-start:hover {
+  background: var(--ds-hover);
+}
+
+.auth-disconnect-start:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 2px;
 }
 
 .auth-error {

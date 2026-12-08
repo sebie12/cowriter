@@ -37,6 +37,8 @@ export function SettingsModal({
     connectingProviderId,
     authorizationUrls,
     connectProvider,
+    disconnectProvider,
+    disconnectingConnectionId,
     refreshProviders,
     cancelConnection,
     clearActionError,
@@ -120,9 +122,11 @@ export function SettingsModal({
             key={selectedProvider.id}
             provider={selectedProvider}
             isConnecting={connectingProviderId === selectedProvider.id}
+            isDisconnecting={disconnectingConnectionId !== null}
             authorizationUrl={authorizationUrls[selectedProvider.id] ?? null}
             error={actionError}
             onConnect={connectProvider}
+            onDisconnect={disconnectProvider}
             onClearError={clearActionError}
             onReopenAuthorization={() => void reopenAuthorization(selectedProvider.id)}
             onClose={closeProviderPanel}

@@ -150,7 +150,9 @@ export function AiSettings({
                   const connection = connectionFor(provider);
                   const chosen = connection !== undefined && connection.id === activeConnectionId;
                   const PlaceIcon = place.local ? LocalIcon : CloudIcon;
-                  const canConfigure = connection !== undefined && provider.authMethods.includes("local");
+                  const manageLabel = provider.authMethods.includes("local")
+                    ? "Configure"
+                    : connection?.authType === "api_key" ? "Change key" : "Manage";
                   const body = (
                     <>
                       <span className="ai-place-name">
@@ -181,11 +183,9 @@ export function AiSettings({
                         {connection ? (
                           <>
                             <span className="ai-place-status">{chosen ? "In use" : "Connected"}</span>
-                            {canConfigure && (
-                              <button className="ai-place-link" type="button" onClick={() => onOpenProvider(provider)}>
-                                Configure
-                              </button>
-                            )}
+                            <button className="ai-place-link" type="button" onClick={() => onOpenProvider(provider)}>
+                              {manageLabel}
+                            </button>
                           </>
                         ) : (
                           <>

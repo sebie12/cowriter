@@ -799,6 +799,13 @@ class ChatService:
             credentials=credentials,
         )
 
+    def credential_fields(self, provider_id: str) -> tuple[str, ...]:
+        """The keyring fields a connection to this provider stores (none for unknown providers)."""
+        try:
+            return tuple(self._find_provider(normalize_identifier(provider_id)).credential_fields)
+        except LLMError:
+            return ()
+
     def _find_provider(self, provider_id: str) -> LLMProvider:
         for provider in self.providers:
             if provider_id in provider.provider_ids:

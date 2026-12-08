@@ -3,7 +3,9 @@ interface OAuthStepProps {
   isConnecting: boolean;
   isWaiting: boolean;
   canReopenBrowser: boolean;
-  onBack: () => void;
+  onBack?: () => void;
+  /** "Step 2 of 2" when there was a method to choose first; otherwise nothing. */
+  stepLabel: string | null;
   onCancel: () => void;
   onReopenBrowser: () => void;
   onSignIn: () => Promise<boolean>;
@@ -19,6 +21,7 @@ export function OAuthStep({
   isWaiting,
   canReopenBrowser,
   onBack,
+  stepLabel,
   onCancel,
   onReopenBrowser,
   onSignIn,
@@ -32,13 +35,11 @@ export function OAuthStep({
           <span className="oauth-spinner" />
         </div>
         <div className="auth-step-heading oauth-browser-copy">
-          <span>Browser authentication</span>
-          <h3>Waiting for sign-in</h3>
-          <p>Complete the sign-in process in your browser. This window will update automatically when authentication is complete.</p>
+          <h3>Waiting for you to sign in</h3>
+          <p>Finish signing in in your browser. This panel updates by itself when you're done.</p>
         </div>
         <div className="oauth-waiting-message" role="status">
-          <strong>You haven't completed authentication yet.</strong>
-          <span>Open your browser and sign in to continue.</span>
+          <span>Don't see the sign-in page? Open it again below.</span>
         </div>
         <div className="auth-panel-actions oauth-browser-actions">
           {canReopenBrowser && (
@@ -58,13 +59,15 @@ export function OAuthStep({
         <span className="oauth-browser-ring" />
       </div>
       <div className="auth-step-heading oauth-browser-copy">
-        <span>Step 2 of 2</span>
+        {stepLabel && <span>{stepLabel}</span>}
         <h3>Sign in using your browser</h3>
         <p>You'll be redirected to your browser to sign in with {signInProviderName} and authorize Cowriter.</p>
       </div>
-      <p className="oauth-security-note">Your password and OAuth credentials are handled by {signInProviderName} and the Cowriter backend. You never enter them in Cowriter.</p>
+      <p className="oauth-security-note">You sign in on {signInProviderName}'s own page. Cowriter never sees your password.</p>
       <div className="auth-panel-actions oauth-browser-actions">
-        <button className="provider-secondary-button" type="button" disabled={isConnecting} onClick={onBack}>Back</button>
+        <button className="provider-secondary-button" type="button" disabled={isConnecting} onClick={onBack ?? onCancel}>
+          {onBack ? "Back" : "Cancel"}
+        </button>
         <button
           className="provider-primary-button"
           type="button"

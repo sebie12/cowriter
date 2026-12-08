@@ -919,6 +919,13 @@ export const cowriterApi: CowriterApi = {
     ));
   },
 
+  async deleteProviderConnection(connectionId, signal) {
+    await requestJson<unknown>(`/api/provider-connections/${encodeURIComponent(connectionId)}`, {
+      method: "DELETE",
+      signal,
+    });
+  },
+
   async connectProvider(input: ConnectProviderInput, signal?: AbortSignal) {
     const response = await requestJson<unknown>(`/api/providers/${encodeURIComponent(input.providerId)}/connect`, {
       method: "POST",

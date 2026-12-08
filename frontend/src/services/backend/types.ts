@@ -104,6 +104,8 @@ export interface CowriterApi {
   listModels(connectionId: number, signal?: AbortSignal): Promise<ProviderModel[]>;
   /** The connection's models that can embed text (for semantic document search). */
   listEmbeddingModels(connectionId: number, signal?: AbortSignal): Promise<ProviderModel[]>;
+  /** Removes a connection and the credentials stored for it. */
+  deleteProviderConnection(connectionId: number, signal?: AbortSignal): Promise<void>;
   connectProvider(
     input: ConnectProviderInput,
     signal?: AbortSignal,
