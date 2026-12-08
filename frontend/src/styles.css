@@ -1008,13 +1008,25 @@ textarea:focus-visible {
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  border: 1px solid var(--ds-border-soft);
+  border: 1px solid var(--ds-field-border);
   border-radius: 7px;
+  background: var(--ds-field-bg);
   color: var(--ds-text-3);
+}
+
+.landing-filter:hover {
+  border-color: var(--ds-field-border-hover);
 }
 
 .landing-filter:focus-within {
   border-color: var(--ds-focus);
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+}
+
+.landing-filter input::placeholder {
+  color: var(--ds-text-3);
+  opacity: 1;
 }
 
 .landing-filter input {
@@ -1024,7 +1036,7 @@ textarea:focus-visible {
   outline: none;
   background: transparent;
   color: var(--ds-text);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .landing-projects {
@@ -1035,7 +1047,21 @@ textarea:focus-visible {
   gap: 2px;
   overflow-y: auto;
   padding: 4px 8px 8px;
+  scrollbar-color: var(--ds-border) transparent;
   scrollbar-width: thin;
+}
+
+.landing-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.landing-project-list .landing-project {
+  width: 100%;
 }
 
 .landing-project {
@@ -1059,12 +1085,16 @@ textarea:focus-visible {
   background: var(--ds-hover);
 }
 
+/* Long thesis titles wrap to two lines instead of losing their end. */
 .landing-project-title {
+  display: -webkit-box;
   overflow: hidden;
   grid-area: title;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-size: 14.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .landing-project-path.none {
@@ -1085,6 +1115,7 @@ textarea:focus-visible {
   color: var(--ds-text-3);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .landing-empty {
@@ -1157,12 +1188,15 @@ textarea:focus-visible {
   position: absolute;
   right: 20px;
   bottom: 20px;
-  display: grid;
-  width: 38px;
+  display: inline-flex;
   height: 38px;
-  place-items: center;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
   border-radius: 10px;
   color: var(--ds-text-2);
+  font-size: 13.5px;
+  font-weight: 500;
 }
 
 .landing-settings:hover,
@@ -2423,11 +2457,11 @@ textarea:focus-visible {
   justify-content: space-between;
   gap: 20px;
   padding: 24px 24px 18px;
-  border-bottom: 1px solid #2d2d32;
+  border-bottom: 1px solid var(--ds-border-soft);
 }
 
 .project-modal-header h1 {
-  margin: 5px 0 0;
+  margin: 0;
   color: #efeff0;
   font-size: 21px;
   font-weight: 620;

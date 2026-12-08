@@ -196,8 +196,7 @@ export function ProjectModal({
       <section ref={dialogRef} className="project-modal" role="dialog" aria-modal="true" aria-labelledby="project-modal-title" tabIndex={-1}>
         <header className="project-modal-header">
           <div>
-            <p className="eyebrow">New project</p>
-            <h1 id="project-modal-title">Set up your writing space</h1>
+            <h1 id="project-modal-title">New project</h1>
           </div>
           <button className="settings-close-button" type="button" onClick={closeModal} disabled={submitting} aria-label="Close project creation">
             <CloseIcon />
@@ -257,7 +256,7 @@ export function ProjectModal({
                 value={brief}
                 rows={2}
                 maxLength={MAX_BRIEF_LENGTH}
-                placeholder="A second-year sociology essay on how remote work changes city housing"
+                placeholder="e.g. A second-year sociology essay on how remote work changes city housing"
                 onChange={(event) => setBrief(event.target.value)}
               />
             </label>
