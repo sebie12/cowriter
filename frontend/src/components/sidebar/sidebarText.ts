@@ -25,6 +25,8 @@ export const SIDEBAR_TEXT = {
   tabsHeading: "Tabs",
   shortcutToggle: "Show or hide the sidebar",
   shortcutTab: "Go to a tab",
+  shortcutNewProject: "Start a new project",
+  shortcutSettings: "Open settings",
   model: "Chat model",
   noModel: "No chat model chosen",
   chooseModel: "Choose a chat model",

@@ -246,7 +246,13 @@ export function Landing({
         )}
       </div>
 
-      <button className="landing-settings" type="button" onClick={() => onOpenSettings()}>
+      <button
+        className="landing-settings"
+        type="button"
+        aria-keyshortcuts={MOD_KEY === "Ctrl" ? "Control+," : "Meta+,"}
+        title={`Settings (${MOD_KEY}+,)`}
+        onClick={() => onOpenSettings()}
+      >
         <SettingsIcon size={18} aria-hidden="true" />
         <span>Settings</span>
       </button>

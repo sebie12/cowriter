@@ -27,8 +27,19 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [selectedSection, setSelectedSection] = useState<SettingsSection>(initialSection);
+  const activeSectionRef = useRef<HTMLButtonElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const shownSectionRef = useRef(initialSection);
+
+  // Switching sections moves focus to the new section's heading, so it is read out.
+  useEffect(() => {
+    if (shownSectionRef.current === selectedSection) {
+      return;
+    }
+    shownSectionRef.current = selectedSection;
+    contentRef.current?.querySelector<HTMLElement>("h2")?.focus();
+  }, [selectedSection]);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const providerTriggerRef = useRef<HTMLElement | null>(null);
   const {
@@ -62,7 +73,8 @@ export function SettingsModal({
     onClose();
   };
 
-  useDialogFocus(dialogRef, closeButtonRef);
+  // Focus starts on the current section in the sidebar, first in the tab order.
+  useDialogFocus(dialogRef, activeSectionRef);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -101,9 +113,13 @@ export function SettingsModal({
         tabIndex={-1}
       >
         <section className="settings-panel">
-          <SettingsSidebar selectedSection={selectedSection} onSelectSection={setSelectedSection} />
-          <div className="settings-content">
-            <button ref={closeButtonRef} className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
+          <SettingsSidebar
+            selectedSection={selectedSection}
+            onSelectSection={setSelectedSection}
+            activeButtonRef={activeSectionRef}
+          />
+          <div ref={contentRef} className="settings-content">
+            <button className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
               <CloseIcon />
             </button>
             {selectedSection === "ai-model" && (

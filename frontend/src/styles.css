@@ -2840,6 +2840,16 @@ textarea:focus-visible {
   border-color: var(--ds-field-border-hover);
 }
 
+.ai-settings h2:focus {
+  outline: none;
+}
+
+.ai-settings h2:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 3px;
+}
+
 .ai-settings h2 {
   margin: 0 40px 6px 0;
   color: var(--ds-text);

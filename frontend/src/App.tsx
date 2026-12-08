@@ -692,13 +692,16 @@ export default function App({ api }: { api: CowriterApi }) {
     : null;
 
   // Ctrl/Cmd+\ shows or hides the sidebar; Ctrl/Cmd+1…5 open a tab; Ctrl/Cmd+N starts a new
-  // project, from the start screen or inside one. Not while a dialog is open.
-  const shortcutStateRef = useRef({ enabled: false, noDialog: false, toggle: sidebar.toggle, newProject: () => {} });
+  // project and Ctrl/Cmd+, opens Settings, from the start screen or inside one. Not while a dialog is open.
+  const shortcutStateRef = useRef({
+    enabled: false, noDialog: false, toggle: sidebar.toggle, newProject: () => {}, settings: () => {},
+  });
   shortcutStateRef.current = {
     enabled: selectedProject !== null && !isSettingsOpen && !isProjectModalOpen,
     noDialog: !isSettingsOpen && !isProjectModalOpen,
     toggle: sidebar.toggle,
     newProject: openNewProject,
+    settings: openSettings,
   };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -706,9 +709,15 @@ export default function App({ api }: { api: CowriterApi }) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
         return;
       }
-      if (event.key.toLowerCase() === "n" && state.noDialog && !document.querySelector("[aria-modal='true']")) {
+      const noDialog = state.noDialog && !document.querySelector("[aria-modal='true']");
+      if (event.key.toLowerCase() === "n" && noDialog) {
         event.preventDefault();
         state.newProject();
+        return;
+      }
+      if (event.key === "," && noDialog) {
+        event.preventDefault();
+        state.settings();
         return;
       }
       if (!state.enabled) {

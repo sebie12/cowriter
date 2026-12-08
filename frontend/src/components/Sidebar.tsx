@@ -74,6 +74,8 @@ interface SidebarProps {
 }
 
 export const SIDEBAR_TOGGLE_KEYS = [MOD_KEY, "\\"];
+const NEW_PROJECT_KEYS = [MOD_KEY, "N"];
+const SETTINGS_KEYS = [MOD_KEY, ","];
 
 export function Sidebar({
   collapsed,
@@ -260,13 +262,14 @@ export function Sidebar({
           </button>
         </Tooltip>
         <div className="sidebar-foot-row">
-          <Tooltip content={T.settings} disabled={!collapsed}>
+          <Tooltip content={<><span>{T.settings}</span><Shortcut keys={SETTINGS_KEYS} /></>}>
             <button
               className={`settings-trigger ${settingsActive ? "active" : ""}`}
               type="button"
               aria-haspopup="dialog"
               aria-expanded={settingsActive}
               aria-label={collapsed ? T.settings : undefined}
+              aria-keyshortcuts={MOD_KEY === "Ctrl" ? "Control+," : "Meta+,"}
               onClick={onOpenSettings}
             >
               <SettingsIcon size={iconSize} />
@@ -378,6 +381,14 @@ export function Sidebar({
             <div>
               <dt>{T.shortcutTab}</dt>
               <dd><Shortcut keys={[MOD_KEY, "1–5"]} /></dd>
+            </div>
+            <div>
+              <dt>{T.shortcutNewProject}</dt>
+              <dd><Shortcut keys={NEW_PROJECT_KEYS} /></dd>
+            </div>
+            <div>
+              <dt>{T.shortcutSettings}</dt>
+              <dd><Shortcut keys={SETTINGS_KEYS} /></dd>
             </div>
           </dl>
           <button type="button" className="sidebar-help-close" onClick={() => { setHelpAnchor(null); helpAnchor.focus(); }}>
