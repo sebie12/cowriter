@@ -12,6 +12,7 @@ import { useConversationStats } from "./hooks/useConversationStats";
 import type { SettingsSection } from "./components/settings/SettingsSidebar";
 import { projectFilesystemService } from "./services/projectFilesystem";
 import { normalizeProjectSettings } from "./services/backend/cowriterApi";
+import { isServerUnreachable, SERVER_UNREACHABLE_MESSAGE } from "./services/backend/http";
 import type { CowriterApi } from "./services/backend/types";
 import type { ConversationItem, CreateProjectInput, DraftDocument, Message, Project, ToolCall } from "./types";
 import type { ProviderModel } from "./types/providers";
@@ -91,6 +92,10 @@ export default function App({ api }: { api: CowriterApi }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [isProjectsLoading, setIsProjectsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState<string | null>(null);
+  // The server may not be up yet (the desktop app doesn't start it), so the list keeps retrying.
+  const [isServerDown, setIsServerDown] = useState(false);
+  const [projectsAttempt, setProjectsAttempt] = useState(0);
+  const [isRetryingProjects, setIsRetryingProjects] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ProjectView>("work");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -143,26 +148,46 @@ export default function App({ api }: { api: CowriterApi }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    let retryTimer: number | null = null;
 
     void api.listProjects(controller.signal)
       .then((loadedProjects) => {
         setProjects(loadedProjects);
         setProjectsError(null);
+        setIsServerDown(false);
       })
       .catch((loadError) => {
         if (loadError instanceof Error && loadError.name === "AbortError") {
           return;
         }
+        const unreachable = isServerUnreachable(loadError);
+        setIsServerDown(unreachable);
         setProjectsError(loadError instanceof Error ? loadError.message : "Could not load projects.");
+        if (unreachable) {
+          // Check again on its own: 2 s, 4 s, 8 s, then every 15 s.
+          const delay = Math.min(15000, 2000 * 2 ** Math.min(projectsAttempt, 3));
+          retryTimer = window.setTimeout(() => setProjectsAttempt((attempt) => attempt + 1), delay);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) {
           setIsProjectsLoading(false);
+          setIsRetryingProjects(false);
         }
       });
 
-    return () => controller.abort();
-  }, [api]);
+    return () => {
+      controller.abort();
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
+  }, [api, projectsAttempt]);
+
+  const retryProjects = () => {
+    setIsRetryingProjects(true);
+    setProjectsAttempt((attempt) => attempt + 1);
+  };
 
   useEffect(() => {
     if (providerState.isLoading || providerState.isRefreshing || providerState.error) {
@@ -459,7 +484,7 @@ export default function App({ api }: { api: CowriterApi }) {
       setError(
         requestError instanceof Error
           ? requestError.message
-          : "Could not reach the Python backend.",
+          : SERVER_UNREACHABLE_MESSAGE,
       );
     } finally {
       if (chatControllerRef.current === controller) {
@@ -698,6 +723,9 @@ export default function App({ api }: { api: CowriterApi }) {
           projects={projects}
           isProjectsLoading={isProjectsLoading}
           projectsError={projectsError}
+          isServerDown={isServerDown}
+          isRetrying={isRetryingProjects}
+          onRetry={retryProjects}
           error={error}
           onNewProject={openNewProject}
           onSelectProject={handleSelectProject}
