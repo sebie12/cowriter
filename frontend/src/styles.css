@@ -1152,6 +1152,16 @@ textarea:focus-visible {
   background: var(--ds-hover);
 }
 
+.landing-shortcut {
+  margin-left: 4px;
+}
+
+.landing-new-project.primary .shortcut kbd {
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+  background: transparent;
+  color: inherit;
+}
+
 .landing-new-project:disabled {
   color: var(--ds-text-3);
   cursor: progress;

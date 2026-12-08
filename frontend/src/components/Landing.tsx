@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import type { Project } from "../types";
 import { ChevronRightIcon, CloudIcon, LocalIcon, PlusIcon, RefreshIcon, SearchIcon, SettingsIcon, WarningIcon } from "./ui/Icons";
 import type { SidebarModel } from "./Sidebar";
 import type { SettingsSection } from "./settings/SettingsSidebar";
 import { AsciiQuill } from "./ui/AsciiQuill";
 import { displayPath } from "../utils/paths";
+import { MOD_KEY, Shortcut } from "./ui/Tooltip";
 import { handleWindowDragMouseDown } from "../services/appWindow";
 
 interface LandingProps {
@@ -62,6 +63,30 @@ export function Landing({
 }: LandingProps) {
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLowerCase();
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const projectButtons = () => [...(listRef.current?.querySelectorAll<HTMLButtonElement>(".landing-project") ?? [])];
+
+  // Up/Down, Home/End move between projects; Tab still leaves the list.
+  const handleListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+      return;
+    }
+    const buttons = projectButtons();
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (index === -1) {
+      return;
+    }
+    event.preventDefault();
+    const next = event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? buttons.length - 1
+        : event.key === "ArrowUp"
+          ? Math.max(0, index - 1)
+          : Math.min(buttons.length - 1, index + 1);
+    buttons[next]?.focus();
+  };
+
   // First run: no list to show, so the card is just the way in.
   const isFirstRun = !isProjectsLoading && !projectsError && projects.length === 0;
   const visibleProjects = normalizedQuery
@@ -100,6 +125,16 @@ export function Landing({
                     placeholder="Filter"
                     aria-label="Filter projects"
                     onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      // Enter opens the top match; Down moves into the list.
+                      if (event.key === "Enter" && visibleProjects.length > 0) {
+                        event.preventDefault();
+                        onSelectProject(visibleProjects[0].id);
+                      } else if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        projectButtons()[0]?.focus();
+                      }
+                    }}
                   />
                 </label>
               )}
@@ -140,7 +175,7 @@ export function Landing({
             ) : visibleProjects.length === 0 ? (
               <p className="landing-empty" role="status">No matching projects</p>
             ) : (
-              <ul className="landing-project-list">
+              <ul className="landing-project-list" ref={listRef} onKeyDown={handleListKeyDown}>
                 {visibleProjects.map((project) => (
                   <li key={project.id}>
                     <button
@@ -176,9 +211,15 @@ export function Landing({
               <span>{isRetrying ? "Checking…" : "Try again"}</span>
             </button>
           ) : (
-            <button className={`landing-new-project ${isFirstRun ? "primary" : ""}`} type="button" onClick={onNewProject}>
+            <button
+              className={`landing-new-project ${isFirstRun ? "primary" : ""}`}
+              type="button"
+              aria-keyshortcuts={MOD_KEY === "Ctrl" ? "Control+N" : "Meta+N"}
+              onClick={onNewProject}
+            >
               <PlusIcon size={16} aria-hidden="true" />
               <span>New project</span>
+              <span className="landing-shortcut" aria-hidden="true"><Shortcut keys={[MOD_KEY, "N"]} /></span>
             </button>
           )}
         </section>
