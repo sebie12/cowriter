@@ -5,17 +5,15 @@ from threading import Lock
 from flask import Blueprint, current_app, jsonify, request, url_for
 
 from backend.auth.connections import ProviderAuthorizationResult, ProviderConnectionError, ProviderConnectionManager, normalize_auth_method, normalize_identifier
-from backend.auth.credentials import CredentialStore
 from backend.auth.oauth import google_oauth_manager
 from backend.database import Provider, ProviderConnection, db
-from backend.blueprints.provider_connections import serialize_provider_connection
+from backend.blueprints.provider_connections import credential_store, forget_connection, serialize_provider_connection
 
 providers_bp = Blueprint(
     "providers",
     __name__,
     url_prefix="/api/providers",
 )
-credential_store = CredentialStore()
 GOOGLE_PROVIDER_IDS = {"gemini", "google", "google_gemini"}
 OLLAMA_CONNECTION_LOCK = Lock()
 
@@ -71,6 +69,16 @@ def save_provider_connection(result, auth_method_record):
         connection.endpoint_url = result.endpoint_url
         connection.auth_method_id = auth_method_record.id
         connection.status = result.status
+
+    if created:
+        # One connection per provider: a new one (e.g. a new API key) replaces the old, which
+        # would otherwise keep being used and keep its key in the keyring.
+        db.session.flush()
+        for old in ProviderConnection.query.filter(
+            ProviderConnection.provider == result.provider_id,
+            ProviderConnection.id != connection.id,
+        ).all():
+            forget_connection(old, replacement=connection)
 
     db.session.commit()
     return connection, created

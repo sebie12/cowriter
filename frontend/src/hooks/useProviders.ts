@@ -14,6 +14,9 @@ export interface UseProvidersState {
   actionError: string | null;
   refreshVersion: number;
   connectProvider: (input: ConnectProviderInput) => Promise<boolean>;
+  /** Removes a connection and its stored key; false (with actionError set) when it fails. */
+  disconnectProvider: (connectionId: number) => Promise<boolean>;
+  disconnectingConnectionId: number | null;
   refreshProviders: () => Promise<void>;
   cancelConnection: () => void;
   clearActionError: () => void;
@@ -128,6 +131,7 @@ export function useProviders(api: CowriterApi): UseProvidersState {
   const [connectingProviderId, setConnectingProviderId] = useState<string | null>(null);
   const [authorizationUrls, setAuthorizationUrls] = useState<Record<string, string>>({});
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [disconnectingConnectionId, setDisconnectingConnectionId] = useState<number | null>(null);
   const loadControllerRef = useRef<AbortController | null>(null);
   const connectionControllerRef = useRef<AbortController | null>(null);
 
@@ -220,15 +224,10 @@ export function useProviders(api: CowriterApi): UseProvidersState {
         throw new Error("Provider sign-in is still pending. Complete it in your browser, then refresh providers.");
       }
 
-      setProviders((currentProviders) => currentProviders.map((provider) =>
-        provider.id === result.providerId
-          ? { ...provider, status: result.status, connection: result }
-          : provider,
-      ));
-      setConnections((currentConnections) => [
-        ...currentConnections.filter((connection) => connection.id !== result.id),
-        result,
-      ]);
+      // Reload rather than merge: a new connection (a new API key) replaces the provider's old one.
+      const nextConnections = await api.listProviderConnections(controller.signal);
+      setProviders((currentProviders) => mergeProviders(currentProviders, nextConnections));
+      setConnections(nextConnections);
       return true;
     } catch (connectError) {
       if (!isAbortError(connectError)) {
@@ -258,6 +257,23 @@ export function useProviders(api: CowriterApi): UseProvidersState {
       await openExternalUrl(authorizationUrl);
     } catch (openError) {
       setActionError(messageFromError(openError));
+    }
+  };
+
+  const disconnectProvider = async (connectionId: number) => {
+    setActionError(null);
+    setDisconnectingConnectionId(connectionId);
+    try {
+      await api.deleteProviderConnection(connectionId);
+      const nextConnections = await api.listProviderConnections();
+      setProviders((currentProviders) => mergeProviders(currentProviders, nextConnections));
+      setConnections(nextConnections);
+      return true;
+    } catch (disconnectError) {
+      setActionError(messageFromError(disconnectError));
+      return false;
+    } finally {
+      setDisconnectingConnectionId(null);
     }
   };
 
@@ -303,6 +319,8 @@ export function useProviders(api: CowriterApi): UseProvidersState {
     connectingProviderId,
     authorizationUrls,
     connectProvider,
+    disconnectProvider,
+    disconnectingConnectionId,
     cancelConnection,
     clearActionError: () => setActionError(null),
     reopenAuthorization,

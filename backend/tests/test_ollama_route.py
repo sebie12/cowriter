@@ -7,7 +7,7 @@ from flask import Flask
 from backend.blueprints.chat import chat_bp
 from backend.blueprints.provider_connections import provider_connections_bp
 from backend.blueprints.providers import providers_bp
-from backend.database import AuthMethod, Provider, ProviderConnection, db
+from backend.database import AuthMethod, Project, Provider, ProviderConnection, db
 from backend.database.catalog import ensure_provider_catalog
 from backend.llm import ModelDescription, ProviderConfig
 from backend.services import ChatService
@@ -42,6 +42,7 @@ class OllamaRouteTests(unittest.TestCase):
 
     def setUp(self):
         with self.app.app_context():
+            Project.query.delete()
             ProviderConnection.query.delete()
             db.session.commit()
 
@@ -221,6 +222,49 @@ class OllamaRouteTests(unittest.TestCase):
             account_id,
             {"api_key": "test-key"},
         )
+
+    def test_disconnecting_deletes_the_connection_and_its_key(self):
+        connection_id = self.create_openai_connection()
+
+        with patch("backend.blueprints.provider_connections.credential_store.delete") as delete_credentials:
+            response = self.app.test_client().delete(f"/api/provider-connections/{connection_id}")
+
+        self.assertEqual(response.status_code, 200)
+        delete_credentials.assert_called_once_with("openai", "openai-api-key-test", ("api_key",))
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(ProviderConnection, connection_id))
+
+    def test_disconnecting_a_missing_connection_is_not_found(self):
+        response = self.app.test_client().delete("/api/provider-connections/999")
+        self.assertEqual(response.status_code, 404)
+
+    def test_new_api_key_replaces_the_old_connection(self):
+        old_id = self.create_openai_connection()
+        with self.app.app_context():
+            project = Project(name="Thesis", embedding_connection_id=old_id, embedding_model="text-embedding-3-small")
+            db.session.add(project)
+            db.session.commit()
+            project_id = project.id
+
+        with (
+            patch("backend.auth.providers.Openai.OpenAIProvider.validate_api_key"),
+            patch("backend.blueprints.providers.credential_store.save"),
+            patch("backend.blueprints.provider_connections.credential_store.delete") as delete_credentials,
+        ):
+            response = self.app.test_client().post(
+                "/api/providers/openai/connect",
+                json={"auth_method": "api_key", "api_key": "new-key"},
+            )
+
+        self.assertEqual(response.status_code, 201)
+        new_id = response.get_json()["id"]
+        delete_credentials.assert_called_once_with("openai", "openai-api-key-test", ("api_key",))
+        with self.app.app_context():
+            self.assertEqual(
+                [connection.id for connection in ProviderConnection.query.filter_by(provider="openai")],
+                [new_id],
+            )
+            self.assertEqual(db.session.get(Project, project_id).embedding_connection_id, new_id)
 
     def test_lists_openai_models_through_chat_service(self):
         connection_id = self.create_openai_connection()

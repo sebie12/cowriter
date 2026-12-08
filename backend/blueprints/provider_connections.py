@@ -1,7 +1,10 @@
 from flask import Blueprint, current_app, jsonify
 
-from backend.database import ProviderConnection, db
+from backend.auth.credentials import CredentialStore
+from backend.database import Project, ProviderConnection, db
 from backend.llm import LLMError
+
+credential_store = CredentialStore()
 
 provider_connections_bp = Blueprint(
     "provider_connections",
@@ -80,9 +83,31 @@ def get_provider_connection_embedding_models(connection_id):
     })
 
 
+def forget_connection(conn, replacement=None):
+    """Delete a connection and its keyring credentials (the session is not committed).
+
+    Projects that search their documents with it move to `replacement` when there is one;
+    otherwise the foreign key clears their embedding model.
+    """
+    if replacement is not None:
+        Project.query.filter_by(embedding_connection_id=conn.id).update(
+            {"embedding_connection_id": replacement.id}
+        )
+    fields = current_app.extensions["chat_service"].credential_fields(conn.provider)
+    if fields:
+        credential_store.delete(conn.provider, conn.account_id, fields)
+    db.session.delete(conn)
+
+
 @provider_connections_bp.route("/<int:connection_id>", methods=["DELETE"])
 def delete_provider_connection(connection_id):
-    conn = ProviderConnection.query.get_or_404(connection_id)
-    db.session.delete(conn)
-    db.session.commit()
+    conn = db.session.get(ProviderConnection, connection_id)
+    if conn is None:
+        return jsonify({"error": "Provider connection not found."}), 404
+    try:
+        forget_connection(conn)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return jsonify({"error": "Could not remove the provider connection."}), 500
     return jsonify({"message": "Provider connection deleted"}), 200

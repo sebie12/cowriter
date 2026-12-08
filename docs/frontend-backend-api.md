@@ -23,7 +23,7 @@ The default base URL is `http://127.0.0.1:5000`. `VITE_API_BASE_URL` overrides i
 
 These are the backend routes called by the retained frontend. All application routes use the `/api` prefix.
 
-Project selection records its last-opened time with `POST /api/projects/:projectId/open` (no request body). Tool-call history is available at `GET /api/conversations/:conversationId/tool-calls`. Provider connections are created or reconnected only through `POST /api/providers/:providerId/connect`; direct `POST /api/provider-connections/` is not supported.
+Project selection records its last-opened time with `POST /api/projects/:projectId/open` (no request body). Tool-call history is available at `GET /api/conversations/:conversationId/tool-calls`. Provider connections are created or reconnected only through `POST /api/providers/:providerId/connect`; direct `POST /api/provider-connections/` is not supported. There is one connection per provider: when connecting creates a new one (a new API key has a new fingerprint, so a new `account_id`), the provider's other connections are removed with their keyring credentials, and projects that used them for document search move to the new one. `DELETE /api/provider-connections/:connectionId` (Settings → Disconnect) removes a connection and its keyring credentials; projects that searched documents with it lose their embedding model (`ON DELETE SET NULL`). 404 when it doesn't exist.
 
 ### Stream a chat response
 
