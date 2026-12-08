@@ -19,6 +19,7 @@ import { createId } from "./utils/ids";
 import { useAppZoom } from "./hooks/useAppZoom";
 import { isIndexing, useDocuments } from "./hooks/useDocuments";
 import { useSidebarCollapse } from "./hooks/useSidebarCollapse";
+import { unsavedDraftCount } from "./components/instructions/instructionDrafts";
 
 const CHAT_PREFERENCES_KEY = "cowriter.chat-preferences.v1";
 const DRAFT_SAVE_DELAY_MS = 800;
@@ -512,6 +513,17 @@ export default function App({ api }: { api: CowriterApi }) {
   };
 
   useEffect(() => () => chatControllerRef.current?.abort(), []);
+
+  // In a browser, reloading or closing the tab asks first when instructions are unsaved.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (unsavedDraftCount() > 0) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const pendingDraftSavesRef = useRef(new Map<string, { draft: DraftDocument; timer: number }>());
 

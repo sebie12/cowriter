@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { unsavedDraftCount, useUnsavedDraftCount } from "../instructions/instructionDrafts";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { closeWindow, isTauriWindow, minimizeWindow, toggleMaximizeWindow } from "../../services/appWindow";
 
 function MinimizeGlyph() {
@@ -38,6 +40,11 @@ function CloseGlyph() {
 /** Minimize / maximize / close, pinned to the top-right corner of the app. */
 export function WindowControls() {
   const [isMaximized, setIsMaximized] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const unsavedCount = useUnsavedDraftCount();
+  const unsavedText = unsavedCount === 1
+    ? "One project has instruction changes you haven't saved. Closing Cowriter loses them."
+    : `${unsavedCount} projects have instruction changes you haven't saved. Closing Cowriter loses them.`;
 
   useEffect(() => {
     if (!isTauriWindow()) {
@@ -87,9 +94,26 @@ export function WindowControls() {
       >
         {isMaximized ? <RestoreGlyph /> : <MaximizeGlyph />}
       </button>
-      <button type="button" className="window-control close" aria-label="Close" title="Close" onClick={closeWindow}>
+      <button
+        type="button"
+        className="window-control close"
+        aria-label="Close"
+        title="Close"
+        onClick={() => (unsavedDraftCount() > 0 ? setConfirmClose(true) : closeWindow())}
+      >
         <CloseGlyph />
       </button>
+      {confirmClose && (
+        <ConfirmDialog
+          title="Close with unsaved instructions?"
+          confirmLabel="Close without saving"
+          cancelLabel="Keep editing"
+          onConfirm={closeWindow}
+          onCancel={() => setConfirmClose(false)}
+        >
+          <p>{unsavedText}</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

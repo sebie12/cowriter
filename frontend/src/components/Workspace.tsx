@@ -161,6 +161,8 @@ export function Workspace({
             api={api}
             project={project}
             isActive={activeView === "instructions"}
+            hasDocuments={documents.documents.length > 0}
+            hasSemanticSearch={Boolean(embedding.status?.model)}
             onProjectUpdated={onProjectUpdated}
           />
       </SourceLinksContext.Provider>

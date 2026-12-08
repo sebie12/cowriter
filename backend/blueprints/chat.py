@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any
 
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
@@ -6,6 +7,15 @@ from flask import Blueprint, Response, current_app, jsonify, request, stream_wit
 from backend.llm import ChatRequest, LLMError
 from backend.prompts import SystemPrompts
 from backend.prompts.System import CHAT_PROMPT_SECTIONS
+from backend.services.chat_service import READ_FILE_TOOL
+from backend.services.document_tools import (
+    FIND_IN_DOCUMENTS_TOOL,
+    LIST_DOCUMENTS_TOOL,
+    READ_DOCUMENT_TOOL,
+    SEARCH_DOCUMENTS_TOOL,
+)
+from backend.services.memory_service import SAVE_MEMORY_TOOL
+from backend.services.project_settings import UPDATE_PROJECT_SETTINGS_TOOL
 from backend.services.chat_history import utc_from_iso
 
 chat_bp = Blueprint("chat", __name__, url_prefix="/api")
@@ -201,7 +211,30 @@ def chat():
     )
 
 
+# Tools a prompt section can tell the model how to use, so the Instructions tab can warn
+# when an edit drops one of them.
+PROMPT_SECTION_TOOLS = (
+    FIND_IN_DOCUMENTS_TOOL,
+    SEARCH_DOCUMENTS_TOOL,
+    READ_DOCUMENT_TOOL,
+    LIST_DOCUMENTS_TOOL,
+    READ_FILE_TOOL,
+    "list_files",
+    SAVE_MEMORY_TOOL,
+    UPDATE_PROJECT_SETTINGS_TOOL,
+)
+
+
 @chat_bp.get("/chat/prompt-sections")
 def chat_prompt_sections():
-    """The editable sections of the chat system prompt, with their default text."""
-    return jsonify([dict(section) for section in CHAT_PROMPT_SECTIONS])
+    """The editable sections of the chat system prompt, with their default text and the tools it names."""
+    return jsonify([
+        {
+            **section,
+            "tools": [
+                tool for tool in PROMPT_SECTION_TOOLS
+                if re.search(rf"\b{re.escape(tool)}\b", section["default"])
+            ],
+        }
+        for section in CHAT_PROMPT_SECTIONS
+    ])

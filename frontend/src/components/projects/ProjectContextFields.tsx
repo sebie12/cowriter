@@ -1,3 +1,6 @@
+import { useId } from "react";
+import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH } from "./projectLimits";
+import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
 import type { ProjectContextValue } from "../../types";
 
 export type { ProjectContextValue };
@@ -53,6 +56,9 @@ export function ProjectContextFields({
   onChange,
   description = "Set a lightweight starting point for Cowriter's project-specific guidance.",
 }: ProjectContextFieldsProps) {
+  const countId = useId();
+  const instructions = value.additionalInstructions ?? "";
+  const instructionsOver = isOverLimit(instructions, MAX_ADDITIONAL_INSTRUCTIONS_LENGTH);
   return (
     <fieldset className="project-context-fields" disabled={disabled}>
       <legend>Writing context</legend>
@@ -107,11 +113,15 @@ export function ProjectContextFields({
         </label>
       </div>
       <label>
-        <span>Additional instructions</span>
+        <span className="field-label-row">
+          Additional instructions
+          <CharacterCount id={countId} length={instructions.length} max={MAX_ADDITIONAL_INSTRUCTIONS_LENGTH} />
+        </span>
         <textarea
           value={value.additionalInstructions}
           rows={3}
-          maxLength={110}
+          aria-describedby={instructions.length >= MAX_ADDITIONAL_INSTRUCTIONS_LENGTH * 0.8 ? countId : undefined}
+          aria-invalid={instructionsOver || undefined}
           placeholder="Citation expectations, structural preferences, or other writing rules"
           onChange={(event) => onChange({ ...value, additionalInstructions: event.target.value })}
         />

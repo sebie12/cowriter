@@ -177,7 +177,7 @@ Token use per model and tool use of the project's chat, for the statistics panel
 POST /api/projects
 ```
 
-Request: `{ "name": "Thesis", "description": { ... } | null, "path": "/abs/path" | null }`. `description` fields must use the allowed values in `SETTING_OPTIONS` (`backend/services/project_settings.py`); they are stored as `settings` and rendered into `description`.
+Request: `{ "name": "Thesis", "description": { ... } | null, "path": "/abs/path" | null }`. `description` fields must use the allowed values in `SETTING_OPTIONS` (`backend/services/project_settings.py`); they are stored as `settings` and rendered into `description`. `name` is at most 200 characters and `additional_instructions` at most 1,000.
 
 Response: `201` with the created project object. `400` on validation errors, `409` if the name or path already exists.
 
@@ -195,7 +195,7 @@ Partial update. The request may hold any of `name`, `description` (a settings ob
 GET /api/chat/prompt-sections
 ```
 
-The editable sections of the chat system prompt, in prompt order: `[{ "key", "label", "description", "default" }]`. The keys are `assistant`, `project`, `settings` and `rules`. When a chat request has no `system_prompt`, the backend builds the prompt from the project's overrides, using the default for any section that isn't overridden. The title, writing context and memories are always inserted between the sections and can't be overridden. The `project` section is only included in project chats.
+The editable sections of the chat system prompt, in prompt order: `[{ "key", "label", "description", "default", "tools" }]`. The keys are `assistant`, `project`, `sources`, `semantic_search`, `settings` and `rules`. `tools` lists the chat tools the default text names (e.g. `find_in_documents` for `sources`), so the Instructions tab can warn when an override no longer mentions them. `sources` is only included when the project has documents, and `semantic_search` when it also has an embedding model. When a chat request has no `system_prompt`, the backend builds the prompt from the project's overrides, using the default for any section that isn't overridden. The title, writing context and memories are always inserted between the sections and can't be overridden. The `project` section is only included in project chats.
 
 ### Mark a project opened
 
@@ -356,7 +356,7 @@ Response:
 }
 ```
 
-A field is `null` when the model gave no valid value for it (a title over 100 characters, or a value outside the allowed options). `essay_file` is the folder-relative essay used, or `null`. Errors: `400` for validation or when neither `brief` nor `path` is given, `422` when the folder has no essay and there is no `brief`, provider errors with their own status, and `502` when nothing usable can be read from the reply.
+A field is `null` when the model gave no valid value for it (a title over 200 characters, or a value outside the allowed options). `essay_file` is the folder-relative essay used, or `null`. Errors: `400` for validation or when neither `brief` nor `path` is given, `422` when the folder has no essay and there is no `brief`, provider errors with their own status, and `502` when nothing usable can be read from the reply.
 
 ### List supported providers
 

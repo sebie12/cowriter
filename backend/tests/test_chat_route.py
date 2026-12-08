@@ -230,6 +230,11 @@ class ChatRouteTests(unittest.TestCase):
             ["assistant", "project", "sources", "semantic_search", "settings", "rules"],
         )
         self.assertIn("helpful and inquisitive", sections[0]["default"])
+        # The tools each section tells the model how to use, so edits that drop them can be flagged.
+        tools = {section["key"]: section["tools"] for section in sections}
+        self.assertEqual(tools["assistant"], [])
+        self.assertIn("find_in_documents", tools["sources"])
+        self.assertEqual(tools["settings"], ["update_project_settings"])
 
     def test_projectless_prompt_has_no_memory_instructions(self):
         self.client.post("/api/chat", json={
