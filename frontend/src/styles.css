@@ -974,10 +974,18 @@ textarea:focus-visible {
   letter-spacing: 0;
 }
 
-.landing-menu {
+/* The projects card, with the model status as a quiet line under it. */
+.landing-side {
   display: flex;
   width: min(500px, 100%);
   flex: 0 1 500px;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.landing-menu {
+  display: flex;
+  width: 100%;
   flex-direction: column;
   border: 1px solid var(--ds-border-soft);
   border-radius: var(--ds-radius-lg);
@@ -1198,6 +1206,66 @@ textarea:focus-visible {
 
 .landing-menu.first-run .landing-projects {
   padding: 0;
+}
+
+.landing-intro h2 {
+  margin: 0 0 6px;
+  color: var(--ds-text);
+  font-size: 17px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.landing-intro p {
+  margin: 0;
+  color: var(--ds-text-2);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.landing-model {
+  display: inline-flex;
+  align-self: center;
+  min-height: 32px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+.landing-model strong {
+  color: var(--ds-text);
+  font-weight: 560;
+}
+
+.landing-model-where {
+  color: var(--ds-text-3);
+}
+
+.landing-model svg {
+  flex: none;
+}
+
+.landing-model.missing {
+  color: var(--ds-status-warning);
+  font-weight: 560;
+}
+
+.landing-model:hover,
+.landing-model:focus-visible {
+  background: var(--ds-hover);
+}
+
+.landing-model:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
 }
 
 .landing-menu.first-run .landing-empty {
@@ -3206,7 +3274,7 @@ textarea:focus-visible {
     flex: 0 0 auto;
   }
 
-  .landing-menu {
+  .landing-side {
     flex: 0 0 auto;
   }
 

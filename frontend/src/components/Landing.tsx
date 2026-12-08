@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { Project } from "../types";
-import { PlusIcon, RefreshIcon, SearchIcon, SettingsIcon, WarningIcon } from "./ui/Icons";
+import { ChevronRightIcon, CloudIcon, LocalIcon, PlusIcon, RefreshIcon, SearchIcon, SettingsIcon, WarningIcon } from "./ui/Icons";
+import type { SidebarModel } from "./Sidebar";
+import type { SettingsSection } from "./settings/SettingsSidebar";
 import { AsciiQuill } from "./ui/AsciiQuill";
 import { displayPath } from "../utils/paths";
 import { handleWindowDragMouseDown } from "../services/appWindow";
@@ -14,9 +16,12 @@ interface LandingProps {
   isRetrying: boolean;
   onRetry: () => void;
   error: string | null;
+  /** The chat model, or null when none is set up. */
+  model: SidebarModel | null;
+  isModelLoading: boolean;
   onNewProject: () => void;
   onSelectProject: (projectId: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
 }
 
 // Past this many projects the menu gets a filter box.
@@ -49,6 +54,8 @@ export function Landing({
   isRetrying,
   onRetry,
   error,
+  model,
+  isModelLoading,
   onNewProject,
   onSelectProject,
   onOpenSettings,
@@ -75,100 +82,131 @@ export function Landing({
         <h1 className="landing-wordmark">Cowriter</h1>
       </div>
 
-      <section
-        className={`landing-menu ${isFirstRun ? "first-run" : ""}`}
-        aria-labelledby={isFirstRun ? undefined : "landing-menu-title"}
-        aria-label={isFirstRun ? "Projects" : undefined}
-      >
-        {!isFirstRun && (
-          <header className="landing-menu-header">
-            <h2 id="landing-menu-title">Your projects</h2>
-            {projects.length > FILTER_THRESHOLD && (
-              <label className="landing-filter">
-                <SearchIcon size={14} aria-hidden="true" />
-                <input
-                  type="search"
-                  value={query}
-                  placeholder="Filter"
-                  aria-label="Filter projects"
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </label>
-            )}
-          </header>
-        )}
-
-        <nav
-          className="landing-projects"
+      <div className="landing-side">
+        <section
+          className={`landing-menu ${isFirstRun ? "first-run" : ""}`}
           aria-labelledby={isFirstRun ? undefined : "landing-menu-title"}
           aria-label={isFirstRun ? "Projects" : undefined}
-          aria-busy={isProjectsLoading}
         >
-          {isProjectsLoading ? (
-            <p className="landing-empty" role="status">Loading projects…</p>
-          ) : projectsError ? (
-            <div className="landing-problem" role="alert">
-              <WarningIcon size={18} />
-              <div>
-                <p className="landing-problem-title">
-                  {isServerDown ? "Can't reach Cowriter's local server" : "Couldn't load your projects"}
-                </p>
+          {!isFirstRun && (
+            <header className="landing-menu-header">
+              <h2 id="landing-menu-title">Your projects</h2>
+              {projects.length > FILTER_THRESHOLD && (
+                <label className="landing-filter">
+                  <SearchIcon size={14} aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={query}
+                    placeholder="Filter"
+                    aria-label="Filter projects"
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                </label>
+              )}
+            </header>
+          )}
+
+          <nav
+            className="landing-projects"
+            aria-labelledby={isFirstRun ? undefined : "landing-menu-title"}
+            aria-label={isFirstRun ? "Projects" : undefined}
+            aria-busy={isProjectsLoading}
+          >
+            {isProjectsLoading ? (
+              <p className="landing-empty" role="status">Loading projects…</p>
+            ) : projectsError ? (
+              <div className="landing-problem" role="alert">
+                <WarningIcon size={18} />
+                <div>
+                  <p className="landing-problem-title">
+                    {isServerDown ? "Can't reach Cowriter's local server" : "Couldn't load your projects"}
+                  </p>
+                  <p>
+                    {isServerDown
+                      ? "Your projects, chats and AI help all run through a server on this computer. Start it, and this page reconnects on its own."
+                      : projectsError}
+                  </p>
+                </div>
+              </div>
+            ) : projects.length === 0 ? (
+              // First run: say what Cowriter is for before asking for a project.
+              <div className="landing-intro">
+                <h2>Write your thesis from your own sources</h2>
                 <p>
-                  {isServerDown
-                    ? "Your projects, chats and AI help all run through a server on this computer. Start it, and this page reconnects on its own."
-                    : projectsError}
+                  Cowriter searches and cites the papers you add, and checks your draft against them.
+                  The writing stays yours. Start with a project for your essay.
                 </p>
               </div>
-            </div>
-          ) : projects.length === 0 ? (
-            <p className="landing-empty">No projects yet. Create one to start writing.</p>
-          ) : visibleProjects.length === 0 ? (
-            <p className="landing-empty" role="status">No matching projects</p>
+            ) : visibleProjects.length === 0 ? (
+              <p className="landing-empty" role="status">No matching projects</p>
+            ) : (
+              <ul className="landing-project-list">
+                {visibleProjects.map((project) => (
+                  <li key={project.id}>
+                    <button
+                      className="landing-project"
+                      type="button"
+                      title={project.path ? `${project.title}\n${displayPath(project.path)}` : project.title}
+                      onClick={() => onSelectProject(project.id)}
+                    >
+                      <span className="landing-project-title">{project.title}</span>
+                      {/* Every row has a second line, so rows keep one rhythm. */}
+                      {project.pathMissing ? (
+                        <span className="landing-project-path missing">
+                          <WarningIcon size={12} />
+                          Folder not found: {displayPath(project.path ?? "")}
+                        </span>
+                      ) : (
+                        <span className={`landing-project-path ${project.path ? "" : "none"}`}>
+                          {project.path ? displayPath(project.path) : "No project folder"}
+                        </span>
+                      )}
+                      <time className="landing-project-time" dateTime={project.updatedAt}>{projectTime(project)}</time>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </nav>
+
+          {/* A new project can't be saved while the server is unreachable, so retrying takes its place. */}
+          {projectsError ? (
+            <button className="landing-new-project" type="button" disabled={isRetrying} onClick={onRetry}>
+              <RefreshIcon size={16} aria-hidden="true" />
+              <span>{isRetrying ? "Checking…" : "Try again"}</span>
+            </button>
           ) : (
-            <ul className="landing-project-list">
-              {visibleProjects.map((project) => (
-                <li key={project.id}>
-                  <button
-                    className="landing-project"
-                    type="button"
-                    title={project.path ? `${project.title}\n${displayPath(project.path)}` : project.title}
-                    onClick={() => onSelectProject(project.id)}
-                  >
-                    <span className="landing-project-title">{project.title}</span>
-                    {/* Every row has a second line, so rows keep one rhythm. */}
-                    {project.pathMissing ? (
-                      <span className="landing-project-path missing">
-                        <WarningIcon size={12} />
-                        Folder not found: {displayPath(project.path ?? "")}
-                      </span>
-                    ) : (
-                      <span className={`landing-project-path ${project.path ? "" : "none"}`}>
-                        {project.path ? displayPath(project.path) : "No project folder"}
-                      </span>
-                    )}
-                    <time className="landing-project-time" dateTime={project.updatedAt}>{projectTime(project)}</time>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <button className={`landing-new-project ${isFirstRun ? "primary" : ""}`} type="button" onClick={onNewProject}>
+              <PlusIcon size={16} aria-hidden="true" />
+              <span>New project</span>
+            </button>
           )}
-        </nav>
+        </section>
 
-        {/* A new project can't be saved while the server is unreachable, so retrying takes its place. */}
-        {projectsError ? (
-          <button className="landing-new-project" type="button" disabled={isRetrying} onClick={onRetry}>
-            <RefreshIcon size={16} aria-hidden="true" />
-            <span>{isRetrying ? "Checking…" : "Try again"}</span>
-          </button>
-        ) : (
-          <button className={`landing-new-project ${isFirstRun ? "primary" : ""}`} type="button" onClick={onNewProject}>
-            <PlusIcon size={16} aria-hidden="true" />
-            <span>New project</span>
-          </button>
+        {/* Whether AI help is ready, and where it runs, before a project is opened. */}
+        {!projectsError && !isModelLoading && (
+          model ? (
+            <button
+              className="landing-model"
+              type="button"
+              aria-label={`Chat model: ${model.name}, ${model.local ? "runs on this computer" : "runs with a cloud provider"}. Change it in Settings.`}
+              onClick={() => onOpenSettings("chat-model")}
+            >
+              {model.local ? <LocalIcon size={15} /> : <CloudIcon size={15} />}
+              <span>Chat model: <strong>{model.name}</strong></span>
+              <span className="landing-model-where">· {model.local ? "on this computer" : "cloud provider"}</span>
+            </button>
+          ) : (
+            <button className="landing-model missing" type="button" onClick={() => onOpenSettings("model-providers")}>
+              <WarningIcon size={15} />
+              <span>Connect a model to use AI help</span>
+              <ChevronRightIcon size={14} />
+            </button>
+          )
         )}
-      </section>
+      </div>
 
-      <button className="landing-settings" type="button" onClick={onOpenSettings}>
+      <button className="landing-settings" type="button" onClick={() => onOpenSettings()}>
         <SettingsIcon size={18} aria-hidden="true" />
         <span>Settings</span>
       </button>

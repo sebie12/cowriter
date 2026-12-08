@@ -724,12 +724,14 @@ export default function App({ api }: { api: CowriterApi }) {
           isProjectsLoading={isProjectsLoading}
           projectsError={projectsError}
           isServerDown={isServerDown}
+          model={sidebarModel}
+          isModelLoading={providerState.isLoading || isModelsLoading}
           isRetrying={isRetryingProjects}
           onRetry={retryProjects}
           error={error}
           onNewProject={openNewProject}
           onSelectProject={handleSelectProject}
-          onOpenSettings={() => openSettings()}
+          onOpenSettings={(section) => openSettings(section)}
         />
       ) : (
       <>
