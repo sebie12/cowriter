@@ -126,7 +126,8 @@ export function AiSettings({
 
   return (
     <section className="ai-settings" aria-labelledby={titleId} aria-describedby={descriptionId}>
-      <h2 id={titleId}>Which AI writes with you</h2>
+      {/* tabIndex -1: switching to this section moves focus here. */}
+      <h2 id={titleId} tabIndex={-1}>Which AI writes with you</h2>
       <p id={descriptionId} className="ai-settings-lede">
         It answers your questions in the chat and proofreads your drafts. The writing stays yours.
       </p>
