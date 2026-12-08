@@ -19,7 +19,7 @@ import { createId } from "./utils/ids";
 import { useAppZoom } from "./hooks/useAppZoom";
 import { isIndexing, useDocuments } from "./hooks/useDocuments";
 import { useSidebarCollapse } from "./hooks/useSidebarCollapse";
-import { unsavedDraftCount } from "./components/instructions/instructionDrafts";
+import { unsavedDraftCount, useInstructionsDraft } from "./components/instructions/instructionDrafts";
 
 const CHAT_PREFERENCES_KEY = "cowriter.chat-preferences.v1";
 const DRAFT_SAVE_DELAY_MS = 800;
@@ -635,6 +635,7 @@ export default function App({ api }: { api: CowriterApi }) {
   };
 
   const isThinking = isSending && sendingProjectId === selectedProject?.id;
+  const hasUnsavedInstructions = useInstructionsDraft(selectedProject?.id ?? "").dirty;
   const readingCount = documents.documents.filter(isIndexing).length
     + documents.uploads.filter((upload) => upload.state === "uploading").length;
   const failedCount = documents.documents.filter((document) => document.indexStatus === "failed").length;
@@ -646,6 +647,9 @@ export default function App({ api }: { api: CowriterApi }) {
   }
   if (isThinking) {
     tabStatus.chat = { tone: "running", label: SIDEBAR_TEXT.replying };
+  }
+  if (hasUnsavedInstructions) {
+    tabStatus.instructions = { tone: "unsaved", label: SIDEBAR_TEXT.unsaved };
   }
   const sidebarModel = activeConnection && selectedModelId
     ? {
