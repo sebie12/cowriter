@@ -9,7 +9,6 @@ import { WindowControls } from "./components/ui/WindowControls";
 import { PROJECT_VIEWS, type ProjectView } from "./components/projectViews";
 import { useProviders } from "./hooks/useProviders";
 import { useConversationStats } from "./hooks/useConversationStats";
-import type { SettingsSection } from "./components/settings/SettingsSidebar";
 import { projectFilesystemService } from "./services/projectFilesystem";
 import { normalizeProjectSettings } from "./services/backend/cowriterApi";
 import { isServerUnreachable, SERVER_UNREACHABLE_MESSAGE } from "./services/backend/http";
@@ -99,7 +98,6 @@ export default function App({ api }: { api: CowriterApi }) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ProjectView>("work");
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("model-providers");
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
   const sidebar = useSidebarCollapse();
   const [isSending, setIsSending] = useState(false);
@@ -640,8 +638,7 @@ export default function App({ api }: { api: CowriterApi }) {
     }));
   };
 
-  const openSettings = (section: SettingsSection = "model-providers") => {
-    setSettingsSection(section);
+  const openSettings = () => {
     setIsSettingsOpen(true);
     setIsProjectModalOpen(false);
     setError(null);
@@ -745,7 +742,7 @@ export default function App({ api }: { api: CowriterApi }) {
           error={error}
           onNewProject={openNewProject}
           onSelectProject={handleSelectProject}
-          onOpenSettings={(section) => openSettings(section)}
+          onOpenSettings={openSettings}
         />
       ) : (
       <>
@@ -766,7 +763,7 @@ export default function App({ api }: { api: CowriterApi }) {
         }}
         onSelectProject={handleSelectProject}
         onOpenSettings={() => openSettings()}
-        onChooseModel={() => openSettings("chat-model")}
+        onChooseModel={openSettings}
         onSelectView={setActiveView}
         onToggleCollapsed={sidebar.toggle}
       />
@@ -803,7 +800,7 @@ export default function App({ api }: { api: CowriterApi }) {
         onDraftChange={handleDraftChange}
         onProjectUpdated={handleProjectUpdated}
         onOpenSettings={() => openSettings()}
-        onChooseModel={() => openSettings("chat-model")}
+        onChooseModel={openSettings}
         chatStats={chatStats}
       />
       </>
@@ -827,13 +824,7 @@ export default function App({ api }: { api: CowriterApi }) {
             setModelsConnectionId(null);
             setActiveConnectionId(connectionId);
           }}
-          initialSection={settingsSection}
           chatModel={{
-            providers: connectedProviders.map((connection) => ({
-              id: connection.id,
-              name: providerState.providers.find((provider) => provider.id === connection.providerId)?.name ?? connection.providerId,
-              detail: connection.accountLabel,
-            })),
             models,
             selectedModelId,
             isLoading: isModelsLoading,

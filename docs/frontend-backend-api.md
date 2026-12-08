@@ -366,7 +366,7 @@ GET /api/providers/
 
 Purpose: populate provider settings and determine which providers support chat.
 
-Used by: Settings > Model Providers, active connection filtering.
+Used by: Settings ("Where it runs" cards), active connection filtering.
 
 Request: no payload.
 

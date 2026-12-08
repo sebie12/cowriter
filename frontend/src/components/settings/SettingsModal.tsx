@@ -2,10 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { UseProvidersState } from "../../hooks/useProviders";
 import type { ProviderSummary } from "../../types/providers";
 import { ProviderAuthPanel } from "../providers/ProviderAuthPanel";
-import { ProvidersSettings } from "../providers/ProvidersSettings";
 import { CloseIcon } from "../ui/Icons";
-import { ChatModelSettings, type ChatModelChoice } from "./ChatModelSettings";
-import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar";
+import { AiSettings, type ChatModelChoice } from "./AiSettings";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 
 interface SettingsModalProps {
@@ -13,7 +11,6 @@ interface SettingsModalProps {
   activeConnectionId: number | null;
   selectionDisabled: boolean;
   onSelectActiveConnection: (connectionId: number) => void;
-  initialSection?: SettingsSection;
   chatModel: ChatModelChoice;
   onClose: () => void;
 }
@@ -23,11 +20,9 @@ export function SettingsModal({
   activeConnectionId,
   selectionDisabled,
   onSelectActiveConnection,
-  initialSection = "model-providers",
   chatModel,
   onClose,
 }: SettingsModalProps) {
-  const [selectedSection, setSelectedSection] = useState<SettingsSection>(initialSection);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -38,11 +33,9 @@ export function SettingsModal({
     error,
     actionError,
     isLoading,
-    isRefreshing,
     connectingProviderId,
     authorizationUrls,
     connectProvider,
-    refreshProviders,
     cancelConnection,
     clearActionError,
     reopenAuthorization,
@@ -98,39 +91,21 @@ export function SettingsModal({
         tabIndex={-1}
       >
         <section className="settings-panel">
-          <div className="settings-layout">
-            <SettingsSidebar selectedSection={selectedSection} onSelectSection={setSelectedSection} />
-            <div className="settings-content">
-              <header className="settings-header">
-                <button ref={closeButtonRef} className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
-                  <CloseIcon />
-                </button>
-              </header>
-              {selectedSection === "model-providers" && (
-                <ProvidersSettings
-                  providers={providers}
-                  connections={connections}
-                  activeConnectionId={activeConnectionId}
-                  selectionDisabled={selectionDisabled}
-                  error={error}
-                  isLoading={isLoading}
-                  isRefreshing={isRefreshing}
-                  selectedProviderId={editingProviderId}
-                  onRefresh={() => void refreshProviders()}
-                  onSelectActiveConnection={onSelectActiveConnection}
-                  onSelectProvider={selectProvider}
-                />
-              )}
-              {selectedSection === "chat-model" && (
-                <ChatModelSettings
-                  {...chatModel}
-                  activeConnectionId={activeConnectionId}
-                  selectionDisabled={selectionDisabled}
-                  onSelectActiveConnection={onSelectActiveConnection}
-                  onOpenProviders={() => setSelectedSection("model-providers")}
-                />
-              )}
-            </div>
+          <div className="settings-content">
+            <button ref={closeButtonRef} className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
+              <CloseIcon />
+            </button>
+            <AiSettings
+              providers={providers}
+              connections={connections}
+              activeConnectionId={activeConnectionId}
+              selectionDisabled={selectionDisabled}
+              providersError={error}
+              isProvidersLoading={isLoading}
+              chatModel={chatModel}
+              onSelectActiveConnection={onSelectActiveConnection}
+              onOpenProvider={selectProvider}
+            />
           </div>
         </section>
 

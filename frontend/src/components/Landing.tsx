@@ -2,7 +2,6 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import type { Project } from "../types";
 import { ChevronRightIcon, CloudIcon, LocalIcon, PlusIcon, RefreshIcon, SearchIcon, SettingsIcon, WarningIcon } from "./ui/Icons";
 import type { SidebarModel } from "./Sidebar";
-import type { SettingsSection } from "./settings/SettingsSidebar";
 import { AsciiQuill } from "./ui/AsciiQuill";
 import { displayPath } from "../utils/paths";
 import { MOD_KEY, Shortcut } from "./ui/Tooltip";
@@ -22,7 +21,7 @@ interface LandingProps {
   isModelLoading: boolean;
   onNewProject: () => void;
   onSelectProject: (projectId: string) => void;
-  onOpenSettings: (section?: SettingsSection) => void;
+  onOpenSettings: () => void;
 }
 
 // Past this many projects the menu gets a filter box.
@@ -231,14 +230,14 @@ export function Landing({
               className={`landing-model ${model.noTools ? "no-tools" : ""}`}
               type="button"
               aria-label={`Chat model: ${model.name}, ${model.noTools ? "can't use tools, so chat and proofreading won't work. Choose another" : model.local ? "runs on this computer" : "runs with a cloud provider"}. Change it in Settings.`}
-              onClick={() => onOpenSettings("chat-model")}
+              onClick={() => onOpenSettings()}
             >
               {model.noTools ? <WarningIcon size={15} /> : model.local ? <LocalIcon size={15} /> : <CloudIcon size={15} />}
               <span>Chat model: <strong>{model.name}</strong></span>
               <span className="landing-model-where">· {model.noTools ? "can't use tools, choose another" : model.local ? "on this computer" : "cloud provider"}</span>
             </button>
           ) : (
-            <button className="landing-model missing" type="button" onClick={() => onOpenSettings("model-providers")}>
+            <button className="landing-model missing" type="button" onClick={() => onOpenSettings()}>
               <WarningIcon size={15} />
               <span>Connect a model to use AI help</span>
               <ChevronRightIcon size={14} />
