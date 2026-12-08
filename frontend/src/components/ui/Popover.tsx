@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from "react-dom";
 
 /** Where the popover opens, relative to the control that opened it. */
-export type PopoverPlacement = "below" | "right-top" | "right-bottom";
+export type PopoverPlacement = "below" | "below-end" | "right-top" | "right-bottom";
 
 interface PopoverProps {
   anchor: HTMLElement;
@@ -24,6 +24,8 @@ function placementStyle(anchor: HTMLElement, placement: PopoverPlacement): CSSPr
   switch (placement) {
     case "below":
       return { left: rect.left, top: rect.bottom + GAP, minWidth: rect.width };
+    case "below-end":
+      return { right: window.innerWidth - rect.right, top: rect.bottom + GAP, minWidth: rect.width };
     case "right-top":
       return { left: right + GAP, top: rect.top };
     case "right-bottom":

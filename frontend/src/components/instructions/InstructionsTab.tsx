@@ -5,8 +5,9 @@ import { DEFAULT_PROJECT_CONTEXT, ProjectContextFields } from "../projects/Proje
 import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_SECTION_LENGTH, MAX_TITLE_LENGTH } from "../projects/projectLimits";
 import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { Popover } from "../ui/Popover";
 import { AutoTextarea } from "../ui/AutoTextarea";
-import { ChevronDownIcon, ChevronRightIcon, WarningIcon } from "../ui/Icons";
+import { ChevronDownIcon, ChevronRightIcon, CopyIcon, WarningIcon } from "../ui/Icons";
 import { clearDraft, updateDraft, useInstructionsDraft } from "./instructionDrafts";
 import { SECTION_SUMMARIES } from "./sectionSummaries";
 import { droppedTools, toolPhrase } from "./toolPhrases";
@@ -29,6 +30,8 @@ interface InstructionsTabProps {
   /** Whether it also gets "Searching sources by meaning" (an embedding model is set). */
   hasSemanticSearch: boolean;
   onProjectUpdated: (project: Project) => void;
+  /** Projects whose writing settings and chat instructions can be copied into this one. */
+  otherProjects: Project[];
 }
 
 /** Why a section that only applies sometimes is, or isn't, in this project's prompt. */
@@ -62,6 +65,7 @@ export function InstructionsTab({
   hasDocuments,
   hasSemanticSearch,
   onProjectUpdated,
+  otherProjects,
 }: InstructionsTabProps) {
   const draft = useInstructionsDraft(project.id);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
@@ -79,6 +83,11 @@ export function InstructionsTab({
   // Sections whose edits drop tool instructions, waiting for "Save anyway".
   const [toolWarning, setToolWarning] = useState<Array<{ label: string; tools: string[] }> | null>(null);
   const titleRef = useRef<HTMLInputElement | null>(null);
+  const [copyAnchor, setCopyAnchor] = useState<HTMLElement | null>(null);
+  // The project the unsaved edits were copied from, until they are saved or discarded.
+  const [copiedFrom, setCopiedFrom] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
 
   // Prompt sections are needed once the advanced settings are opened, or to check
   // unsaved section edits kept from an earlier visit.
@@ -108,6 +117,8 @@ export function InstructionsTab({
     setSaved(null);
     setToolWarning(null);
     setRawOpen(new Set());
+    setCopiedFrom(null);
+    setCopyError(null);
   }, [project.id]);
 
   const savedSettings = project.settings ?? DEFAULT_PROJECT_CONTEXT;
@@ -153,8 +164,48 @@ export function InstructionsTab({
   ].filter((name): name is string => Boolean(name));
   const canSave = isDirty && !isSaving && tooLong.length === 0;
 
+  // Copying and restoring only change the unsaved edits: Discard takes them back.
+  const copyFrom = async (source: Project) => {
+    setCopyAnchor(null);
+    setCopyError(null);
+    let known = sections;
+    if (known === null) {
+      try {
+        known = await api.listPromptSections();
+        setSections(known);
+      } catch (loadError) {
+        setCopyError(`Couldn't copy from “${source.title}”. ${loadError instanceof Error ? loadError.message : ""}`.trim());
+        return;
+      }
+    }
+    const copiedSections = Object.fromEntries(
+      known.map((section) => [section.key, source.promptOverrides[section.key] ?? section.defaultText]),
+    );
+    updateDraft(project.id, (current) => ({
+      ...current,
+      settings: source.settings ?? DEFAULT_PROJECT_CONTEXT,
+      sections: copiedSections,
+    }));
+    setCopiedFrom(source.title.length > 48 ? `${source.title.slice(0, 46).trimEnd()}…` : source.title);
+    setSaved(null);
+  };
+
+  const customSections = (sections ?? []).filter(isCustom);
+  const restoreDefaults = () => {
+    setConfirmRestore(false);
+    updateDraft(project.id, (current) => ({
+      ...current,
+      sections: {
+        ...current.sections,
+        ...Object.fromEntries(customSections.map((section) => [section.key, section.defaultText])),
+      },
+    }));
+  };
+
   const discard = () => {
     clearDraft(project.id);
+    setCopiedFrom(null);
+    setCopyError(null);
     setError(null);
     setTitleError(null);
     setToolWarning(null);
@@ -173,6 +224,7 @@ export function InstructionsTab({
       });
       onProjectUpdated(updated);
       clearDraft(project.id);
+      setCopiedFrom(null);
       setSaved(titleChanged || settingsChanged ? "both" : "chat");
     } catch (saveError) {
       const message = saveError instanceof Error ? saveError.message : "Could not save the changes.";
@@ -243,6 +295,24 @@ export function InstructionsTab({
     >
       <form className="instructions-form" onSubmit={handleSubmit}>
         <div className="instructions-content">
+          {otherProjects.length > 0 && (
+            <div className="instructions-toolbar">
+              <button
+                type="button"
+                className="provider-secondary-button instructions-copy-button"
+                aria-haspopup="menu"
+                aria-expanded={copyAnchor !== null}
+                disabled={isSaving}
+                onClick={(event) => {
+                  const button = event.currentTarget;
+                  setCopyAnchor((open) => (open ? null : button));
+                }}
+              >
+                <CopyIcon size={15} />
+                Copy from another project
+              </button>
+            </div>
+          )}
           <label className="project-name-field">
             <span className="field-label-row">
               Title
@@ -317,6 +387,23 @@ export function InstructionsTab({
                     </p>
                   </div>
                 </div>
+                {customSections.length > 0 && (
+                  <div className="instructions-restore">
+                    <p>
+                      {customSections.length === 1
+                        ? "1 section uses your own text."
+                        : `${customSections.length} sections use your own text.`}
+                    </p>
+                    <button
+                      type="button"
+                      className="provider-secondary-button"
+                      disabled={isSaving}
+                      onClick={() => setConfirmRestore(true)}
+                    >
+                      Restore all defaults
+                    </button>
+                  </div>
+                )}
                 {sectionsError && (
                   <div className="instructions-load-error" role="alert">
                     <p>Couldn&apos;t load the chat&apos;s instructions. {sectionsError}</p>
@@ -460,12 +547,19 @@ export function InstructionsTab({
         <footer className="instructions-footer">
           <div className="instructions-footer-message">
             {error && <p className="research-error" role="alert">{error}</p>}
+            {!error && copyError && <p className="research-error" role="alert">{copyError}</p>}
             {!error && tooLong.length > 0 && isDirty && (
               <p className="research-error" role="status">Shorten {tooLong.join(", ")} to save.</p>
             )}
             <span className="instructions-footer-status" role="status">
               {isDirty && !error && tooLong.length === 0 && (
-                <span className="instructions-unsaved"><span className="tab-status-unsaved" aria-hidden="true" />Unsaved changes</span>
+                <span className="instructions-unsaved">
+                  <span className="tab-status-unsaved" aria-hidden="true" />
+                  {copiedFrom ? `Copied from “${copiedFrom}”. Check it, then save.` : "Unsaved changes"}
+                </span>
+              )}
+              {!isDirty && copiedFrom && !saved && (
+                <span className="instructions-saved">“{copiedFrom}” has the same settings and instructions.</span>
               )}
               {!isDirty && saved && (
                 <span className="instructions-saved">
@@ -489,6 +583,49 @@ export function InstructionsTab({
           </button>
         </footer>
       </form>
+
+      {copyAnchor && (
+        <Popover
+          anchor={copyAnchor}
+          placement="below-end"
+          role="menu"
+          label="Copy settings from"
+          className="instructions-copy-menu"
+          onClose={() => setCopyAnchor(null)}
+        >
+          <p className="switcher-hint">
+            Copies its writing settings and chat instructions, not its title. Nothing is saved until you save.
+          </p>
+          {otherProjects.map((other) => (
+            <button
+              key={other.id}
+              type="button"
+              role="menuitem"
+              className="switcher-project"
+              title={other.title}
+              onClick={() => void copyFrom(other)}
+            >
+              <span>{other.title}</span>
+            </button>
+          ))}
+        </Popover>
+      )}
+
+      {confirmRestore && (
+        <ConfirmDialog
+          title="Restore the default instructions?"
+          confirmLabel="Restore defaults"
+          cancelLabel="Keep my text"
+          onConfirm={restoreDefaults}
+          onCancel={() => setConfirmRestore(false)}
+        >
+          <p>
+            {customSections.map((section) => `“${section.label}”`).join(", ")}
+            {customSections.length === 1 ? " goes" : " go"} back to Cowriter&apos;s text, including edits you haven&apos;t saved.
+          </p>
+          <p>Nothing changes for the chat until you save.</p>
+        </ConfirmDialog>
+      )}
 
       {toolWarning && (
         <ConfirmDialog

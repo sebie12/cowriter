@@ -41,6 +41,8 @@ interface WorkspaceProps {
   onDeleteChat: (projectId: string) => Promise<void>;
   onDraftChange: (projectId: string, draft: DraftDocument) => void;
   onProjectUpdated: (project: Project) => void;
+  /** The user's other projects, whose instructions can be copied into this one. */
+  otherProjects: Project[];
   onOpenSettings: () => void;
   /** Opens Settings at the chat model choice. */
   onChooseModel: () => void;
@@ -70,6 +72,7 @@ export function Workspace({
   onDeleteChat,
   onDraftChange,
   onProjectUpdated,
+  otherProjects,
   onOpenSettings,
   onChooseModel,
   chatStats,
@@ -164,6 +167,7 @@ export function Workspace({
             hasDocuments={documents.documents.length > 0}
             hasSemanticSearch={Boolean(embedding.status?.model)}
             onProjectUpdated={onProjectUpdated}
+            otherProjects={otherProjects}
           />
       </SourceLinksContext.Provider>
     </main>
