@@ -1,4 +1,5 @@
-import { MAX_TITLE_LENGTH } from "./projectLimits";
+import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_TITLE_LENGTH } from "./projectLimits";
+import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import type { ProjectFilesystemService } from "../../services/projectFilesystem";
 import type {
@@ -158,6 +159,17 @@ export function ProjectModal({
       nameInputRef.current?.focus();
       return;
     }
+    if (isOverLimit(normalizedName, MAX_TITLE_LENGTH)) {
+      setStatus("error");
+      setError(`Shorten the project name to ${MAX_TITLE_LENGTH} characters.`);
+      nameInputRef.current?.focus();
+      return;
+    }
+    if (isOverLimit(context.additionalInstructions ?? "", MAX_ADDITIONAL_INSTRUCTIONS_LENGTH)) {
+      setStatus("error");
+      setError(`Shorten the additional instructions to ${MAX_ADDITIONAL_INSTRUCTIONS_LENGTH.toLocaleString()} characters.`);
+      return;
+    }
 
     submissionInProgressRef.current = true;
     setStatus("submitting");
@@ -194,14 +206,17 @@ export function ProjectModal({
 
         <form className="project-modal-form" onSubmit={(event) => void submit(event)}>
           <label className="project-name-field">
-            <span>Project name</span>
+            <span className="field-label-row">
+              Project name
+              <CharacterCount id="project-name-count" length={name.length} max={MAX_TITLE_LENGTH} />
+            </span>
             <input
               ref={nameInputRef}
               value={name}
-              maxLength={MAX_TITLE_LENGTH}
               readOnly={busy}
               placeholder="Research Essay"
-              aria-invalid={status === "error" && !name.trim() ? true : undefined}
+              aria-describedby={name.length >= MAX_TITLE_LENGTH * 0.8 ? "project-name-count" : undefined}
+              aria-invalid={(status === "error" && !name.trim()) || isOverLimit(name, MAX_TITLE_LENGTH) ? true : undefined}
               aria-errormessage={status === "error" && !name.trim() ? "project-modal-error" : undefined}
               onChange={(event) => {
                 setName(event.target.value);

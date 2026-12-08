@@ -181,6 +181,7 @@ function normalizePromptSection(value: unknown): PromptSection {
     label: value.label,
     description: typeof value.description === "string" ? value.description : "",
     defaultText: value.default,
+    tools: Array.isArray(value.tools) ? value.tools.filter((tool): tool is string => typeof tool === "string") : [],
   };
 }
 

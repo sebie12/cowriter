@@ -5222,6 +5222,151 @@ textarea:focus-visible {
   font-size: 12px;
 }
 
+/* Shown near a field's limit; going over blocks saving instead of cutting text off. */
+.field-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.character-count {
+  color: var(--ds-text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.character-count.over {
+  color: var(--ds-status-failed);
+  font-weight: 600;
+}
+
+.project-name-field input[aria-invalid="true"],
+.project-context-fields textarea[aria-invalid="true"],
+.instructions-section-input[aria-invalid="true"] {
+  border-color: var(--ds-status-failed);
+}
+
+.instructions-section-header .character-count {
+  margin-left: auto;
+}
+
+.instructions-section-header .character-count + .provider-secondary-button {
+  margin-left: 0;
+}
+
+/* Whether a section that only applies sometimes is in this project's prompt. */
+.instructions-use {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.instructions-use.active {
+  background: color-mix(in srgb, var(--ds-status-completed) 14%, transparent);
+  color: var(--ds-status-completed);
+}
+
+.instructions-use.inactive {
+  background: var(--ds-hover);
+  color: var(--ds-text-2);
+}
+
+.instructions-section-tools {
+  margin: 0;
+  color: var(--ds-text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.instructions-section-tools.dropped {
+  color: var(--ds-status-warning);
+  font-weight: 600;
+}
+
+.confirm-dialog {
+  position: relative;
+  display: flex;
+  width: min(440px, calc(100vw - 48px));
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px 22px 18px;
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  background: var(--ds-elevated);
+  box-shadow: 0 28px 70px rgb(0 0 0 / 40%);
+  color: var(--ds-text);
+}
+
+.confirm-dialog:focus {
+  outline: none;
+}
+
+.confirm-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  text-wrap: balance;
+}
+
+.confirm-dialog-body {
+  color: var(--ds-text-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.confirm-dialog-body p {
+  margin: 0 0 8px;
+}
+
+.confirm-dialog-body ul {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  color: var(--ds-text);
+}
+
+.confirm-dialog-detail {
+  color: var(--ds-text-3);
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.confirm-dialog-actions button {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 560;
+}
+
+.confirm-dialog-cancel {
+  border: 1px solid var(--ds-border);
+  background: transparent;
+  color: var(--ds-text);
+}
+
+.confirm-dialog-cancel:hover {
+  background: var(--ds-hover);
+}
+
+.confirm-dialog-confirm {
+  border: 1px solid color-mix(in srgb, var(--ds-status-failed) 55%, transparent);
+  background: color-mix(in srgb, var(--ds-status-failed) 14%, transparent);
+  color: var(--ds-status-failed);
+}
+
+.confirm-dialog-confirm:hover {
+  background: color-mix(in srgb, var(--ds-status-failed) 22%, transparent);
+}
+
 /* ===== Memories tab ===== */
 
 .memory-new-button {

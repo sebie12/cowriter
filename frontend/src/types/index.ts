@@ -106,6 +106,8 @@ export interface PromptSection {
   label: string;
   description: string;
   defaultText: string;
+  /** Tools the default text tells the model how to use. */
+  tools: string[];
 }
 
 export interface ProjectUpdate {

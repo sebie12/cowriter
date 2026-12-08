@@ -1,12 +1,13 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { CowriterApi } from "../../services/backend/types";
 import type { Project, ProjectContextValue, PromptSection } from "../../types";
 import { DEFAULT_PROJECT_CONTEXT, ProjectContextFields } from "../projects/ProjectContextFields";
+import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_SECTION_LENGTH, MAX_TITLE_LENGTH } from "../projects/projectLimits";
+import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ChevronDownIcon, ChevronRightIcon } from "../ui/Icons";
-
-// Mirror MAX_TITLE_LENGTH / MAX_PROMPT_SECTION_LENGTH in backend/services/project_settings.py.
-const MAX_TITLE_LENGTH = 200;
-const MAX_SECTION_LENGTH = 8000;
+import { clearDraft, updateDraft, useInstructionsDraft } from "./instructionDrafts";
+import { droppedTools, toolPhrase } from "./toolPhrases";
 
 function sameSettings(first: ProjectContextValue, second: ProjectContextValue) {
   return first.tone === second.tone
@@ -21,28 +22,61 @@ interface InstructionsTabProps {
   api: CowriterApi;
   project: Project;
   isActive: boolean;
+  /** Whether the chat gets the "Source documents" section (the project has documents). */
+  hasDocuments: boolean;
+  /** Whether it also gets "Searching sources by meaning" (an embedding model is set). */
+  hasSemanticSearch: boolean;
   onProjectUpdated: (project: Project) => void;
+}
+
+/** Why a section that only applies sometimes is, or isn't, in this project's prompt. */
+function sectionUse(key: string, hasDocuments: boolean, hasSemanticSearch: boolean) {
+  if (key === "sources") {
+    return hasDocuments
+      ? { active: true, label: "In use" }
+      : { active: false, label: "Not in use: no documents yet" };
+  }
+  if (key === "semantic_search") {
+    if (!hasDocuments) {
+      return { active: false, label: "Not in use: no documents yet" };
+    }
+    return hasSemanticSearch
+      ? { active: true, label: "In use" }
+      : { active: false, label: "Not in use: no search-by-meaning model set" };
+  }
+  return null;
 }
 
 /**
  * Edits the project's title and writing context, plus (behind "Advanced settings") the chat
- * model's system prompt sections. Unsaved edits sit on top of the project, so changes made
+ * model's system prompt sections. Unsaved edits live in a store outside the tab, so they
+ * survive switching tabs or projects, and sit on top of the project, so changes made
  * elsewhere (e.g. the chat renaming the project) show up in fields the user hasn't touched.
  */
-export function InstructionsTab({ api, project, isActive, onProjectUpdated }: InstructionsTabProps) {
-  const [titleEdit, setTitleEdit] = useState<string | null>(null);
-  const [settingsEdit, setSettingsEdit] = useState<ProjectContextValue | null>(null);
-  const [sectionEdits, setSectionEdits] = useState<Record<string, string>>({});
+export function InstructionsTab({
+  api,
+  project,
+  isActive,
+  hasDocuments,
+  hasSemanticSearch,
+  onProjectUpdated,
+}: InstructionsTabProps) {
+  const draft = useInstructionsDraft(project.id);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const [sections, setSections] = useState<PromptSection[] | null>(null);
   const [sectionsError, setSectionsError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  // Sections whose edits drop tool instructions, waiting for "Save anyway".
+  const [toolWarning, setToolWarning] = useState<Array<{ label: string; tools: string[] }> | null>(null);
+  const titleRef = useRef<HTMLInputElement | null>(null);
 
-  // Prompt sections are only needed once the advanced settings are opened.
+  // Prompt sections are needed once the advanced settings are opened, or to check
+  // unsaved section edits kept from an earlier visit.
+  const hasSectionEdits = Object.keys(draft.sections).length > 0;
   useEffect(() => {
-    if (!isActive || !isAdvancedOpen || sections !== null) {
+    if (!isActive || !(isAdvancedOpen || hasSectionEdits) || sections !== null) {
       return;
     }
     const controller = new AbortController();
@@ -58,44 +92,57 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
         setSectionsError(loadError instanceof Error ? loadError.message : "Could not load the prompt.");
       });
     return () => controller.abort();
-  }, [api, isActive, isAdvancedOpen, sections]);
+  }, [api, isActive, isAdvancedOpen, hasSectionEdits, sections]);
+
+  useEffect(() => {
+    setError(null);
+    setSavedAt(null);
+    setToolWarning(null);
+  }, [project.id]);
 
   const savedSettings = project.settings ?? DEFAULT_PROJECT_CONTEXT;
-  const title = titleEdit ?? project.title;
-  const settings = settingsEdit ?? savedSettings;
-  const sectionText = (section: PromptSection) => (
-    sectionEdits[section.key] ?? project.promptOverrides[section.key] ?? section.defaultText
-  );
+  const title = draft.title ?? project.title;
+  const settings = draft.settings ?? savedSettings;
+  const savedSectionText = (section: PromptSection) => project.promptOverrides[section.key] ?? section.defaultText;
+  const sectionText = (section: PromptSection) => draft.sections[section.key] ?? savedSectionText(section);
   const isCustom = (section: PromptSection) => sectionText(section).trim() !== section.defaultText.trim();
   const customCount = Object.keys(project.promptOverrides).length;
 
-  const titleChanged = titleEdit !== null && titleEdit.trim() !== project.title;
-  const settingsChanged = settingsEdit !== null && (
-    project.settings === null || !sameSettings(settingsEdit, project.settings)
+  const titleChanged = draft.title !== null && draft.title.trim() !== project.title;
+  const settingsChanged = draft.settings !== null && (
+    project.settings === null || !sameSettings(draft.settings, project.settings)
   );
-  const sectionsChanged = Object.entries(sectionEdits).some(([key, text]) => {
-    const section = sections?.find((item) => item.key === key);
-    const saved = project.promptOverrides[key] ?? section?.defaultText ?? "";
-    return text.trim() !== saved.trim();
-  });
+  const changedSections = (sections ?? []).filter((section) => (
+    draft.sections[section.key] !== undefined
+    && draft.sections[section.key].trim() !== savedSectionText(section).trim()
+  ));
+  const sectionsChanged = changedSections.length > 0;
   const isDirty = titleChanged || settingsChanged || sectionsChanged;
 
+  // Tell the store, so closing the window can warn about these edits.
+  useEffect(() => {
+    if (draft.dirty !== isDirty) {
+      updateDraft(project.id, (current) => ({ ...current, dirty: isDirty }));
+    }
+  }, [draft.dirty, isDirty, project.id]);
+
+  const tooLong = [
+    isOverLimit(title, MAX_TITLE_LENGTH) && "the essay title",
+    isOverLimit(settings.additionalInstructions ?? "", MAX_ADDITIONAL_INSTRUCTIONS_LENGTH) && "the additional instructions",
+    ...(sections ?? [])
+      .filter((section) => isOverLimit(sectionText(section), MAX_SECTION_LENGTH))
+      .map((section) => `“${section.label}”`),
+  ].filter((name): name is string => Boolean(name));
+  const canSave = isDirty && !isSaving && tooLong.length === 0;
+
   const discard = () => {
-    setTitleEdit(null);
-    setSettingsEdit(null);
-    setSectionEdits({});
+    clearDraft(project.id);
     setError(null);
+    setToolWarning(null);
   };
 
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!isDirty || isSaving) {
-      return;
-    }
-    if (!title.trim()) {
-      setError("Enter a title.");
-      return;
-    }
+  const save = async () => {
+    setToolWarning(null);
     setIsSaving(true);
     setError(null);
     try {
@@ -103,10 +150,10 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
         ...(titleChanged ? { title: title.trim() } : {}),
         ...(settingsChanged ? { settings } : {}),
         // Blank or default text clears a section on the backend.
-        ...(sectionsChanged ? { promptOverrides: { ...project.promptOverrides, ...sectionEdits } } : {}),
+        ...(sectionsChanged ? { promptOverrides: { ...project.promptOverrides, ...draft.sections } } : {}),
       });
       onProjectUpdated(updated);
-      discard();
+      clearDraft(project.id);
       setSavedAt(Date.now());
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save the changes.");
@@ -114,6 +161,49 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
       setIsSaving(false);
     }
   };
+
+  const requestSave = () => {
+    if (!canSave) {
+      return;
+    }
+    if (!title.trim()) {
+      setError("Enter a title.");
+      titleRef.current?.focus();
+      return;
+    }
+    // Blank text means "use the default", which keeps every tool.
+    const dropped = changedSections
+      .filter((section) => sectionText(section).trim() !== "")
+      .map((section) => ({ label: section.label, tools: droppedTools(section.tools, sectionText(section)) }))
+      .filter((section) => section.tools.length > 0);
+    if (dropped.length > 0) {
+      setToolWarning(dropped);
+      return;
+    }
+    void save();
+  };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    requestSave();
+  };
+
+  // Ctrl/Cmd+S saves while the tab is open.
+  const requestSaveRef = useRef(requestSave);
+  requestSaveRef.current = requestSave;
+  useEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        requestSaveRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isActive]);
 
   useEffect(() => {
     if (savedAt === null) {
@@ -123,6 +213,8 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
     return () => window.clearTimeout(timer);
   }, [savedAt]);
 
+  const titleCountId = `instructions-title-count-${project.id}`;
+
   return (
     <div
       id="project-instructions-panel"
@@ -131,22 +223,36 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
       aria-labelledby="project-instructions-tab"
       hidden={!isActive}
     >
-      <form className="instructions-form" onSubmit={(event) => void handleSubmit(event)}>
+      <form className="instructions-form" onSubmit={handleSubmit}>
         <div className="instructions-content">
           <label className="project-name-field">
-            <span>Essay title</span>
+            <span className="field-label-row">
+              Essay title
+              <CharacterCount id={titleCountId} length={title.length} max={MAX_TITLE_LENGTH} />
+            </span>
             <input
+              ref={titleRef}
               value={title}
-              maxLength={MAX_TITLE_LENGTH}
               disabled={isSaving}
-              onChange={(event) => setTitleEdit(event.target.value)}
+              aria-describedby={title.length >= MAX_TITLE_LENGTH * 0.8 ? titleCountId : undefined}
+              aria-invalid={isOverLimit(title, MAX_TITLE_LENGTH) || undefined}
+              // Enter here would save every pending edit on the page, including ones out of view.
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                }
+              }}
+              onChange={(event) => {
+                const value = event.target.value;
+                updateDraft(project.id, (current) => ({ ...current, title: value }));
+              }}
             />
           </label>
 
           <ProjectContextFields
             value={settings}
             disabled={isSaving}
-            onChange={setSettingsEdit}
+            onChange={(value) => updateDraft(project.id, (current) => ({ ...current, settings: value }))}
             description="How the chat and the proofreader should write for this project."
           />
 
@@ -182,19 +288,27 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
                 {sections?.map((section) => {
                   const text = sectionText(section);
                   const fieldId = `prompt-section-${section.key}`;
+                  const countId = `${fieldId}-count`;
+                  const usesId = `${fieldId}-uses`;
+                  const use = sectionUse(section.key, hasDocuments, hasSemanticSearch);
+                  const dropped = text.trim() ? droppedTools(section.tools, text) : [];
                   return (
                     <div key={section.key} className="instructions-section">
                       <div className="instructions-section-header">
                         <label htmlFor={fieldId}>{section.label}</label>
+                        {use && (
+                          <span className={`instructions-use ${use.active ? "active" : "inactive"}`}>{use.label}</span>
+                        )}
                         {isCustom(section) && <span className="instructions-custom-badge">Custom</span>}
+                        <CharacterCount id={countId} length={text.length} max={MAX_SECTION_LENGTH} />
                         {isCustom(section) && (
                           <button
                             type="button"
                             className="provider-secondary-button"
                             disabled={isSaving}
-                            onClick={() => setSectionEdits((current) => ({
+                            onClick={() => updateDraft(project.id, (current) => ({
                               ...current,
-                              [section.key]: section.defaultText,
+                              sections: { ...current.sections, [section.key]: section.defaultText },
                             }))}
                           >
                             Reset to default
@@ -204,17 +318,31 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
                       {section.description && (
                         <p className="instructions-section-description">{section.description}</p>
                       )}
+                      {section.tools.length > 0 && (
+                        <p id={usesId} className={`instructions-section-tools ${dropped.length > 0 ? "dropped" : ""}`}>
+                          {dropped.length > 0
+                            ? `No longer tells the chat how to ${dropped.map(toolPhrase).join(", ")}.`
+                            : `Tells the chat how to ${section.tools.map(toolPhrase).join(", ")}.`}
+                        </p>
+                      )}
                       <textarea
                         id={fieldId}
                         className="instructions-section-input"
                         value={text}
-                        maxLength={MAX_SECTION_LENGTH}
                         disabled={isSaving}
+                        aria-describedby={[
+                          section.tools.length > 0 ? usesId : null,
+                          text.length >= MAX_SECTION_LENGTH * 0.8 ? countId : null,
+                        ].filter(Boolean).join(" ") || undefined}
+                        aria-invalid={isOverLimit(text, MAX_SECTION_LENGTH) || undefined}
                         rows={Math.min(16, Math.max(4, text.split("\n").length + 1))}
-                        onChange={(event) => setSectionEdits((current) => ({
-                          ...current,
-                          [section.key]: event.target.value,
-                        }))}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateDraft(project.id, (current) => ({
+                            ...current,
+                            sections: { ...current.sections, [section.key]: value },
+                          }));
+                        }}
                       />
                     </div>
                   );
@@ -226,6 +354,9 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
 
         <footer className="instructions-footer">
           {error && <p className="research-error" role="alert">{error}</p>}
+          {!error && tooLong.length > 0 && isDirty && (
+            <p className="research-error" role="status">Shorten {tooLong.join(", ")} to save.</p>
+          )}
           {savedAt !== null && !isDirty && <span className="instructions-saved" role="status">Saved</span>}
           <button
             type="button"
@@ -235,11 +366,31 @@ export function InstructionsTab({ api, project, isActive, onProjectUpdated }: In
           >
             Discard
           </button>
-          <button className="provider-primary-button" type="submit" disabled={!isDirty || isSaving}>
+          <button className="provider-primary-button" type="submit" disabled={!canSave}>
             {isSaving ? "Saving…" : "Save changes"}
           </button>
         </footer>
       </form>
+
+      {toolWarning && (
+        <ConfirmDialog
+          title="Save without these instructions?"
+          confirmLabel="Save anyway"
+          cancelLabel="Keep editing"
+          onConfirm={() => void save()}
+          onCancel={() => setToolWarning(null)}
+        >
+          <p>Your edits remove what tells the chat how to:</p>
+          <ul>
+            {toolWarning.flatMap((section) => section.tools.map((tool) => (
+              <li key={`${section.label}-${tool}`}>
+                {toolPhrase(tool)} <span className="confirm-dialog-detail">({section.label})</span>
+              </li>
+            )))}
+          </ul>
+          <p>The chat may stop doing these, for example stop citing your sources. Reset a section to get its instructions back.</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
