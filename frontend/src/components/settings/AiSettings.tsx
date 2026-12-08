@@ -87,6 +87,7 @@ export function AiSettings({
   onOpenProvider,
 }: AiSettingsProps) {
   const descriptionId = useId();
+  const titleId = useId();
   const chatProviders = providers.filter((provider) => provider.chatSupported);
   const connectionFor = (provider: ProviderSummary) => connections
     .filter((connection) => connection.providerId === provider.id && connection.status === "connected")
@@ -124,8 +125,8 @@ export function AiSettings({
   };
 
   return (
-    <section className="ai-settings" aria-labelledby="settings-title" aria-describedby={descriptionId}>
-      <h1 id="settings-title">Which AI writes with you</h1>
+    <section className="ai-settings" aria-labelledby={titleId} aria-describedby={descriptionId}>
+      <h2 id={titleId}>Which AI writes with you</h2>
       <p id={descriptionId} className="ai-settings-lede">
         It answers your questions in the chat and proofreads your drafts. The writing stays yours.
       </p>
