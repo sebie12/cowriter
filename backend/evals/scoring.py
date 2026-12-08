@@ -120,7 +120,7 @@ def score_autofill(example: dict[str, Any], output: dict[str, Any]) -> dict[str,
     fields: dict[str, bool] = {}
     for key in SETTING_OPTIONS:
         gold = expected.get(key)
-        if gold is None:  # not scored (e.g. Spanish, which isn't a language option)
+        if gold is None:  # not scored (e.g. a language the example leaves open)
             continue
         allowed = {gold, *acceptable.get(key, [])}
         fields[key] = output.get(key) in allowed

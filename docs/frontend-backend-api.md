@@ -122,7 +122,7 @@ Response: an array of project objects.
     "settings": {
       "tone": "Academic",
       "writing_style": "Formal",
-      "academic_level": "Graduate",
+      "academic_level": "Masters",
       "language": "English",
       "essay_type": "Argumentative",
       "additional_instructions": null
@@ -177,7 +177,7 @@ Token use per model and tool use of the project's chat, for the statistics panel
 POST /api/projects
 ```
 
-Request: `{ "name": "Thesis", "description": { ... } | null, "path": "/abs/path" | null }`. `description` fields must use the allowed values in `SETTING_OPTIONS` (`backend/services/project_settings.py`); they are stored as `settings` and rendered into `description`. `name` is at most 200 characters and `additional_instructions` at most 1,000.
+Request: `{ "name": "Thesis", "description": { ... } | null, "path": "/abs/path" | null }`. `description` fields must use the allowed values in `SETTING_OPTIONS` (`backend/services/project_settings.py`); they are stored as `settings` and rendered into `description`. `name` is at most 200 characters and `additional_instructions` at most 1,000. `academic_level` is `Undergraduate`, `Masters`, `Doctoral` or `Other` (which leaves the level out of the prompt), and `language` is `English`, `Portuguese` or `Spanish`.
 
 Response: `201` with the created project object. `400` on validation errors, `409` if the name or path already exists.
 

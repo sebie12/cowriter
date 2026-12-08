@@ -155,13 +155,13 @@ export function ProjectModal({
     const normalizedName = name.trim();
     if (!normalizedName) {
       setStatus("error");
-      setError("Enter a project name to continue.");
+      setError("Enter a title to continue.");
       nameInputRef.current?.focus();
       return;
     }
     if (isOverLimit(normalizedName, MAX_TITLE_LENGTH)) {
       setStatus("error");
-      setError(`Shorten the project name to ${MAX_TITLE_LENGTH} characters.`);
+      setError(`Shorten the title to ${MAX_TITLE_LENGTH} characters.`);
       nameInputRef.current?.focus();
       return;
     }
@@ -207,7 +207,7 @@ export function ProjectModal({
         <form className="project-modal-form" onSubmit={(event) => void submit(event)}>
           <label className="project-name-field">
             <span className="field-label-row">
-              Project name
+              Title
               <CharacterCount id="project-name-count" length={name.length} max={MAX_TITLE_LENGTH} />
             </span>
             <input
@@ -248,7 +248,7 @@ export function ProjectModal({
           <fieldset className="project-context-fields project-autofill" disabled={busy}>
             <legend>Fill with AI</legend>
             <p>
-              The selected model suggests the name and writing context from the folder&apos;s essay
+              The selected model suggests the title and writing context from the folder&apos;s essay
               and/or your description. Additional instructions are left to you.
             </p>
             <label>
