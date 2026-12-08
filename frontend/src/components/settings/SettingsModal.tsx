@@ -119,9 +119,12 @@ export function SettingsModal({
             activeButtonRef={activeSectionRef}
           />
           <div ref={contentRef} className="settings-content">
-            <button className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
-              <CloseIcon />
-            </button>
+            {/* One close button at a time: with the connect panel open, its own × (or Escape) comes first. */}
+            {!selectedProvider && (
+              <button className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
+                <CloseIcon />
+              </button>
+            )}
             {selectedSection === "ai-model" && (
               <AiSettings
                 providers={providers}
