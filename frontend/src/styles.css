@@ -5610,7 +5610,7 @@ label.ai-place-choice {
 
 .instructions-advanced-hint {
   color: var(--ds-text-3);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 400;
 }
 
@@ -5762,11 +5762,11 @@ label.ai-place-choice {
 }
 
 /* Disabled Save reads as unavailable, not as a dimmed primary action. */
+.instructions-footer .provider-secondary-button:disabled,
 .instructions-footer .provider-primary-button:disabled {
   border-color: var(--ds-border);
   background: transparent;
   color: var(--ds-text-3);
-  opacity: 1;
 }
 
 .instructions-edited-badge {
@@ -5871,7 +5871,7 @@ label.ai-place-choice {
 .instructions-use {
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 
@@ -6764,5 +6764,5 @@ label.ai-place-choice {
 .instructions-custom-badge,
 .instructions-edited-badge,
 .instructions-use {
-  font-size: 12px;
+  font-size: 12.5px;
 }
