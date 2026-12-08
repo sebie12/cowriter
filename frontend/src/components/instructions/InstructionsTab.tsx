@@ -5,8 +5,9 @@ import { DEFAULT_PROJECT_CONTEXT, ProjectContextFields } from "../projects/Proje
 import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_SECTION_LENGTH, MAX_TITLE_LENGTH } from "../projects/projectLimits";
 import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { ChevronDownIcon, ChevronRightIcon } from "../ui/Icons";
+import { ChevronDownIcon, ChevronRightIcon, WarningIcon } from "../ui/Icons";
 import { clearDraft, updateDraft, useInstructionsDraft } from "./instructionDrafts";
+import { SECTION_SUMMARIES } from "./sectionSummaries";
 import { droppedTools, toolPhrase } from "./toolPhrases";
 
 function sameSettings(first: ProjectContextValue, second: ProjectContextValue) {
@@ -63,6 +64,8 @@ export function InstructionsTab({
 }: InstructionsTabProps) {
   const draft = useInstructionsDraft(project.id);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
+  // Sections whose raw text is shown for editing; the rest show a plain summary.
+  const [rawOpen, setRawOpen] = useState<Set<string>>(() => new Set());
   const [sections, setSections] = useState<PromptSection[] | null>(null);
   const [sectionsError, setSectionsError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -98,6 +101,7 @@ export function InstructionsTab({
     setError(null);
     setSavedAt(null);
     setToolWarning(null);
+    setRawOpen(new Set());
   }, [project.id]);
 
   const savedSettings = project.settings ?? DEFAULT_PROJECT_CONTEXT;
@@ -266,6 +270,7 @@ export function InstructionsTab({
             >
               {isAdvancedOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
               <span>Advanced settings</span>
+              <span className="instructions-advanced-hint">How the chat works</span>
               {customCount > 0 && (
                 <span className="instructions-custom-badge">
                   {customCount} custom {customCount === 1 ? "section" : "sections"}
@@ -275,12 +280,19 @@ export function InstructionsTab({
 
             {isAdvancedOpen && (
               <div id="instructions-advanced-panel" className="instructions-advanced-panel">
-                <p className="instructions-warning">
-                  These are the chat model&apos;s instructions for this project. The essay title,
-                  writing context and memories are always added between them. Changing the
-                  project or memory sections can stop the model from using its tools or saving
-                  memories.
-                </p>
+                <div className="instructions-warning" role="note">
+                  <WarningIcon size={18} />
+                  <div>
+                    <p className="instructions-warning-title">Edit these only if the chat misbehaves</p>
+                    <p>
+                      These instructions tell the chat how to work, section by section. They
+                      change only the chat; the proofreader doesn&apos;t use them. Your essay
+                      title, writing context and memories are always added, whatever you write
+                      here. Removing what a section says about a tool can stop the chat from
+                      searching your sources or saving memories.
+                    </p>
+                  </div>
+                </div>
                 {sectionsError && <p className="research-error" role="alert">{sectionsError}</p>}
                 {sections === null && !sectionsError && (
                   <p className="instructions-loading">Loading the prompt…</p>
@@ -292,10 +304,13 @@ export function InstructionsTab({
                   const usesId = `${fieldId}-uses`;
                   const use = sectionUse(section.key, hasDocuments, hasSemanticSearch);
                   const dropped = text.trim() ? droppedTools(section.tools, text) : [];
+                  const hasDraft = draft.sections[section.key] !== undefined;
+                  const showRaw = rawOpen.has(section.key) || hasDraft;
+                  const summary = SECTION_SUMMARIES[section.key];
                   return (
                     <div key={section.key} className="instructions-section">
                       <div className="instructions-section-header">
-                        <label htmlFor={fieldId}>{section.label}</label>
+                        {showRaw ? <label htmlFor={fieldId}>{section.label}</label> : <h3>{section.label}</h3>}
                         {use && (
                           <span className={`instructions-use ${use.active ? "active" : "inactive"}`}>{use.label}</span>
                         )}
@@ -315,23 +330,47 @@ export function InstructionsTab({
                           </button>
                         )}
                       </div>
-                      {section.description && (
+                      {showRaw && section.description && (
                         <p className="instructions-section-description">{section.description}</p>
                       )}
-                      {section.tools.length > 0 && (
+                      {!showRaw && (isCustom(section) || !summary ? (
+                        <p className="instructions-section-summary custom">
+                          {isCustom(section) ? "Uses your own text instead of the default." : null}
+                          <span className="instructions-section-excerpt">{text.trim() || "(empty: the default is used)"}</span>
+                        </p>
+                      ) : (
+                        <ul className="instructions-section-summary" aria-label={`What ${section.label.toLowerCase()} makes the chat do`}>
+                          {summary.map((line) => <li key={line}>{line}</li>)}
+                        </ul>
+                      ))}
+                      {section.tools.length > 0 && (showRaw || dropped.length > 0) && (
                         <p id={usesId} className={`instructions-section-tools ${dropped.length > 0 ? "dropped" : ""}`}>
                           {dropped.length > 0
                             ? `No longer tells the chat how to ${dropped.map(toolPhrase).join(", ")}.`
                             : `Tells the chat how to ${section.tools.map(toolPhrase).join(", ")}.`}
                         </p>
                       )}
+                      {!showRaw ? (
+                        <button
+                          type="button"
+                          className="instructions-raw-toggle"
+                          aria-controls={fieldId}
+                          aria-expanded={false}
+                          onClick={() => {
+                            setRawOpen((open) => new Set(open).add(section.key));
+                            window.requestAnimationFrame(() => document.getElementById(fieldId)?.focus());
+                          }}
+                        >
+                          Edit raw text
+                        </button>
+                      ) : (
                       <textarea
                         id={fieldId}
                         className="instructions-section-input"
                         value={text}
                         disabled={isSaving}
                         aria-describedby={[
-                          section.tools.length > 0 ? usesId : null,
+                          section.tools.length > 0 && (showRaw || dropped.length > 0) ? usesId : null,
                           text.length >= MAX_SECTION_LENGTH * 0.8 ? countId : null,
                         ].filter(Boolean).join(" ") || undefined}
                         aria-invalid={isOverLimit(text, MAX_SECTION_LENGTH) || undefined}
@@ -344,6 +383,22 @@ export function InstructionsTab({
                           }));
                         }}
                       />
+                      )}
+                      {showRaw && !hasDraft && (
+                        <button
+                          type="button"
+                          className="instructions-raw-toggle"
+                          aria-controls={fieldId}
+                          aria-expanded
+                          onClick={() => setRawOpen((open) => {
+                            const next = new Set(open);
+                            next.delete(section.key);
+                            return next;
+                          })}
+                        >
+                          Hide raw text
+                        </button>
+                      )}
                     </div>
                   );
                 })}

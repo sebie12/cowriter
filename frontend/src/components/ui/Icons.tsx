@@ -125,3 +125,7 @@ export function LocalIcon(props: IconProps) {
 export function CloudIcon(props: IconProps) {
   return <Icon {...props}><path d="M4.5 12.5a3 3 0 0 1-.4-5.97A4 4 0 0 1 11.8 6 2.75 2.75 0 0 1 11.75 12.5H4.5Z" stroke="currentColor" strokeLinejoin="round" /></Icon>;
 }
+
+export function WarningIcon(props: IconProps) {
+  return <Icon {...props}><path d="M8 2 14.5 13.5h-13L8 2Z" stroke="currentColor" strokeLinejoin="round" /><path d="M8 6.5v3" stroke="currentColor" strokeLinecap="round" /><circle cx="8" cy="11.6" r=".7" fill="currentColor" /></Icon>;
+}
