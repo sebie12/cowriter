@@ -1144,6 +1144,52 @@ textarea:focus-visible {
   background: var(--ds-hover);
 }
 
+.landing-new-project:disabled {
+  color: var(--ds-text-3);
+  cursor: progress;
+}
+
+/* Full border and tint, never a bar down one side. */
+.landing-problem {
+  display: flex;
+  gap: 12px;
+  margin: 8px 6px 10px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--ds-status-warning) 45%, transparent);
+  border-radius: var(--ds-radius-md);
+  background: color-mix(in srgb, var(--ds-status-warning) 8%, transparent);
+  color: var(--ds-text-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.landing-problem > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ds-status-warning);
+}
+
+.landing-problem p {
+  margin: 0;
+}
+
+.landing-problem .landing-problem-title {
+  margin-bottom: 3px;
+  color: var(--ds-text);
+  font-weight: 600;
+}
+
+.landing-project-path.missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ds-status-warning);
+}
+
+.landing-project-path.missing svg {
+  flex: none;
+}
+
 /* First run: no list, so the card is the way in and New project is the one clear action. */
 .landing-menu.first-run {
   gap: 14px;

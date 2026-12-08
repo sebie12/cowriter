@@ -39,10 +39,24 @@ export async function request(path: string, options?: RequestInit): Promise<Resp
       throw error;
     }
     if (error instanceof TypeError) {
-      throw new Error("Could not reach the Cowriter backend.");
+      throw new ServerUnreachableError();
     }
     throw error;
   }
+}
+
+/** Raised when the local Flask server doesn't answer at all (not running, or still starting). */
+export const SERVER_UNREACHABLE_MESSAGE = "Can't reach Cowriter's local server. Check that it's running, then try again.";
+
+export class ServerUnreachableError extends Error {
+  constructor() {
+    super(SERVER_UNREACHABLE_MESSAGE);
+    this.name = "ServerUnreachableError";
+  }
+}
+
+export function isServerUnreachable(error: unknown): boolean {
+  return error instanceof Error && error.name === "ServerUnreachableError";
 }
 
 export async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {

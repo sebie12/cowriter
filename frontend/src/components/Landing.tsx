@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Project } from "../types";
-import { PlusIcon, SearchIcon, SettingsIcon } from "./ui/Icons";
+import { PlusIcon, RefreshIcon, SearchIcon, SettingsIcon, WarningIcon } from "./ui/Icons";
 import { AsciiQuill } from "./ui/AsciiQuill";
 import { displayPath } from "../utils/paths";
 import { handleWindowDragMouseDown } from "../services/appWindow";
@@ -9,6 +9,10 @@ interface LandingProps {
   projects: Project[];
   isProjectsLoading: boolean;
   projectsError: string | null;
+  /** The local server didn't answer; the list retries on its own. */
+  isServerDown: boolean;
+  isRetrying: boolean;
+  onRetry: () => void;
   error: string | null;
   onNewProject: () => void;
   onSelectProject: (projectId: string) => void;
@@ -41,6 +45,9 @@ export function Landing({
   projects,
   isProjectsLoading,
   projectsError,
+  isServerDown,
+  isRetrying,
+  onRetry,
   error,
   onNewProject,
   onSelectProject,
@@ -100,7 +107,19 @@ export function Landing({
           {isProjectsLoading ? (
             <p className="landing-empty" role="status">Loading projects…</p>
           ) : projectsError ? (
-            <p className="landing-empty" role="alert">{projectsError}</p>
+            <div className="landing-problem" role="alert">
+              <WarningIcon size={18} />
+              <div>
+                <p className="landing-problem-title">
+                  {isServerDown ? "Can't reach Cowriter's local server" : "Couldn't load your projects"}
+                </p>
+                <p>
+                  {isServerDown
+                    ? "Your projects, chats and AI help all run through a server on this computer. Start it, and this page reconnects on its own."
+                    : projectsError}
+                </p>
+              </div>
+            </div>
           ) : projects.length === 0 ? (
             <p className="landing-empty">No projects yet. Create one to start writing.</p>
           ) : visibleProjects.length === 0 ? (
@@ -117,9 +136,16 @@ export function Landing({
                   >
                     <span className="landing-project-title">{project.title}</span>
                     {/* Every row has a second line, so rows keep one rhythm. */}
-                    <span className={`landing-project-path ${project.path ? "" : "none"}`}>
-                      {project.path ? displayPath(project.path) : "No project folder"}
-                    </span>
+                    {project.pathMissing ? (
+                      <span className="landing-project-path missing">
+                        <WarningIcon size={12} />
+                        Folder not found: {displayPath(project.path ?? "")}
+                      </span>
+                    ) : (
+                      <span className={`landing-project-path ${project.path ? "" : "none"}`}>
+                        {project.path ? displayPath(project.path) : "No project folder"}
+                      </span>
+                    )}
                     <time className="landing-project-time" dateTime={project.updatedAt}>{projectTime(project)}</time>
                   </button>
                 </li>
@@ -128,10 +154,18 @@ export function Landing({
           )}
         </nav>
 
-        <button className={`landing-new-project ${isFirstRun ? "primary" : ""}`} type="button" onClick={onNewProject}>
-          <PlusIcon size={16} aria-hidden="true" />
-          <span>New project</span>
-        </button>
+        {/* A new project can't be saved while the server is unreachable, so retrying takes its place. */}
+        {projectsError ? (
+          <button className="landing-new-project" type="button" disabled={isRetrying} onClick={onRetry}>
+            <RefreshIcon size={16} aria-hidden="true" />
+            <span>{isRetrying ? "Checking…" : "Try again"}</span>
+          </button>
+        ) : (
+          <button className={`landing-new-project ${isFirstRun ? "primary" : ""}`} type="button" onClick={onNewProject}>
+            <PlusIcon size={16} aria-hidden="true" />
+            <span>New project</span>
+          </button>
+        )}
       </section>
 
       <button className="landing-settings" type="button" onClick={onOpenSettings}>
