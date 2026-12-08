@@ -1235,11 +1235,12 @@ textarea:focus-visible {
   animation: ascii-quill-reveal 900ms ease-out var(--reveal-delay) both;
 }
 
-/* After the reveal, a highlight keeps travelling around each object's outline. */
+/* After the reveal, a highlight travels once around each object's outline, then the
+   quill rests: one authored moment, not a loop that keeps pulling the eye. Colour only. */
 .ascii-quill.animated .ascii-quill-glyph.outline {
   animation:
     ascii-quill-reveal 900ms ease-out var(--reveal-delay) both,
-    ascii-quill-shimmer 4800ms linear var(--shimmer-delay) infinite;
+    ascii-quill-shimmer 4800ms linear var(--shimmer-delay) 1;
 }
 
 @keyframes ascii-quill-shimmer {
@@ -1247,12 +1248,10 @@ textarea:focus-visible {
   32%,
   100% {
     color: var(--ds-text-2);
-    text-shadow: none;
   }
 
   10% {
     color: var(--ds-accent);
-    text-shadow: 0 0 5px var(--ds-accent);
   }
 }
 
