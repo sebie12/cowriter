@@ -35,6 +35,17 @@ class ChatRequest:
 
 
 @dataclass(frozen=True)
+class ModelDescription:
+    """A model a connection offers, with what the provider says it can do."""
+
+    id: str
+    # Provider-reported abilities, e.g. ("completion", "tools", "vision"); None when the provider doesn't say.
+    capabilities: tuple[str, ...] | None = None
+    # e.g. "4.2B"; None when unknown.
+    parameter_size: str | None = None
+
+
+@dataclass(frozen=True)
 class ChatResult:
     message: str
 

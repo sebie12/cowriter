@@ -9,7 +9,7 @@ from backend.blueprints.provider_connections import provider_connections_bp
 from backend.blueprints.providers import providers_bp
 from backend.database import AuthMethod, Provider, ProviderConnection, db
 from backend.database.catalog import ensure_provider_catalog
-from backend.llm import ProviderConfig
+from backend.llm import ModelDescription, ProviderConfig
 from backend.services import ChatService
 
 
@@ -183,8 +183,11 @@ class OllamaRouteTests(unittest.TestCase):
         connection_id = self.create_ollama_connection()
 
         with patch(
-            "backend.auth.providers.Ollama.OllamaProvider.list_models",
-            return_value=["gemma3:latest", "qwen3:8b"],
+            "backend.auth.providers.Ollama.OllamaProvider.describe_models",
+            return_value=[
+                ModelDescription("gemma3:latest", ("completion", "tools"), "4.3B"),
+                ModelDescription("qwen3:8b"),
+            ],
         ) as list_models:
             response = self.app.test_client().get(
                 f"/api/provider-connections/{connection_id}/models",
@@ -192,8 +195,8 @@ class OllamaRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["models"], [
-            {"id": "gemma3:latest", "name": "gemma3:latest"},
-            {"id": "qwen3:8b", "name": "qwen3:8b"},
+            {"id": "gemma3:latest", "name": "gemma3:latest", "capabilities": ["completion", "tools"], "parameter_size": "4.3B"},
+            {"id": "qwen3:8b", "name": "qwen3:8b", "capabilities": None, "parameter_size": None},
         ])
         list_models.assert_called_once_with(
             ProviderConfig(endpoint_url="http://127.0.0.1:11434", credentials={}),
@@ -241,7 +244,7 @@ class OllamaRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["provider"], "openai")
         self.assertEqual(response.get_json()["models"], [
-            {"id": "gpt-test", "name": "gpt-test"},
+            {"id": "gpt-test", "name": "gpt-test", "capabilities": None, "parameter_size": None},
         ])
         list_models.assert_called_once_with(
             ProviderConfig(credentials={"api_key": "test-key"}),

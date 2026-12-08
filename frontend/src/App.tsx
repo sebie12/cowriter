@@ -15,7 +15,7 @@ import { normalizeProjectSettings } from "./services/backend/cowriterApi";
 import { isServerUnreachable, SERVER_UNREACHABLE_MESSAGE } from "./services/backend/http";
 import type { CowriterApi } from "./services/backend/types";
 import type { ConversationItem, CreateProjectInput, DraftDocument, Message, Project, ToolCall } from "./types";
-import type { ProviderModel } from "./types/providers";
+import { canUseTools, type ProviderModel } from "./types/providers";
 import { createId } from "./utils/ids";
 import { useAppZoom } from "./hooks/useAppZoom";
 import { isIndexing, useDocuments } from "./hooks/useDocuments";
@@ -237,9 +237,11 @@ export default function App({ api }: { api: CowriterApi }) {
 
     void api.listModels(connectionId, controller.signal)
       .then((nextModels) => {
+        // Keep the saved choice; otherwise never default by list order (Ollama may list an OCR model
+        // first): take the first model that can use tools, which the chat and proofreading need.
         const nextModelId = nextModels.some((model) => model.id === previousModelId)
           ? previousModelId
-          : nextModels[0]?.id ?? null;
+          : (nextModels.find(canUseTools) ?? nextModels[0])?.id ?? null;
         setModels(nextModels);
         setModelsConnectionId(connectionId);
         setModelByConnectionId((currentModels) => {
@@ -681,6 +683,7 @@ export default function App({ api }: { api: CowriterApi }) {
         id: selectedModelId,
         name: selectedModelId.split("/").pop() || selectedModelId,
         local: activeConnection.providerId === "ollama",
+        noTools: models.some((model) => model.id === selectedModelId && !canUseTools(model)),
       }
     : null;
 

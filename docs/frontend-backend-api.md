@@ -464,12 +464,12 @@ Response:
   "connection_id": 4,
   "provider": "openai",
   "models": [
-    { "id": "gpt-4.1", "name": "gpt-4.1" }
+    { "id": "gpt-4.1", "name": "gpt-4.1", "capabilities": null, "parameter_size": null }
   ]
 }
 ```
 
-The frontend requires each model to have a non-empty string `id`. `name` is optional.
+The frontend requires each model to have a non-empty string `id`. `name` is optional. `capabilities` lists what the provider says the model can do (Ollama's `/api/show`, e.g. `["completion", "tools", "vision"]`) and `parameter_size` its size (e.g. `"4.2B"`); both are `null` when the provider doesn't report them (cloud providers). The chat and proofreading hand the model tools, so a model whose capabilities leave out `tools` can't be used for them: the frontend defaults to the first model that can use tools (never just the first in the list) and marks the others "can't use tools".
 
 Streaming: no.
 

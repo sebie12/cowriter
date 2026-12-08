@@ -43,7 +43,7 @@ def get_provider_connection_models(connection_id):
     if connection is None:
         return jsonify({"error": "Provider connection not found."}), 404
     try:
-        provider_id, models = current_app.extensions["chat_service"].list_models(connection_id)
+        provider_id, models = current_app.extensions["chat_service"].describe_models(connection_id)
     except LLMError as error:
         return jsonify({"error": error.message}), error.status_code
 
@@ -51,7 +51,13 @@ def get_provider_connection_models(connection_id):
         "connection_id": connection.id,
         "provider": provider_id,
         "models": [
-            {"id": model, "name": model}
+            {
+                "id": model.id,
+                "name": model.id,
+                # null when the provider doesn't report them (cloud providers).
+                "capabilities": list(model.capabilities) if model.capabilities is not None else None,
+                "parameter_size": model.parameter_size,
+            }
             for model in models
         ],
     })

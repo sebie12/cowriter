@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ProviderModel } from "../../types/providers";
+import { canUseTools, type ProviderModel } from "../../types/providers";
 import { BackIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon } from "../ui/Icons";
 
 export interface ProviderOption {
@@ -240,7 +240,10 @@ export function ModelSelector({
                     closeMenu();
                   }}
                 >
-                  <span className="model-option-copy"><strong>{model.name ?? model.id}</strong></span>
+                  <span className="model-option-copy">
+                    <strong>{model.name ?? model.id}</strong>
+                    {!canUseTools(model) && <small className="model-option-no-tools">Can't use tools: won't proofread</small>}
+                  </span>
                   {model.id === selectedModelId && <CheckIcon />}
                 </button>
               ))}

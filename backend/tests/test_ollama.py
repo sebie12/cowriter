@@ -5,7 +5,7 @@ import ollama
 
 from backend.auth.connections import ProviderConnectionError
 from backend.auth.providers.Ollama import OllamaProvider, normalize_ollama_server_url
-from backend.llm import ChatRequest, LLMError, ProviderConfig, ToolDefinition
+from backend.llm import ChatRequest, LLMError, ModelDescription, ProviderConfig, ToolDefinition
 
 
 class FakeClient:
@@ -282,7 +282,7 @@ class EmbeddingClient:
         ])
 
     def show(self, model):
-        return SimpleNamespace(capabilities=self.capabilities[model])
+        return SimpleNamespace(capabilities=self.capabilities[model], details=SimpleNamespace(parameter_size="1B"))
 
     def embed(self, **options):
         self.embed_call = options
@@ -311,6 +311,18 @@ class OllamaEmbeddingTests(unittest.TestCase):
         models = OllamaProvider(lambda **_options: client).list_models(self.config)
 
         self.assertEqual(models, ["qwen3.5:4b"])
+
+    def test_describes_chat_models_with_capabilities_and_size(self):
+        client = EmbeddingClient(capabilities={
+            "ocr:latest": ["completion", "vision"], "qwen3.5:4b": ["completion", "tools"],
+        })
+
+        models = OllamaProvider(lambda **_options: client).describe_models(self.config)
+
+        self.assertEqual(models, [
+            ModelDescription("ocr:latest", ("completion", "vision"), "1B"),
+            ModelDescription("qwen3.5:4b", ("completion", "tools"), "1B"),
+        ])
 
     def test_embeds_texts_in_order_and_truncates_long_ones(self):
         client = EmbeddingClient()

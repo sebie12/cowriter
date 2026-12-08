@@ -29,6 +29,18 @@ export interface ProviderModel {
   id: string;
   name?: string;
   providerId: string;
+  /** What the provider says the model can do ("completion", "tools", "vision"…); null when it doesn't say. */
+  capabilities: string[] | null;
+  /** e.g. "4.2B"; null when unknown. */
+  parameterSize: string | null;
+}
+
+/**
+ * Cowriter's chat and proofreading hand the model tools (search sources, read files), so a model
+ * without them fails there. Unknown capabilities (cloud providers) count as able.
+ */
+export function canUseTools(model: Pick<ProviderModel, "capabilities">): boolean {
+  return model.capabilities === null || model.capabilities.includes("tools");
 }
 
 export interface ConnectProviderInput {

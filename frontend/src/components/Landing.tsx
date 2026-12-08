@@ -228,14 +228,14 @@ export function Landing({
         {!projectsError && !isModelLoading && (
           model ? (
             <button
-              className="landing-model"
+              className={`landing-model ${model.noTools ? "no-tools" : ""}`}
               type="button"
-              aria-label={`Chat model: ${model.name}, ${model.local ? "runs on this computer" : "runs with a cloud provider"}. Change it in Settings.`}
+              aria-label={`Chat model: ${model.name}, ${model.noTools ? "can't use tools, so chat and proofreading won't work. Choose another" : model.local ? "runs on this computer" : "runs with a cloud provider"}. Change it in Settings.`}
               onClick={() => onOpenSettings("chat-model")}
             >
-              {model.local ? <LocalIcon size={15} /> : <CloudIcon size={15} />}
+              {model.noTools ? <WarningIcon size={15} /> : model.local ? <LocalIcon size={15} /> : <CloudIcon size={15} />}
               <span>Chat model: <strong>{model.name}</strong></span>
-              <span className="landing-model-where">· {model.local ? "on this computer" : "cloud provider"}</span>
+              <span className="landing-model-where">· {model.noTools ? "can't use tools, choose another" : model.local ? "on this computer" : "cloud provider"}</span>
             </button>
           ) : (
             <button className="landing-model missing" type="button" onClick={() => onOpenSettings("model-providers")}>

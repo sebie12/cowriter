@@ -420,6 +420,10 @@ function normalizeModelList(response: unknown): ProviderModel[] {
       id: model.id,
       name: typeof model.name === "string" ? model.name : undefined,
       providerId,
+      capabilities: Array.isArray(model.capabilities)
+        ? model.capabilities.filter((capability): capability is string => typeof capability === "string")
+        : null,
+      parameterSize: typeof model.parameter_size === "string" ? model.parameter_size : null,
     };
   });
 }

@@ -18,6 +18,7 @@ import {
   PenIcon,
   ProjectsIcon,
   SettingsIcon,
+  WarningIcon,
 } from "./ui/Icons";
 import { QuillMark } from "./ui/QuillMark";
 import { MOD_KEY, Shortcut, Tooltip } from "./ui/Tooltip";
@@ -47,6 +48,8 @@ export interface SidebarModel {
   /** The full model id, for the tooltip. */
   id: string;
   local: boolean;
+  /** The model can't use tools, so chat and proofreading won't work with it. */
+  noTools: boolean;
 }
 
 interface SidebarProps {
@@ -171,8 +174,8 @@ export function Sidebar({
   );
 
   const switcherOpen = switcherAnchor !== null;
-  const ModelIcon = model?.local === false ? CloudIcon : LocalIcon;
-  const modelWhere = model ? (model.local ? T.local : T.cloud) : T.chooseModel;
+  const ModelIcon = model?.noTools ? WarningIcon : model?.local === false ? CloudIcon : LocalIcon;
+  const modelWhere = model ? (model.noTools ? T.noTools : model.local ? T.local : T.cloud) : T.chooseModel;
 
   return (
     <aside className={`sidebar ${collapsed ? "collapsed" : ""}`} aria-label={T.sidebar}>
@@ -242,7 +245,7 @@ export function Sidebar({
           )}
         >
           <button
-            className={`sidebar-model ${model ? "" : "empty"}`}
+            className={`sidebar-model ${model ? "" : "empty"} ${model?.noTools ? "no-tools" : ""}`}
             type="button"
             onClick={onChooseModel}
             aria-label={`${T.model}: ${model ? `${model.name}, ${modelWhere}` : T.noModel}`}

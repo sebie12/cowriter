@@ -14,6 +14,7 @@ from backend.llm import (
     ChatRequest,
     ChatResult,
     LLMError,
+    ModelDescription,
     ModelTurn,
     ProviderConfig,
     ToolCall,
@@ -123,6 +124,11 @@ class OllamaProvider:
         )
 
     def list_models(self, config: ProviderConfig) -> list[str]:
+        return [model.id for model in self.describe_models(config)]
+
+    def describe_models(self, config: ProviderConfig) -> list[ModelDescription]:
+        """The chat models with Ollama's capabilities and size, so the app can tell a model that
+        can use tools (which the chat and proofreading need) from, say, an OCR model."""
         if not config.endpoint_url:
             raise LLMError("Ollama server is not configured.", 409)
 
@@ -133,16 +139,23 @@ class OllamaProvider:
             with self._client(config, 5.0) as client:
                 for model in models:
                     try:
-                        capabilities = getattr(client.show(model), "capabilities", None) or []
+                        shown = client.show(model)
                     except Exception:
-                        capabilities = []
-                    if "embedding" in capabilities and "completion" not in capabilities:
+                        chat_models.append(ModelDescription(model))
                         continue
-                    chat_models.append(model)
+                    capabilities = getattr(shown, "capabilities", None)
+                    if capabilities is not None and "embedding" in capabilities and "completion" not in capabilities:
+                        continue
+                    details = getattr(shown, "details", None)
+                    chat_models.append(ModelDescription(
+                        model,
+                        tuple(capabilities) if capabilities is not None else None,
+                        getattr(details, "parameter_size", None) or None,
+                    ))
         except LLMError:
             raise
         except Exception:
-            return models
+            return [ModelDescription(model) for model in models]
         return chat_models
 
     def _list_models(self, endpoint_url: str) -> list[str]:
