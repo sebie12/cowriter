@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH } from "./projectLimits";
 import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
+import { AutoTextarea } from "../ui/AutoTextarea";
 import type { ProjectContextValue } from "../../types";
 
 export type { ProjectContextValue };
@@ -102,21 +103,31 @@ export function ProjectContextFields({
     <fieldset className="project-context-fields" disabled={disabled}>
       <legend>Writing context</legend>
       <p>{description}</p>
-      <div className="project-context-selects">
-        <ChoiceField field="tone" label="Tone" options={TONE_OPTIONS} value={value} onChange={onChange} />
-        <ChoiceField field="writingStyle" label="Writing style" options={WRITING_STYLE_OPTIONS} value={value} onChange={onChange} />
-        <ChoiceField field="academicLevel" label="Academic level" options={ACADEMIC_LEVEL_OPTIONS} value={value} onChange={onChange} />
-        <ChoiceField field="language" label="Language" options={LANGUAGE_OPTIONS} value={value} onChange={onChange} />
-        <ChoiceField field="essayType" label="Essay type" options={ESSAY_TYPE_OPTIONS} value={value} onChange={onChange} />
+      {/* Grouped by what they answer: how it sounds, what is being written, and in which language. */}
+      <div className="project-context-group" role="group" aria-labelledby={`${countId}-voice`}>
+        <h3 id={`${countId}-voice`}>Voice</h3>
+        <div className="project-context-selects">
+          <ChoiceField field="tone" label="Tone" options={TONE_OPTIONS} value={value} onChange={onChange} />
+          <ChoiceField field="writingStyle" label="Writing style" options={WRITING_STYLE_OPTIONS} value={value} onChange={onChange} />
+        </div>
+      </div>
+      <div className="project-context-group" role="group" aria-labelledby={`${countId}-essay`}>
+        <h3 id={`${countId}-essay`}>The essay</h3>
+        <div className="project-context-selects">
+          <ChoiceField field="essayType" label="Essay type" options={ESSAY_TYPE_OPTIONS} value={value} onChange={onChange} />
+          <ChoiceField field="academicLevel" label="Academic level" options={ACADEMIC_LEVEL_OPTIONS} value={value} onChange={onChange} />
+          <ChoiceField field="language" label="Language" options={LANGUAGE_OPTIONS} value={value} onChange={onChange} />
+        </div>
       </div>
       <label>
         <span className="field-label-row">
           Additional instructions
           <CharacterCount id={countId} length={instructions.length} max={MAX_ADDITIONAL_INSTRUCTIONS_LENGTH} />
         </span>
-        <textarea
-          value={value.additionalInstructions}
+        <AutoTextarea
+          value={instructions}
           rows={3}
+          maxHeight={320}
           aria-describedby={instructions.length >= MAX_ADDITIONAL_INSTRUCTIONS_LENGTH * 0.8 ? countId : undefined}
           aria-invalid={instructionsOver || undefined}
           placeholder="Citation expectations, structural preferences, or other writing rules"

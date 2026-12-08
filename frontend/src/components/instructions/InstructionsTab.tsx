@@ -5,6 +5,7 @@ import { DEFAULT_PROJECT_CONTEXT, ProjectContextFields } from "../projects/Proje
 import { MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_SECTION_LENGTH, MAX_TITLE_LENGTH } from "../projects/projectLimits";
 import { CharacterCount, isOverLimit } from "../ui/CharacterCount";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { AutoTextarea } from "../ui/AutoTextarea";
 import { ChevronDownIcon, ChevronRightIcon, WarningIcon } from "../ui/Icons";
 import { clearDraft, updateDraft, useInstructionsDraft } from "./instructionDrafts";
 import { SECTION_SUMMARIES } from "./sectionSummaries";
@@ -282,22 +283,24 @@ export function InstructionsTab({
           />
 
           <section className="instructions-advanced">
-            <button
-              type="button"
-              className="instructions-advanced-toggle"
-              aria-expanded={isAdvancedOpen}
-              aria-controls="instructions-advanced-panel"
-              onClick={() => setIsAdvancedOpen((open) => !open)}
-            >
-              {isAdvancedOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
-              <span>Advanced settings</span>
-              <span className="instructions-advanced-hint">How the chat works</span>
-              {customCount > 0 && (
-                <span className="instructions-custom-badge">
-                  {customCount} custom {customCount === 1 ? "section" : "sections"}
-                </span>
-              )}
+              <h2 className="instructions-advanced-heading">
+              <button
+                type="button"
+                className="instructions-advanced-toggle"
+                aria-expanded={isAdvancedOpen}
+                aria-controls={isAdvancedOpen ? "instructions-advanced-panel" : undefined}
+                onClick={() => setIsAdvancedOpen((open) => !open)}
+              >
+                {isAdvancedOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                <span>Advanced settings</span>
+                <span className="instructions-advanced-hint">How the chat works</span>
+                {customCount > 0 && (
+                  <span className="instructions-custom-badge">
+                    {customCount} custom {customCount === 1 ? "section" : "sections"}
+                  </span>
+                )}
             </button>
+            </h2>
 
             {isAdvancedOpen && (
               <div id="instructions-advanced-panel" className="instructions-advanced-panel">
@@ -353,7 +356,7 @@ export function InstructionsTab({
                   return (
                     <div key={section.key} className="instructions-section">
                       <div className="instructions-section-header">
-                        {showRaw ? <label htmlFor={fieldId}>{section.label}</label> : <h3>{section.label}</h3>}
+                        <h3>{showRaw ? <label htmlFor={fieldId}>{section.label}</label> : section.label}</h3>
                         {use && (
                           <span className={`instructions-use ${use.active ? "active" : "inactive"}`}>{use.label}</span>
                         )}
@@ -411,7 +414,7 @@ export function InstructionsTab({
                           Edit raw text
                         </button>
                       ) : (
-                      <textarea
+                      <AutoTextarea
                         id={fieldId}
                         className="instructions-section-input"
                         value={text}
@@ -421,7 +424,7 @@ export function InstructionsTab({
                           text.length >= MAX_SECTION_LENGTH * 0.8 ? countId : null,
                         ].filter(Boolean).join(" ") || undefined}
                         aria-invalid={isOverLimit(text, MAX_SECTION_LENGTH) || undefined}
-                        rows={Math.min(16, Math.max(4, text.split("\n").length + 1))}
+                        rows={4}
                         onChange={(event) => {
                           const value = event.target.value;
                           updateDraft(project.id, (current) => ({

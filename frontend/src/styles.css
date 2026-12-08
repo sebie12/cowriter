@@ -87,6 +87,10 @@
   --issue-style-bg: rgb(160 160 170 / 10%);
   --ds-accent: #9bbcff;
   --ds-accent-ink: #111113;
+  /* Form fields: borders at least 3:1 against the field and the card around it. */
+  --ds-field-bg: #171719;
+  --ds-field-border: #71717c;
+  --ds-field-border-hover: #8a8a95;
 }
 
 * {
@@ -3227,6 +3231,9 @@ textarea:focus-visible {
     --ds-text-2: #494952;
     --ds-text-3: #5f5f69;
     --ds-focus: #076bd8;
+    --ds-field-bg: var(--ds-bg);
+    --ds-field-border: #8a8a94;
+    --ds-field-border-hover: #6e6e78;
     --ds-danger: #a12c35;
     --ds-status-running: #245ea8;
     --ds-status-completed: #1f6b3b;
@@ -6206,4 +6213,158 @@ textarea:focus-visible {
   margin-top: 20px;
   color: var(--ds-text-2);
   font-size: 12.5px;
+}
+
+/* ===== Instructions and project fields: contrast, size and focus ===== */
+.project-name-field,
+.project-context-fields label {
+  color: var(--ds-text);
+  font-size: 13px;
+}
+
+.project-name-field input,
+.project-context-fields select,
+.project-context-fields textarea,
+.instructions-section-input {
+  border-color: var(--ds-field-border);
+  background: var(--ds-field-bg);
+  color: var(--ds-text);
+  font-size: 14px;
+}
+
+.instructions-section-input {
+  font-size: 13px;
+}
+
+.project-name-field input,
+.project-context-fields select {
+  height: 40px;
+}
+
+.project-name-field input:hover,
+.project-context-fields select:hover,
+.project-context-fields textarea:hover,
+.instructions-section-input:hover {
+  border-color: var(--ds-field-border-hover);
+}
+
+.project-name-field input::placeholder,
+.project-context-fields textarea::placeholder {
+  color: var(--ds-text-3);
+  opacity: 1;
+}
+
+/* One visible focus for every field: a 2px ring in the focus colour. */
+.project-name-field input:focus,
+.project-context-fields select:focus,
+.project-context-fields textarea:focus,
+.instructions-section-input:focus-visible {
+  border-color: var(--ds-focus);
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+.project-context-fields {
+  gap: 18px;
+  border-color: var(--ds-border);
+  background: var(--ds-elevated);
+}
+
+.project-context-fields legend {
+  color: var(--ds-text);
+  font-size: 15px;
+}
+
+.project-context-fields > p {
+  color: var(--ds-text-3);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.project-context-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.project-context-group + .project-context-group {
+  padding-top: 16px;
+  border-top: 1px solid var(--ds-border-soft);
+}
+
+.project-context-group h3 {
+  margin: 0;
+  color: var(--ds-text);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.project-context-group label {
+  color: var(--ds-text-2);
+  font-weight: 560;
+}
+
+.field-hint {
+  font-size: 12.5px;
+}
+
+.instructions-advanced-heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.instructions-advanced-toggle {
+  min-height: 36px;
+  font-size: 14px;
+}
+
+.instructions-advanced-toggle:focus-visible,
+.instructions-raw-toggle:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 1px;
+}
+
+.instructions-section-header h3,
+.instructions-section-header label {
+  margin: 0;
+  color: var(--ds-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.instructions-section-description,
+.instructions-section-tools,
+.instructions-loading {
+  font-size: 13px;
+}
+
+.instructions-raw-toggle {
+  min-height: 32px;
+  font-size: 13px;
+}
+
+.instructions-body .provider-primary-button,
+.instructions-body .provider-secondary-button {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.instructions-body .provider-secondary-button {
+  border-color: var(--ds-field-border);
+  color: var(--ds-text);
+}
+
+.instructions-body .provider-primary-button:focus-visible,
+.instructions-body .provider-secondary-button:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 2px;
+}
+
+.instructions-custom-badge,
+.instructions-edited-badge,
+.instructions-use {
+  font-size: 12px;
 }
