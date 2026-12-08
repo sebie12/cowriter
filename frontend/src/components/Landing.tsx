@@ -38,6 +38,8 @@ export function Landing({
 }: LandingProps) {
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLowerCase();
+  // First run: no list to show, so the card is just the way in.
+  const isFirstRun = !isProjectsLoading && !projectsError && projects.length === 0;
   const visibleProjects = normalizedQuery
     ? projects.filter((project) => project.title.toLowerCase().includes(normalizedQuery))
     : projects;
@@ -56,22 +58,28 @@ export function Landing({
         <h1 className="landing-wordmark">Cowriter</h1>
       </div>
 
-      <section className="landing-menu" aria-labelledby="landing-menu-title">
-        <header className="landing-menu-header">
-          <h2 id="landing-menu-title">Recent projects</h2>
-          {projects.length > FILTER_THRESHOLD && (
-            <label className="landing-filter">
-              <SearchIcon size={14} aria-hidden="true" />
-              <input
-                type="search"
-                value={query}
-                placeholder="Filter"
-                aria-label="Filter projects"
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-          )}
-        </header>
+      <section
+        className={`landing-menu ${isFirstRun ? "first-run" : ""}`}
+        aria-labelledby={isFirstRun ? undefined : "landing-menu-title"}
+        aria-label={isFirstRun ? "Projects" : undefined}
+      >
+        {!isFirstRun && (
+          <header className="landing-menu-header">
+            <h2 id="landing-menu-title">Recent projects</h2>
+            {projects.length > FILTER_THRESHOLD && (
+              <label className="landing-filter">
+                <SearchIcon size={14} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  placeholder="Filter"
+                  aria-label="Filter projects"
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+            )}
+          </header>
+        )}
 
         <nav className="landing-projects" aria-label="Recent projects" aria-busy={isProjectsLoading}>
           {isProjectsLoading ? (
@@ -92,14 +100,17 @@ export function Landing({
                 onClick={() => onSelectProject(project.id)}
               >
                 <span className="landing-project-title">{project.title}</span>
-                {project.path && <span className="landing-project-path">{displayPath(project.path)}</span>}
+                {/* Every row has a second line, so rows keep one rhythm. */}
+                <span className={`landing-project-path ${project.path ? "" : "none"}`}>
+                  {project.path ? displayPath(project.path) : "No project folder"}
+                </span>
                 <time className="landing-project-time" dateTime={project.updatedAt}>{projectTime(project)}</time>
               </button>
             ))
           )}
         </nav>
 
-        <button className="landing-new-project" type="button" onClick={onNewProject}>
+        <button className={`landing-new-project ${isFirstRun ? "primary" : ""}`} type="button" onClick={onNewProject}>
           <PlusIcon size={16} aria-hidden="true" />
           <span>New project</span>
         </button>

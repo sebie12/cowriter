@@ -939,11 +939,14 @@ textarea:focus-visible {
   min-width: 0;
   height: 100%;
   align-items: center;
-  justify-content: center;
-  gap: clamp(48px, 7vw, 112px);
+  /* "safe" keeps a tall stack from spilling above the top, where it can't be scrolled to. */
+  justify-content: safe center;
+  gap: clamp(40px, 4.5vw, 80px);
   overflow: hidden auto;
-  padding: 40px 32px 72px;
+  padding: 40px clamp(32px, 6vw, 96px) 72px;
   background: var(--ds-bg);
+  scrollbar-color: var(--ds-border) transparent;
+  scrollbar-width: thin;
 }
 
 /* The app name sits beside the quill, like a signature it just wrote. */
@@ -954,16 +957,18 @@ textarea:focus-visible {
   gap: 28px;
 }
 
+/* The quill is drawn in text, so its size follows its font size: it scales with the window. */
 .landing-hero .hero-quill {
   flex: 0 0 auto;
   margin: 0;
+  font-size: clamp(7px, min(0.62vw, 1.1vh), 10px);
 }
 
 .landing-wordmark {
   margin: 0;
   color: var(--ds-text);
   font-family: "Miniver", cursive;
-  font-size: clamp(56px, 6.4vw, 92px);
+  font-size: clamp(48px, 5vw, 88px);
   font-weight: 400;
   line-height: 1;
   letter-spacing: 0;
@@ -971,8 +976,8 @@ textarea:focus-visible {
 
 .landing-menu {
   display: flex;
-  width: min(560px, 100%);
-  flex: 0 1 560px;
+  width: min(500px, 100%);
+  flex: 0 1 500px;
   flex-direction: column;
   border: 1px solid var(--ds-border-soft);
   border-radius: var(--ds-radius-lg);
@@ -1039,9 +1044,8 @@ textarea:focus-visible {
   grid-template-areas:
     "title time"
     "path path";
-  align-content: center;
+  align-content: start;
   align-items: baseline;
-  min-height: 56px;
   column-gap: 16px;
   row-gap: 3px;
   padding: 9px 12px;
@@ -1061,6 +1065,10 @@ textarea:focus-visible {
   font-size: 14.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.landing-project-path.none {
+  font-style: italic;
 }
 
 .landing-project-path {
@@ -1103,6 +1111,39 @@ textarea:focus-visible {
 .landing-new-project:hover,
 .landing-new-project:focus-visible {
   background: var(--ds-hover);
+}
+
+/* First run: no list, so the card is the way in and New project is the one clear action. */
+.landing-menu.first-run {
+  gap: 14px;
+  padding: 20px;
+}
+
+.landing-menu.first-run .landing-projects {
+  padding: 0;
+}
+
+.landing-menu.first-run .landing-empty {
+  margin: 0;
+  color: var(--ds-text-2);
+  font-size: 14px;
+}
+
+.landing-new-project.primary {
+  height: 44px;
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-accent);
+  color: var(--ds-accent-ink);
+}
+
+.landing-new-project.primary:hover,
+.landing-new-project.primary:focus-visible {
+  background: color-mix(in srgb, var(--ds-accent) 86%, var(--ds-text));
+}
+
+.landing-new-project.primary:focus-visible {
+  outline-offset: 2px;
 }
 
 .landing-project:focus-visible,
@@ -3070,10 +3111,16 @@ textarea:focus-visible {
   }
 }
 
-@media (max-width: 1000px) {
+/* Stack before the side-by-side group runs out of margin. */
+@media (max-width: 1180px) {
   .landing {
     flex-direction: column;
-    justify-content: center;
+    justify-content: safe center;
+    gap: 32px;
+  }
+
+  .landing-hero .hero-quill {
+    font-size: clamp(6px, 0.95vh, 9px);
   }
 
   .landing-hero {
