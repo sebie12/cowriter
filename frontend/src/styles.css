@@ -5146,12 +5146,110 @@ textarea:focus-visible {
   margin-top: 12px;
 }
 
-.instructions-warning,
 .instructions-loading {
   margin: 0;
   color: var(--ds-text-3);
   font-size: 12px;
   line-height: 1.5;
+}
+
+/* Full border and tint, never a bar down one side. */
+.instructions-warning {
+  display: flex;
+  gap: 12px;
+  max-width: 72ch;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ds-status-warning) 45%, transparent);
+  border-radius: var(--ds-radius-md);
+  background: color-mix(in srgb, var(--ds-status-warning) 8%, transparent);
+  color: var(--ds-text-2);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.instructions-warning > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ds-status-warning);
+}
+
+.instructions-warning p {
+  margin: 0;
+}
+
+.instructions-warning .instructions-warning-title {
+  margin-bottom: 3px;
+  color: var(--ds-text);
+  font-weight: 600;
+}
+
+.instructions-advanced-hint {
+  color: var(--ds-text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.instructions-section-header h3 {
+  margin: 0;
+  color: var(--ds-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.instructions-section-summary {
+  max-width: 72ch;
+  margin: 0;
+  padding: 10px 12px 10px 28px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  color: var(--ds-text);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.instructions-section-summary li + li {
+  margin-top: 3px;
+}
+
+.instructions-section-summary.custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 12px;
+  color: var(--ds-text-2);
+}
+
+.instructions-section-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--ds-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.instructions-raw-toggle {
+  align-self: flex-start;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: transparent;
+  color: var(--ds-accent);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.instructions-raw-toggle:hover {
+  background: var(--ds-hover);
+}
+
+.instructions-raw-toggle:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 1px;
 }
 
 .instructions-section {
