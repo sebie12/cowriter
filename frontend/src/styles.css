@@ -5549,6 +5549,35 @@ label.ai-place-choice {
   line-height: 1.5;
 }
 
+.instructions-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: -8px;
+}
+
+.instructions-copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.instructions-copy-menu {
+  width: 300px;
+}
+
+.instructions-restore {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.instructions-restore p {
+  margin: 0;
+  color: var(--ds-text-2);
+  font-size: 13px;
+}
+
 /* Full border and tint, never a bar down one side. */
 .instructions-warning {
   display: flex;

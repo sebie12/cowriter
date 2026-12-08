@@ -815,6 +815,7 @@ export default function App({ api }: { api: CowriterApi }) {
         onDeleteChat={handleDeleteChat}
         onDraftChange={handleDraftChange}
         onProjectUpdated={handleProjectUpdated}
+        otherProjects={projects.filter((other) => other.id !== selectedProject.id)}
         onOpenSettings={() => openSettings()}
         onChooseModel={openSettings}
         chatStats={chatStats}
