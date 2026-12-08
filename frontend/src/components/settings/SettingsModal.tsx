@@ -4,6 +4,7 @@ import type { ProviderSummary } from "../../types/providers";
 import { ProviderAuthPanel } from "../providers/ProviderAuthPanel";
 import { CloseIcon } from "../ui/Icons";
 import { AiSettings, type ChatModelChoice } from "./AiSettings";
+import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 
 interface SettingsModalProps {
@@ -12,6 +13,7 @@ interface SettingsModalProps {
   selectionDisabled: boolean;
   onSelectActiveConnection: (connectionId: number) => void;
   chatModel: ChatModelChoice;
+  initialSection?: SettingsSection;
   onClose: () => void;
 }
 
@@ -21,8 +23,10 @@ export function SettingsModal({
   selectionDisabled,
   onSelectActiveConnection,
   chatModel,
+  initialSection = "ai-model",
   onClose,
 }: SettingsModalProps) {
+  const [selectedSection, setSelectedSection] = useState<SettingsSection>(initialSection);
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -97,23 +101,26 @@ export function SettingsModal({
         tabIndex={-1}
       >
         <section className="settings-panel">
+          <SettingsSidebar selectedSection={selectedSection} onSelectSection={setSelectedSection} />
           <div className="settings-content">
             <button ref={closeButtonRef} className="settings-close-button" type="button" onClick={closeSettings} aria-label="Close settings">
               <CloseIcon />
             </button>
-            <AiSettings
-              providers={providers}
-              connections={connections}
-              activeConnectionId={activeConnectionId}
-              selectionDisabled={selectionDisabled}
-              providersError={error}
-              isProvidersLoading={isLoading}
-              onRetry={() => void refreshProviders()}
-              isRetrying={isRefreshing}
-              chatModel={chatModel}
-              onSelectActiveConnection={onSelectActiveConnection}
-              onOpenProvider={selectProvider}
-            />
+            {selectedSection === "ai-model" && (
+              <AiSettings
+                providers={providers}
+                connections={connections}
+                activeConnectionId={activeConnectionId}
+                selectionDisabled={selectionDisabled}
+                providersError={error}
+                isProvidersLoading={isLoading}
+                onRetry={() => void refreshProviders()}
+                isRetrying={isRefreshing}
+                chatModel={chatModel}
+                onSelectActiveConnection={onSelectActiveConnection}
+                onOpenProvider={selectProvider}
+              />
+            )}
           </div>
         </section>
 
