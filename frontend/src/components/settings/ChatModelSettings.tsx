@@ -1,6 +1,6 @@
-import type { ProviderModel } from "../../types/providers";
+import { canUseTools, type ProviderModel } from "../../types/providers";
 import type { ProviderOption } from "../composer/ModelSelector";
-import { CheckIcon } from "../ui/Icons";
+import { CheckIcon, WarningIcon } from "../ui/Icons";
 
 export interface ChatModelChoice {
   providers: ProviderOption[];
@@ -31,6 +31,9 @@ export function ChatModelSettings({
   onSelectActiveConnection,
   onOpenProviders,
 }: ChatModelSettingsProps) {
+  const selectedModel = models.find((model) => model.id === selectedModelId);
+  const selectedCantUseTools = selectedModel !== undefined && !canUseTools(selectedModel);
+
   return (
     <section className="providers-settings chat-model-settings" aria-labelledby="chat-model-settings-title">
       <div className="settings-content-header">
@@ -69,6 +72,16 @@ export function ChatModelSettings({
           <fieldset className="chat-model-list" disabled={selectionDisabled}>
             <legend>Model</legend>
             {error && <p className="settings-error" role="alert">{error}</p>}
+            {selectedCantUseTools && (
+              <div className="chat-model-warning" role="status">
+                <WarningIcon size={16} />
+                <p>
+                  <strong>This model can't use tools, so chat and proofreading won't work with it.</strong>{" "}
+                  Cowriter uses tools to search your sources and read your project's files. Choose a model
+                  that isn't marked "can't use tools".
+                </p>
+              </div>
+            )}
             {isLoading ? (
               <p className="chat-model-status" role="status">Loading models…</p>
             ) : models.length === 0 ? (
@@ -76,8 +89,9 @@ export function ChatModelSettings({
             ) : (
               models.map((model) => {
                 const selected = model.id === selectedModelId;
+                const noTools = !canUseTools(model);
                 return (
-                  <label key={model.id} className="chat-model-option squircle" data-selected={selected}>
+                  <label key={model.id} className="chat-model-option squircle" data-selected={selected} data-no-tools={noTools}>
                     <input
                       type="radio"
                       name="chat-model"
@@ -86,6 +100,12 @@ export function ChatModelSettings({
                       onChange={() => onSelectModel(model.id)}
                     />
                     <span className="chat-model-name">{model.name ?? model.id}</span>
+                    {(model.parameterSize || noTools) && (
+                      <span className="chat-model-facts">
+                        {model.parameterSize && <span>{model.parameterSize} parameters</span>}
+                        {noTools && <span className="chat-model-no-tools">can't use tools</span>}
+                      </span>
+                    )}
                     {selected && <CheckIcon size={14} className="chat-model-check" />}
                   </label>
                 );

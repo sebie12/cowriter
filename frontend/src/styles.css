@@ -2227,8 +2227,9 @@ textarea:focus-visible {
 .model-selector-menu {
   position: absolute;
   z-index: 30;
+  /* It sits in the Work tab's toolbar at the top, so it opens downward. */
+  top: calc(100% + 6px);
   right: 0;
-  bottom: 36px;
   width: 304px;
   max-height: 330px;
   overflow-y: auto;
@@ -2302,6 +2303,10 @@ textarea:focus-visible {
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.model-option-copy small.model-option-no-tools {
+  color: var(--ds-status-warning);
 }
 
 .model-menu-status,
@@ -6379,6 +6384,54 @@ textarea:focus-visible {
 
 .chat-model-check {
   color: var(--ds-accent);
+}
+
+.chat-model-facts {
+  display: inline-flex;
+  flex: none;
+  gap: 8px;
+  color: var(--ds-text-3);
+  font-size: 12px;
+}
+
+.chat-model-no-tools {
+  color: var(--ds-status-warning);
+}
+
+/* The chosen model can't do what the chat needs: same callout as the start screen's problems. */
+.chat-model-warning {
+  display: flex;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--ds-status-warning) 45%, transparent);
+  border-radius: var(--ds-radius-md);
+  background: color-mix(in srgb, var(--ds-status-warning) 8%, transparent);
+  color: var(--ds-text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.chat-model-warning > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ds-status-warning);
+}
+
+.chat-model-warning p {
+  margin: 0;
+}
+
+.chat-model-warning strong {
+  color: var(--ds-text);
+  font-weight: 600;
+}
+
+.landing-model.no-tools .landing-model-where,
+.landing-model.no-tools svg,
+.sidebar-model.no-tools svg,
+.sidebar-model.no-tools .sidebar-model-where {
+  color: var(--ds-status-warning);
 }
 
 .chat-model-list:disabled .chat-model-option {

@@ -30,6 +30,7 @@ export const SIDEBAR_TEXT = {
   chooseModel: "Choose a chat model",
   local: "On this computer",
   cloud: "Online service",
+  noTools: "Can't use tools: choose another",
   reading: (count: number) => `${count} reading`,
   failed: (count: number) => (count === 1 ? "1 couldn't be read" : `${count} couldn't be read`),
   replying: "replying",

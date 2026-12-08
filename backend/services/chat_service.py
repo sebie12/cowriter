@@ -17,6 +17,7 @@ from backend.llm.contracts import (
     ChatResult,
     LLMError,
     LLMProvider,
+    ModelDescription,
     ModelTurn,
     ProviderConfig,
     ToolCall,
@@ -739,6 +740,13 @@ class ChatService:
     def list_models(self, connection_id: int) -> tuple[str, list[str]]:
         provider_id, provider, config = self.provider_for_connection(connection_id)
         return provider_id, provider.list_models(config)
+
+    def describe_models(self, connection_id: int) -> tuple[str, list[ModelDescription]]:
+        """Like list_models, with capabilities where the provider reports them (Ollama)."""
+        provider_id, provider, config = self.provider_for_connection(connection_id)
+        if hasattr(provider, "describe_models"):
+            return provider_id, provider.describe_models(config)
+        return provider_id, [ModelDescription(model) for model in provider.list_models(config)]
 
     def embedder_for_connection(self, connection_id: int) -> tuple[str, Any, ProviderConfig]:
         """Like provider_for_connection, for providers that can embed text."""
