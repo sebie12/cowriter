@@ -33,4 +33,5 @@ export const SIDEBAR_TEXT = {
   reading: (count: number) => `${count} reading`,
   failed: (count: number) => (count === 1 ? "1 couldn't be read" : `${count} couldn't be read`),
   replying: "replying",
+  unsaved: "unsaved changes",
 } as const;

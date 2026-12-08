@@ -35,7 +35,7 @@ const VIEW_ICONS: Record<ProjectView, (size: number) => ReactNode> = {
 
 /** Live work behind a tab, so it shows while another tab is open. */
 export interface TabStatus {
-  tone: "running" | "failed";
+  tone: "running" | "failed" | "unsaved";
   /** Shown beside the label; omitted for states without a count, like a chat reply. */
   count?: number;
   /** Read out with the tab's name, e.g. "2 reading". */
@@ -156,7 +156,9 @@ export function Sidebar({
                 {!collapsed && <span className="project-view-label">{view.label}</span>}
                 {!collapsed && status && (
                   <span className={`tab-status tab-status--${status.tone}`} aria-hidden="true">
-                    <StatusGlyph tone={status.tone} />
+                    {status.tone === "unsaved"
+                      ? <span className="tab-status-unsaved" />
+                      : <StatusGlyph tone={status.tone} />}
                     {status.count !== undefined && <span>{status.count}</span>}
                   </span>
                 )}

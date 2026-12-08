@@ -473,6 +473,16 @@ textarea:focus-visible {
 
 .tab-status--running { color: var(--ds-status-running); }
 .tab-status--failed { color: var(--ds-status-failed); }
+.tab-status--unsaved { color: var(--ds-status-warning); }
+
+/* Unsaved edits: a filled dot, like an editor's unsaved file. */
+.tab-status-unsaved {
+  width: 8px;
+  height: 8px;
+  margin: 3px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .tab-status--warning { color: var(--ds-status-warning); }
 
 .tab-status--running .status-glyph-arc {
@@ -5319,14 +5329,102 @@ textarea:focus-visible {
   border-top: 1px solid var(--ds-border-soft);
 }
 
-.instructions-footer .research-error {
-  margin-right: auto;
+.instructions-footer-message {
+  display: flex;
+  flex: 1 1 260px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.instructions-footer-message .research-error {
+  margin: 0;
 }
 
 .instructions-saved {
-  margin-right: auto;
   color: var(--ds-status-completed);
-  font-size: 12px;
+  font-size: 13px;
+}
+
+.instructions-unsaved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ds-status-warning);
+  font-size: 13px;
+  font-weight: 560;
+}
+
+/* Disabled Save reads as unavailable, not as a dimmed primary action. */
+.instructions-footer .provider-primary-button:disabled {
+  border-color: var(--ds-border);
+  background: transparent;
+  color: var(--ds-text-3);
+  opacity: 1;
+}
+
+.instructions-edited-badge {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--ds-status-warning) 50%, transparent);
+  border-radius: 999px;
+  color: var(--ds-status-warning);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.field-error {
+  color: var(--ds-status-failed);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.instructions-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ds-status-failed) 40%, transparent);
+  border-radius: var(--ds-radius-md);
+  color: var(--ds-text-2);
+  font-size: 13px;
+}
+
+.instructions-load-error p {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
+.instructions-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.instructions-skeleton-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.instructions-skeleton-section span {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--ds-hover);
+  animation: instructions-skeleton-pulse 1400ms ease-in-out infinite;
+}
+
+.instructions-skeleton-section span:first-child { width: 22%; height: 13px; }
+.instructions-skeleton-section span:nth-child(2) { width: 68%; }
+.instructions-skeleton-section span:nth-child(3) { width: 54%; }
+
+@keyframes instructions-skeleton-pulse {
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .instructions-skeleton-section span { animation: none; }
 }
 
 /* Shown near a field's limit; going over blocks saving instead of cutting text off. */
