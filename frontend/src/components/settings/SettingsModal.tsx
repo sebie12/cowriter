@@ -33,9 +33,11 @@ export function SettingsModal({
     error,
     actionError,
     isLoading,
+    isRefreshing,
     connectingProviderId,
     authorizationUrls,
     connectProvider,
+    refreshProviders,
     cancelConnection,
     clearActionError,
     reopenAuthorization,
@@ -81,7 +83,9 @@ export function SettingsModal({
 
   return (
     <div className="settings-overlay">
-      <div className="settings-mask" aria-hidden="true" onMouseDown={closeSettings} />
+      {/* With the connect panel open, a stray click outside must not throw away a half-typed key
+          or URL: it closes through Cancel, × or Escape instead. */}
+      <div className="settings-mask" aria-hidden="true" onMouseDown={editingProviderId ? undefined : closeSettings} />
       <div
         ref={dialogRef}
         className={`settings-stage ${selectedProvider ? "provider-open" : ""}`}
@@ -102,6 +106,8 @@ export function SettingsModal({
               selectionDisabled={selectionDisabled}
               providersError={error}
               isProvidersLoading={isLoading}
+              onRetry={() => void refreshProviders()}
+              isRetrying={isRefreshing}
               chatModel={chatModel}
               onSelectActiveConnection={onSelectActiveConnection}
               onOpenProvider={selectProvider}

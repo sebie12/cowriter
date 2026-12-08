@@ -6326,8 +6326,8 @@ label.ai-place-choice {
   }
 }
 
-/* The chosen model can't do what the chat needs: same callout as the start screen's problems. */
-.chat-model-warning {
+/* A problem or warning in Settings: what's wrong, what it means, and the next step. */
+.settings-callout {
   display: flex;
   gap: 10px;
   margin: 0 0 10px;
@@ -6340,17 +6340,60 @@ label.ai-place-choice {
   line-height: 1.5;
 }
 
-.chat-model-warning > svg {
+.settings-callout > svg {
   flex: none;
   margin-top: 2px;
   color: var(--ds-status-warning);
 }
 
-.chat-model-warning p {
+.settings-callout p {
   margin: 0;
 }
 
-.chat-model-warning strong {
+.settings-callout code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--ds-hover);
+  color: var(--ds-text);
+  font-size: 12.5px;
+}
+
+.settings-callout-action {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: 7px;
+  background: var(--ds-elevated);
+  color: var(--ds-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+}
+
+.settings-callout-action:hover {
+  border-color: var(--ds-field-border);
+}
+
+.settings-callout-action:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 2px;
+}
+
+.settings-callout-action:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.ai-settings-problem {
+  margin-top: 22px;
+}
+
+.settings-callout strong {
   color: var(--ds-text);
   font-weight: 600;
 }
