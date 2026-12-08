@@ -1,4 +1,13 @@
 import re
+
+# How each academic level reads in the prompt; "Other" adds no level.
+ACADEMIC_LEVEL_PHRASES = {
+    "Undergraduate": "Write at an undergraduate (bachelor's) level.",
+    "Masters": "Write at a master's level.",
+    "Doctoral": "Write at a doctoral (PhD) level.",
+}
+
+
 class SystemPrompts:
     @staticmethod
     def project_description(
@@ -11,16 +20,17 @@ class SystemPrompts:
     ):
         tone = SystemPrompts._humanize(tone)
         writing_style = SystemPrompts._humanize(writing_style)
-        academic_level = SystemPrompts._humanize(academic_level)
         essay_type = SystemPrompts._humanize(essay_type)
 
         instructions = [
             f"Use {SystemPrompts._article(tone)} {tone} tone.",
             f"Use {SystemPrompts._article(writing_style)} {writing_style} writing style.",
             f"Write in {language.strip()}.",
-            f"Write for {SystemPrompts._article(academic_level)} {academic_level} academic level.",
-            f"Write {SystemPrompts._article(essay_type)} {essay_type} essay.",
         ]
+        level = ACADEMIC_LEVEL_PHRASES.get(academic_level.strip())
+        if level:
+            instructions.append(level)
+        instructions.append(f"Write {SystemPrompts._article(essay_type)} {essay_type} essay.")
         if additional_instructions:
             instructions.append(f"Also: {additional_instructions.strip()}")
         return "\n".join(instructions)

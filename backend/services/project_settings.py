@@ -14,15 +14,16 @@ from backend.services.chat_service import LocalTool
 SETTING_OPTIONS = {
     "tone": ("Academic", "Neutral", "Persuasive", "Analytical", "Conversational"),
     "writing_style": ("Formal", "Clear", "Concise", "Descriptive", "Creative"),
-    "academic_level": ("MiddleSchool", "HighSchool", "Undergraduate", "Graduate"),
-    "language": ("Portuguese", "English"),
+    # "Other" (school, professional writing...) leaves the level out of the prompt.
+    "academic_level": ("Undergraduate", "Masters", "Doctoral", "Other"),
+    "language": ("English", "Portuguese", "Spanish"),
     "essay_type": ("Argumentative", "Expository", "Descriptive", "Narrative", "Analytical"),
 }
 # Mirrors DEFAULT_PROJECT_CONTEXT in the frontend; fills gaps when a project has no settings yet.
 DEFAULT_SETTINGS = {
     "tone": "Academic",
     "writing_style": "Formal",
-    "academic_level": "Graduate",
+    "academic_level": "Masters",
     "language": "English",
     "essay_type": "Argumentative",
     "additional_instructions": None,

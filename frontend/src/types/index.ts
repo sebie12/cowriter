@@ -83,12 +83,12 @@ export interface ProjectContextValue {
     | "Creative";
 
   academicLevel:
-    | "MiddleSchool"
-    | "HighSchool"
     | "Undergraduate"
-    | "Graduate";
+    | "Masters"
+    | "Doctoral"
+    | "Other";
 
-  language: "Portuguese" | "English";
+  language: "English" | "Portuguese" | "Spanish";
 
   essayType:
     | "Argumentative"

@@ -15,7 +15,7 @@ from typing import Any
 # Placeholder inputs: only the templates around them matter.
 DRAFT = "<draft>"
 ESSAY = ("<essay file>", "<essay text>", False)
-SETTINGS = {"tone": "Academic", "writing_style": "Formal", "academic_level": "Graduate",
+SETTINGS = {"tone": "Academic", "writing_style": "Formal", "academic_level": "Masters",
             "language": "English", "essay_type": "Analytical", "additional_instructions": "<instructions>"}
 MEMORIES = [{"topic": "<topic>", "content": "<content>"}]
 

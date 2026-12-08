@@ -131,7 +131,7 @@ export function InstructionsTab({
   }, [draft.dirty, isDirty, project.id]);
 
   const tooLong = [
-    isOverLimit(title, MAX_TITLE_LENGTH) && "the essay title",
+    isOverLimit(title, MAX_TITLE_LENGTH) && "the title",
     isOverLimit(settings.additionalInstructions ?? "", MAX_ADDITIONAL_INSTRUCTIONS_LENGTH) && "the additional instructions",
     ...(sections ?? [])
       .filter((section) => isOverLimit(sectionText(section), MAX_SECTION_LENGTH))
@@ -231,14 +231,14 @@ export function InstructionsTab({
         <div className="instructions-content">
           <label className="project-name-field">
             <span className="field-label-row">
-              Essay title
+              Title
               <CharacterCount id={titleCountId} length={title.length} max={MAX_TITLE_LENGTH} />
             </span>
             <input
               ref={titleRef}
               value={title}
               disabled={isSaving}
-              aria-describedby={title.length >= MAX_TITLE_LENGTH * 0.8 ? titleCountId : undefined}
+              aria-describedby={[`${titleCountId}-hint`, title.length >= MAX_TITLE_LENGTH * 0.8 ? titleCountId : null].filter(Boolean).join(" ")}
               aria-invalid={isOverLimit(title, MAX_TITLE_LENGTH) || undefined}
               // Enter here would save every pending edit on the page, including ones out of view.
               onKeyDown={(event) => {
@@ -251,6 +251,9 @@ export function InstructionsTab({
                 updateDraft(project.id, (current) => ({ ...current, title: value }));
               }}
             />
+            <span id={`${titleCountId}-hint`} className="field-hint">
+              Shown in the sidebar, and given to the chat and the proofreader as your essay&apos;s title.
+            </span>
           </label>
 
           <ProjectContextFields
@@ -286,7 +289,7 @@ export function InstructionsTab({
                     <p className="instructions-warning-title">Edit these only if the chat misbehaves</p>
                     <p>
                       These instructions tell the chat how to work, section by section. They
-                      change only the chat; the proofreader doesn&apos;t use them. Your essay
+                      change only the chat; the proofreader doesn&apos;t use them. Your
                       title, writing context and memories are always added, whatever you write
                       here. Removing what a section says about a tool can stop the chat from
                       searching your sources or saving memories.

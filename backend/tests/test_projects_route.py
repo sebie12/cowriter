@@ -38,7 +38,7 @@ class ProjectRouteTests(unittest.TestCase):
                 "description": {
                     "tone": "Academic",
                     "writing_style": "Formal",
-                    "academic_level": "Graduate",
+                    "academic_level": "Masters",
                     "language": "English",
                     "essay_type": "Argumentative",
                     "additional_instructions": "  cite recent sources  ",
@@ -65,14 +65,14 @@ class ProjectRouteTests(unittest.TestCase):
             "Use an academic tone.\n"
             "Use a formal writing style.\n"
             "Write in English.\n"
-            "Write for a graduate academic level.\n"
+            "Write at a master's level.\n"
             "Write an argumentative essay.\n"
             "Also: cite recent sources",
         )
         self.assertEqual(payload["settings"], {
             "tone": "Academic",
             "writing_style": "Formal",
-            "academic_level": "Graduate",
+            "academic_level": "Masters",
             "language": "English",
             "essay_type": "Argumentative",
             "additional_instructions": "cite recent sources",
@@ -232,7 +232,7 @@ class ProjectRouteTests(unittest.TestCase):
         project_id = self.make_project()
         client = self.app.test_client()
         settings = {
-            "tone": "Academic", "writing_style": "Formal", "academic_level": "Graduate",
+            "tone": "Academic", "writing_style": "Formal", "academic_level": "Masters",
             "language": "English", "essay_type": "Argumentative",
         }
         long_title = "A" * 200

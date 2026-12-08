@@ -55,13 +55,13 @@ class ProofreadingScoreTests(unittest.TestCase):
 class AutofillScoreTests(unittest.TestCase):
     EXAMPLE = {"expected": {
         "title": "Human Mobility Patterns", "tone": "Academic", "writing_style": "Formal",
-        "academic_level": "Graduate", "language": None, "essay_type": "Analytical",
+        "academic_level": "Masters", "language": None, "essay_type": "Analytical",
         "acceptable": {"essay_type": ["Expository"]},
     }}
 
     def test_acceptable_values_count_and_null_fields_are_skipped(self):
         output = {"title": "Patterns of Human Mobility", "tone": "Academic", "writing_style": "Formal",
-                  "academic_level": "Graduate", "language": "English", "essay_type": "Expository"}
+                  "academic_level": "Masters", "language": "English", "essay_type": "Expository"}
         score = score_autofill(self.EXAMPLE, output)
         self.assertTrue(score["passed"])
         self.assertNotIn("language", score["fields"])
@@ -69,7 +69,7 @@ class AutofillScoreTests(unittest.TestCase):
 
     def test_wrong_field_fails(self):
         output = {"title": "X", "tone": "Persuasive", "writing_style": "Formal",
-                  "academic_level": "Graduate", "language": None, "essay_type": "Analytical"}
+                  "academic_level": "Masters", "language": None, "essay_type": "Analytical"}
         score = score_autofill(self.EXAMPLE, output)
         self.assertFalse(score["fields"]["tone"])
         self.assertFalse(score["passed"])
