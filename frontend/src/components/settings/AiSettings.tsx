@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { canUseTools, type ProviderConnection, type ProviderModel, type ProviderSummary } from "../../types/providers";
-import { CheckIcon, ChevronRightIcon, CloudIcon, LocalIcon, WarningIcon } from "../ui/Icons";
+import type { ReactNode } from "react";
+import { CheckIcon, ChevronRightIcon, CloudIcon, LocalIcon, RefreshIcon, WarningIcon } from "../ui/Icons";
 
 export interface ChatModelChoice {
   models: ProviderModel[];
@@ -17,6 +18,9 @@ interface AiSettingsProps {
   selectionDisabled: boolean;
   providersError: string | null;
   isProvidersLoading: boolean;
+  /** Reloads the providers, connections and the model list. */
+  onRetry: () => void;
+  isRetrying: boolean;
   chatModel: ChatModelChoice;
   onSelectActiveConnection: (connectionId: number) => void;
   /** Opens the connect/configure panel for a provider. */
@@ -36,6 +40,29 @@ function placeOf(provider: ProviderSummary) {
   };
 }
 
+/** One problem, what it means, and the next step. */
+function Problem({ title, children, onRetry, isRetrying }: {
+  title: string;
+  children: ReactNode;
+  onRetry?: () => void;
+  isRetrying?: boolean;
+}) {
+  return (
+    <div className="settings-callout" role="alert">
+      <WarningIcon size={16} />
+      <div>
+        <p><strong>{title}</strong> {children}</p>
+        {onRetry && (
+          <button className="settings-callout-action" type="button" disabled={isRetrying} onClick={onRetry}>
+            <RefreshIcon size={14} />
+            {isRetrying ? "Checking…" : "Try again"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Ollama names Hugging Face models "hf.co/<org>/<repo>:<tag>"; the org adds nothing here. */
 function displayModelName(model: ProviderModel): string {
   const name = model.name ?? model.id;
@@ -53,6 +80,8 @@ export function AiSettings({
   selectionDisabled,
   providersError,
   isProvidersLoading,
+  onRetry,
+  isRetrying,
   chatModel,
   onSelectActiveConnection,
   onOpenProvider,
@@ -101,125 +130,140 @@ export function AiSettings({
         It answers your questions in the chat and proofreads your drafts. The writing stays yours.
       </p>
 
-      {providersError && (
-        <div className="settings-error" role="alert">
-          <strong>Could not load providers.</strong> {providersError}
+      {providersError ? (
+        // Nothing below can be trusted without the providers: say so once, with a way forward.
+        <div className="ai-settings-problem">
+          <Problem title="Can't load your AI settings." onRetry={onRetry} isRetrying={isRetrying}>
+            {providersError}
+          </Problem>
         </div>
-      )}
-
-      <fieldset className="ai-places" disabled={selectionDisabled}>
-        <legend>Where it runs</legend>
-        {isProvidersLoading ? (
-          <p className="ai-settings-status" role="status">Loading…</p>
-        ) : (
-          <div className="ai-place-grid">
-            {chatProviders.map((provider) => {
-              const place = placeOf(provider);
-              const connection = connectionFor(provider);
-              const chosen = connection !== undefined && connection.id === activeConnectionId;
-              const PlaceIcon = place.local ? LocalIcon : CloudIcon;
-              const canConfigure = connection !== undefined && provider.authMethods.includes("local");
-              const body = (
-                <>
-                  <span className="ai-place-name">
-                    <PlaceIcon size={16} />
-                    {provider.name}
-                  </span>
-                  <span className="ai-place-where">{place.local ? "On this computer" : "Cloud service"}</span>
-                  <span className="ai-place-privacy">{place.privacy}</span>
-                </>
-              );
-              return (
-                <div key={provider.id} className="ai-place" data-chosen={chosen} data-connected={connection !== undefined}>
-                  {connection ? (
-                    <label className="ai-place-choice">
-                      <input
-                        type="radio"
-                        name="chat-provider"
-                        value={connection.id}
-                        checked={chosen}
-                        onChange={() => onSelectActiveConnection(connection.id)}
-                      />
-                      {body}
-                    </label>
-                  ) : (
-                    <div className="ai-place-choice">{body}</div>
-                  )}
-                  <div className="ai-place-actions">
-                    {connection ? (
-                      <>
-                        <span className="ai-place-status">{chosen ? "In use" : "Connected"}</span>
-                        {canConfigure && (
-                          <button className="ai-place-link" type="button" onClick={() => onOpenProvider(provider)}>
-                            Configure
-                          </button>
+      ) : (
+        <>
+          <fieldset className="ai-places" disabled={selectionDisabled}>
+            <legend>Where it runs</legend>
+            {isProvidersLoading ? (
+              <p className="ai-settings-status" role="status">Loading…</p>
+            ) : (
+              <div className="ai-place-grid">
+                {chatProviders.map((provider) => {
+                  const place = placeOf(provider);
+                  const connection = connectionFor(provider);
+                  const chosen = connection !== undefined && connection.id === activeConnectionId;
+                  const PlaceIcon = place.local ? LocalIcon : CloudIcon;
+                  const canConfigure = connection !== undefined && provider.authMethods.includes("local");
+                  const body = (
+                    <>
+                      <span className="ai-place-name">
+                        <PlaceIcon size={16} />
+                        {provider.name}
+                      </span>
+                      <span className="ai-place-where">{place.local ? "On this computer" : "Cloud service"}</span>
+                      <span className="ai-place-privacy">{place.privacy}</span>
+                    </>
+                  );
+                  return (
+                    <div key={provider.id} className="ai-place" data-chosen={chosen} data-connected={connection !== undefined}>
+                      {connection ? (
+                        <label className="ai-place-choice">
+                          <input
+                            type="radio"
+                            name="chat-provider"
+                            value={connection.id}
+                            checked={chosen}
+                            onChange={() => onSelectActiveConnection(connection.id)}
+                          />
+                          {body}
+                        </label>
+                      ) : (
+                        <div className="ai-place-choice">{body}</div>
+                      )}
+                      <div className="ai-place-actions">
+                        {connection ? (
+                          <>
+                            <span className="ai-place-status">{chosen ? "In use" : "Connected"}</span>
+                            {canConfigure && (
+                              <button className="ai-place-link" type="button" onClick={() => onOpenProvider(provider)}>
+                                Configure
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span className="ai-place-status">Not connected</span>
+                            <button
+                              className="ai-place-connect"
+                              type="button"
+                              disabled={provider.status === "connecting"}
+                              onClick={() => onOpenProvider(provider)}
+                            >
+                              {provider.status === "connecting" ? "Connecting…" : "Connect"}
+                            </button>
+                          </>
                         )}
-                      </>
-                    ) : (
-                      <>
-                        <span className="ai-place-status">Not connected</span>
-                        <button
-                          className="ai-place-connect"
-                          type="button"
-                          disabled={provider.status === "connecting"}
-                          onClick={() => onOpenProvider(provider)}
-                        >
-                          {provider.status === "connecting" ? "Connecting…" : "Connect"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </fieldset>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </fieldset>
 
-      {!isProvidersLoading && (
-        <fieldset className="ai-models" disabled={selectionDisabled}>
-          <legend>Model</legend>
-          {chatModel.error && <p className="settings-error" role="alert">{chatModel.error}</p>}
-          {selectedNoTools && (
-            <div className="chat-model-warning" role="status">
-              <WarningIcon size={16} />
-              <p>
-                <strong>This model can't use tools, so chat and proofreading won't work with it.</strong>{" "}
-                Cowriter uses tools to search your sources and read your project's files. Choose another model.
-              </p>
-            </div>
-          )}
-          {!activeConnection ? (
-            <p className="ai-settings-status">Connect where it runs, above, to choose a model.</p>
-          ) : chatModel.isLoading ? (
-            <p className="ai-settings-status" role="status">Loading models…</p>
-          ) : models.length === 0 ? (
-            !chatModel.error && (
-              <p className="ai-settings-status">
-                {activeProvider?.id === "ollama"
-                  ? <>Ollama has no chat models yet. Download one in a terminal, for example <code>ollama pull qwen3.5:4b</code>.</>
-                  : `${activeProvider?.name ?? "This provider"} offers no chat models.`}
-              </p>
-            )
-          ) : (
-            <>
-              {shown.length > 0 && <div className="ai-model-list">{shown.map(modelRow)}</div>}
-              {usable.length === 0 && !selectedNoTools && (
-                <p className="ai-settings-status">None of these models can use tools, which chat and proofreading need.</p>
+          {!isProvidersLoading && (
+            <fieldset className="ai-models" disabled={selectionDisabled}>
+              <legend>Model</legend>
+              {chatModel.error && (
+                <Problem
+                  title={activeProvider?.id === "ollama" ? "Can't reach Ollama." : `Can't load ${activeProvider?.name ?? "the"} models.`}
+                  onRetry={onRetry}
+                  isRetrying={isRetrying}
+                >
+                  {activeProvider?.id === "ollama"
+                    ? <>Check that it's running: open the Ollama app, or run <code>ollama serve</code> in a terminal.</>
+                    : chatModel.error}
+                </Problem>
               )}
-              {folded.length > 0 && (
-                <details className="ai-model-more" open={usable.length === 0}>
-                  <summary>
-                    <ChevronRightIcon size={14} />
-                    {folded.length === 1 ? "1 model can't use tools" : `${folded.length} models can't use tools`}
-                  </summary>
-                  <div className="ai-model-list">{folded.map(modelRow)}</div>
-                </details>
+              {selectedNoTools && (
+                <div className="settings-callout" role="status">
+                  <WarningIcon size={16} />
+                  <p>
+                    <strong>This model can't use tools, so chat and proofreading won't work with it.</strong>{" "}
+                    Cowriter uses tools to search your sources and read your project's files. Choose another model.
+                  </p>
+                </div>
               )}
-            </>
+              {!activeConnection ? (
+                <p className="ai-settings-status">Connect where it runs, above, to choose a model.</p>
+              ) : chatModel.isLoading ? (
+                <p className="ai-settings-status" role="status">Loading models…</p>
+              ) : models.length === 0 ? (
+                !chatModel.error && (
+                  <p className="ai-settings-status">
+                    {activeProvider?.id === "ollama"
+                      ? <>Ollama has no chat models yet. Download one in a terminal, for example <code>ollama pull qwen3.5:4b</code>.</>
+                      : `${activeProvider?.name ?? "This provider"} offers no chat models.`}
+                  </p>
+                )
+              ) : (
+                <>
+                  {shown.length > 0 && <div className="ai-model-list">{shown.map(modelRow)}</div>}
+                  {usable.length === 0 && !selectedNoTools && (
+                    <p className="ai-settings-status">None of these models can use tools, which chat and proofreading need.</p>
+                  )}
+                  {folded.length > 0 && (
+                    <details className="ai-model-more" open={usable.length === 0}>
+                      <summary>
+                        <ChevronRightIcon size={14} />
+                        {folded.length === 1 ? "1 model can't use tools" : `${folded.length} models can't use tools`}
+                      </summary>
+                      <div className="ai-model-list">{folded.map(modelRow)}</div>
+                    </details>
+                  )}
+                </>
+              )}
+              {selectionDisabled && <p className="ai-settings-status">Wait for the reply to finish to change these.</p>}
+            </fieldset>
           )}
-          {selectionDisabled && <p className="ai-settings-status">Wait for the reply to finish to change these.</p>}
-        </fieldset>
+        </>
       )}
     </section>
   );
