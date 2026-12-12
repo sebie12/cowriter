@@ -63,7 +63,7 @@
   .badge { font-size: 11px; border-radius: 10px; padding: 0 7px; border: 1px solid currentColor; white-space: nowrap; }
   .badge.running { color: var(--accent); } .badge.done, .badge.pass { color: var(--ok); }
   .badge.failed, .badge.fail, .badge.error { color: var(--bad); } .badge.queued, .badge.cancelled, .badge.unscored { color: var(--muted); }
-  .badge.local { color: var(--ink); } .badge.modal { color: var(--warn); }
+  .badge.local { color: var(--ink); } .badge.modal { color: var(--warn); } .badge.colab { color: var(--accent); }
   .bar { flex: 1; min-width: 80px; max-width: 220px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--accent); }
   .table-wrap { overflow-x: auto; }
@@ -103,6 +103,7 @@
   <h1>Cowriter benchmarks</h1>
   <span class="pill"><span class="dot" id="dot-local"></span>Local Ollama</span>
   <span class="pill"><span class="dot" id="dot-modal"></span><span id="modal-status">Modal</span></span>
+  <span class="pill"><span class="dot" id="dot-colab"></span><span id="colab-status">Colab</span></span>
   <a href="http://127.0.0.1:5050" target="_blank" rel="noopener">Validator ↗</a>
 </header>
 <main>
@@ -114,6 +115,7 @@
         <div class="segmented" id="target">
           <label><input type="radio" name="target" value="local" checked>This computer</label>
           <label><input type="radio" name="target" value="modal">Modal GPU</label>
+          <label><input type="radio" name="target" value="colab">Colab GPU</label>
         </div>
         <div class="hint" id="target-hint"></div>
       </div>
@@ -159,6 +161,17 @@
         <button type="button" class="danger" id="stop-modal">Stop server</button>
       </div>
       <p class="hint">GPU time is billed while a run is going and for 10 idle minutes after it. Stop the server to end it right away.</p>
+    </section>
+
+    <section class="card">
+      <h2>Colab GPU</h2>
+      <div class="hint" id="colab-detail" style="margin-bottom:8px"></div>
+      <div class="row">
+        <button type="button" id="start-colab">Start runtime</button>
+        <button type="button" id="pull-colab" title="Download the checked models into the Colab session">Pull checked models</button>
+        <button type="button" class="danger" id="stop-colab">Stop runtime</button>
+      </div>
+      <p class="hint">Compute units are used while the Colab session is running. Stop the runtime when done. Configure GPU/Drive cache via <code>COWRITER_COLAB_*</code> in <code>.env</code>.</p>
     </section>
   </aside>
 
@@ -206,7 +219,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-const state = { options: null, installed: { local: [], modal: [] }, custom: { local: [], modal: [] }, checked: new Set(),
+const state = { options: null, installed: { local: [], modal: [], colab: [] }, custom: { local: [], modal: [], colab: [] }, checked: new Set(),
   runs: [], selected: new Set(), sort: { key: "started_at", dir: -1 }, hideFinished: false, detail: null, expanded: new Set(), status: null };
 
 async function api(path, options = {}) {
@@ -251,6 +264,15 @@ async function loadStatus() {
       ? `Server: <code>${esc(modal.url.replace("https://", ""))}</code><br>Proxy: ${modal.proxy ? "running on " + esc(modal.proxy_url) : "starts with the first Modal run"}`
       : "Not deployed yet: press Deploy (the URL is saved to .env).";
     if (!modal.token) $("modal-detail").innerHTML += '<div class="error">No access key yet: press Deploy to create it.</div>';
+    const colab = status.colab;
+    $("dot-colab").className = "dot " + (colab.ollama ? "on" : colab.tunnel ? "" : "off");
+    $("colab-status").textContent = colab.ollama ? `Colab: ${colab.gpu} connected`
+      : colab.tunnel ? "Colab: tunnel open" : `Colab: ${colab.gpu} idle`;
+    $("colab-detail").innerHTML = `Session: <code>${esc(colab.session)}</code> · GPU: <code>${esc(colab.gpu)}</code>`
+      + (colab.drive_cache ? " · Drive cache on" : " · ephemeral storage")
+      + `<br>Tunnel: ${colab.ollama ? "connected on " + esc(colab.tunnel_url)
+        : colab.tunnel ? "open on " + esc(colab.tunnel_url) + " (waiting for Ollama)"
+        : "starts with Start runtime or the first Colab run"}`;
     updateTargetHint();
   } catch (error) { /* the server may be restarting */ }
 }
@@ -258,9 +280,21 @@ async function loadStatus() {
 function updateTargetHint() {
   const status = state.status;
   if (!status) return;
-  $("target-hint").textContent = target() === "local"
-    ? (status.local.ollama ? "Uses Ollama on this computer (4 GB GPU: models up to ~4B)." : "Ollama is not running on this computer.")
-    : (status.modal.url ? "Runs on an L40S (48 GB). Missing models are downloaded to Modal first." : "Deploy the Modal server first.");
+  const where = target();
+  if (where === "local") {
+    $("target-hint").textContent = status.local.ollama
+      ? "Uses Ollama on this computer (4 GB GPU: models up to ~4B)."
+      : "Ollama is not running on this computer.";
+  } else if (where === "modal") {
+    $("target-hint").textContent = status.modal.url
+      ? "Runs on an L40S (48 GB). Missing models are downloaded to Modal first."
+      : "Deploy the Modal server first.";
+  } else {
+    const c = status.colab;
+    $("target-hint").textContent = c.ollama
+      ? `Connected to Colab (${c.gpu}) on ${c.tunnel_url}. Missing models are pulled first.`
+      : `Provisions a Colab ${c.gpu} runtime via google-colab-cli and opens an SSH tunnel.`;
+  }
 }
 
 async function loadOptions() {
@@ -286,7 +320,8 @@ function renderModels() {
   const where = target();
   const installed = new Set(state.installed[where]);
   const names = [...new Set([...state.installed[where], ...state.options.suggested[where], ...state.custom[where]])];
-  const ready = where === "local" ? "installed" : "in volume";
+  const ready = where === "local" ? "installed" : where === "modal" ? "in volume"
+    : (state.status?.colab?.drive_cache ? "in drive" : "in session");
   $("models").innerHTML = names.map((name) => `
     <label class="model"><input type="checkbox" value="${esc(name)}" ${state.checked.has(where + "|" + name) ? "checked" : ""}>
       ${esc(name)}<span class="tag ${installed.has(name) ? "ready" : ""}">${installed.has(name) ? ready : "downloads first"}</span></label>`).join("")
@@ -300,6 +335,7 @@ function updateStartHint() {
   const models = checkedModels();
   $("start").disabled = !models.length;
   $("pull").disabled = !(target() === "modal" && models.length);
+  $("pull-colab").disabled = !(target() === "colab" && models.length);
   $("start-hint").textContent = models.length ? `${models.length} model${models.length > 1 ? "s" : ""}, one after another` : "Check at least one model.";
 }
 
@@ -338,10 +374,15 @@ $("start").addEventListener("click", () => createJobs({
   validated_only: $("validated-only").checked,
   judge_connection: $("judge-connection").value || null, judge_model: $("judge-model").value.trim() || null,
 }));
-$("pull").addEventListener("click", () => createJobs({ kind: "pull", models: checkedModels() }));
+$("pull").addEventListener("click", () => createJobs({ kind: "pull", target: "modal", models: checkedModels() }));
 $("deploy").addEventListener("click", () => createJobs({ kind: "deploy" }));
 $("stop-modal").addEventListener("click", () => {
   if (confirm("Stop the Modal server? Running Modal jobs fail, and you need to deploy again before the next Modal run.")) createJobs({ kind: "stop_modal" });
+});
+$("start-colab").addEventListener("click", () => createJobs({ kind: "start_colab" }));
+$("pull-colab").addEventListener("click", () => createJobs({ kind: "pull", target: "colab", models: checkedModels() }));
+$("stop-colab").addEventListener("click", () => {
+  if (confirm("Stop the Colab runtime? Running Colab jobs fail and ephemeral models are cleared.")) createJobs({ kind: "stop_colab" });
 });
 $("clear-finished").addEventListener("click", () => {
   state.hideFinished = !state.hideFinished;

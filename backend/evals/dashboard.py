@@ -2,10 +2,10 @@
 
     backend/.venv/bin/python -m backend.evals.dashboard        # http://127.0.0.1:5051
 
-Pick models, choose whether they run on this computer's Ollama or on the Modal GPU server, and
-start them; each model becomes one ``runner run`` subprocess (queued per target, so a local and a
-Modal run can go at the same time). Missing models are pulled first. Results from
-``backend/evals/runs/`` show in a table and export as CSV or JSON.
+Pick models, choose whether they run on this computer's Ollama, on the Modal GPU server, or on a
+Google Colab GPU runtime, and start them; each model becomes one ``runner run`` subprocess (queued
+per target, so local, Modal, and Colab runs can go at the same time). Missing models are pulled
+first. Results from ``backend/evals/runs/`` show in a table and export as CSV or JSON.
 """
 
 import argparse
@@ -36,6 +36,8 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from backend.evals import datasets as ds
 from backend.evals import prompt_version, runner
+from backend.evals.colab.runtime import colab_config as load_colab_config
+from backend.evals.colab.tunnel import DEFAULT_PORT as COLAB_PORT
 from backend.evals.modal.proxy import DEFAULT_PORT as PROXY_PORT, TOKEN_NAME, load_env, setting
 from backend.evals.prepare_projects import REPO_ROOT
 
@@ -46,16 +48,20 @@ MODAL_APP_NAME = "cowriter-ollama"
 MODAL_VOLUME = "cowriter-ollama-models"
 LOCAL_OLLAMA = "http://127.0.0.1:11434"
 PROXY_URL = f"http://127.0.0.1:{PROXY_PORT}"
-TARGETS = {"local": LOCAL_OLLAMA, "modal": PROXY_URL}
+COLAB_URL = f"http://127.0.0.1:{COLAB_PORT}"
+TARGETS = {"local": LOCAL_OLLAMA, "modal": PROXY_URL, "colab": COLAB_URL}
 SUGGESTED_MODELS = {
     "local": ["qwen3.5:2b", "qwen3.5:4b", "granite4.2:3b", "gemma4:e2b"],
     "modal": ["qwen3.5:9b", "qwen3.5:27b", "qwen3.6:35b", "gemma4:12b", "gemma4:26b", "gemma4:31b",
+              "granite4.2:8b", "granite4.2:30b"],
+    "colab": ["qwen3.5:9b", "qwen3.5:27b", "gemma4:12b", "gemma4:26b", "gemma4:31b",
               "granite4.2:8b", "granite4.2:30b"],
 }
 # The one number per dataset shown in the runs table.
 HEADLINE = {"proofreading": "f1", "autofill": "pass_rate", "tool_loop": "pass_rate", "file_qa": "correct"}
 LOG_LINES = 400
 PROXY_LOG = runner.RUNS_DIR / "modal-proxy.log"
+COLAB_TUNNEL_LOG = runner.RUNS_DIR / "colab-tunnel.log"
 
 
 # ---------------------------------------------------------------- helpers
@@ -222,6 +228,8 @@ class Backends:
     def __init__(self) -> None:
         self.proxy: subprocess.Popen | None = None
         self.proxy_lock = threading.Lock()
+        self.colab_tunnel: subprocess.Popen | None = None
+        self.colab_tunnel_lock = threading.Lock()
         self._modal_models: tuple[float, list[str]] | None = None
 
     # Modal settings come from .env (see backend.evals.modal.proxy).
@@ -365,6 +373,73 @@ class Backends:
                 self.proxy.terminate()
             self.proxy = None
 
+    # Google Colab runtime and SSH tunnel (see backend.evals.colab).
+    def colab_config(self) -> dict[str, Any]:
+        return load_colab_config()
+
+    def colab_tunnel_running(self) -> bool:
+        """Whether something listens on the Colab tunnel port (local check only)."""
+        try:
+            with socket.create_connection(("127.0.0.1", COLAB_PORT), timeout=1):
+                return True
+        except OSError:
+            return False
+
+    def colab_models(self) -> list[str]:
+        if not self.colab_tunnel_running():
+            return []
+        try:
+            tags = http_json(COLAB_URL + "/api/tags")
+        except (OSError, ValueError):
+            return []
+        return sorted(model["name"] for model in tags.get("models", []))
+
+    def ensure_colab_tunnel(self, job: Job) -> None:
+        with self.colab_tunnel_lock:
+            if self.colab_tunnel_running() and reachable(COLAB_URL):
+                return
+            if self.colab_tunnel is not None and self.colab_tunnel.poll() is None:
+                try:
+                    os.killpg(self.colab_tunnel.pid, signal.SIGTERM)
+                except (OSError, ProcessLookupError):
+                    self.colab_tunnel.terminate()
+                self.colab_tunnel = None
+            job.write(f"Opening the Colab SSH tunnel on {COLAB_URL}...")
+            COLAB_TUNNEL_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with COLAB_TUNNEL_LOG.open("a", encoding="utf-8") as log:
+                self.colab_tunnel = subprocess.Popen(
+                    [sys.executable, "-m", "backend.evals.colab.tunnel", "--port", str(COLAB_PORT)],
+                    cwd=REPO_ROOT, stdout=log, stderr=log, start_new_session=True,
+                )
+            for _ in range(180):
+                if self.colab_tunnel_running() and reachable(COLAB_URL):
+                    return
+                if self.colab_tunnel.poll() is not None:
+                    tail = COLAB_TUNNEL_LOG.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-8:]
+                    raise RuntimeError("The Colab SSH tunnel exited at start:\n" + "\n".join(tail))
+                time.sleep(0.5)
+            raise RuntimeError(f"The Colab SSH tunnel did not become ready; see {COLAB_TUNNEL_LOG}.")
+
+    def warm_colab(self, job: Job, model: str) -> None:
+        """Load the model into Colab GPU memory so the first example does not time out."""
+        job.write(f"Loading {model} on Colab...")
+        started = time.monotonic()
+        try:
+            http_json(COLAB_URL + "/api/generate", body={"model": model, "keep_alive": "30m"}, timeout=15 * 60)
+        except urllib.error.HTTPError as error:
+            body = error.read().decode(errors="replace")[:300]
+            raise RuntimeError(f"Colab could not load {model}: {body}")
+        job.write(f"{model} loaded in {time.monotonic() - started:.0f}s.")
+
+    def stop_colab_tunnel(self) -> None:
+        with self.colab_tunnel_lock:
+            if self.colab_tunnel is not None and self.colab_tunnel.poll() is None:
+                try:
+                    os.killpg(self.colab_tunnel.pid, signal.SIGTERM)
+                except (OSError, ProcessLookupError):
+                    self.colab_tunnel.terminate()
+            self.colab_tunnel = None
+
 
 # ---------------------------------------------------------------- runs on disk
 
@@ -387,9 +462,11 @@ def run_name(run_dir: Path, runs_dir: Path) -> str:
 
 
 def target_of(meta: dict[str, Any]) -> str:
-    url = meta.get("ollama_url") or ""
-    if url.rstrip("/").endswith(f":{PROXY_PORT}"):
+    url = (meta.get("ollama_url") or "").rstrip("/")
+    if url.endswith(f":{PROXY_PORT}"):
         return "modal"
+    if url.endswith(f":{COLAB_PORT}"):
+        return "colab"
     return "local" if meta.get("provider") == "ollama" else meta.get("provider") or "?"
 
 
@@ -677,10 +754,15 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
 
     @app.get("/api/status")
     def status():
+        colab_cfg = backends.colab_config()
+        colab_tunnel = backends.colab_tunnel_running()
         return jsonify({
             "local": {"ollama": reachable(LOCAL_OLLAMA), "url": LOCAL_OLLAMA},
             "modal": {"url": backends.modal_url(), "token": backends.modal_token_set(),
                       "proxy": backends.proxy_running(), "proxy_url": PROXY_URL},
+            "colab": {"session": colab_cfg["session"], "gpu": colab_cfg["gpu"],
+                      "drive_cache": colab_cfg["drive_cache"], "tunnel": colab_tunnel,
+                      "ollama": colab_tunnel and reachable(COLAB_URL), "tunnel_url": COLAB_URL},
         })
 
     @app.get("/api/options")
@@ -697,6 +779,8 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
             return jsonify({"installed": backends.local_models()})
         if target == "modal":
             return jsonify({"installed": backends.modal_models(refresh=request.args.get("refresh") == "1")})
+        if target == "colab":
+            return jsonify({"installed": backends.colab_models()})
         abort(400)
 
     @app.get("/api/jobs")
@@ -732,14 +816,24 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
                 return jsonify({"error": str(error)}), 400
             created = [queue.add(job) for job in jobs]
         elif kind == "pull":
+            pull_target = body.get("target") or "modal"
+            if pull_target not in {"modal", "colab"}:
+                return jsonify({"error": "Choose modal or colab to pull models."}), 400
             models = [m.strip() for m in body.get("models") or [] if m.strip()]
             if not models:
                 return jsonify({"error": "Choose at least one model."}), 400
-            created = [queue.add(Job("pull", "modal", "Pull to Modal: " + ", ".join(models), [pull_step(models)]))]
+            if pull_target == "colab":
+                created = [queue.add(Job("pull", "colab", "Pull to Colab: " + ", ".join(models), [pull_colab_step(models)]))]
+            else:
+                created = [queue.add(Job("pull", "modal", "Pull to Modal: " + ", ".join(models), [pull_step(models)]))]
         elif kind == "deploy":
             created = [queue.add(Job("deploy", "modal", "Deploy the Modal server", [deploy_step]))]
         elif kind == "stop_modal":
             created = [queue.add(Job("stop", "modal", "Stop the Modal server", [stop_step]))]
+        elif kind == "start_colab":
+            created = [queue.add(Job("start", "colab", "Start the Colab runtime", [start_colab_step]))]
+        elif kind == "stop_colab":
+            created = [queue.add(Job("stop", "colab", "Stop the Colab runtime", [stop_colab_step]))]
         else:
             return jsonify({"error": f"Unknown job kind {kind!r}."}), 400
         return jsonify([job.to_dict() for job in created]), 201
@@ -747,7 +841,7 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
     def run_jobs(body: dict[str, Any]) -> list[Job]:
         target = body.get("target")
         if target not in TARGETS:
-            raise ValueError("Choose where to run: local or modal.")
+            raise ValueError("Choose where to run: local, modal, or colab.")
         models = [m.strip() for m in body.get("models") or [] if m.strip()]
         if not models:
             raise ValueError("Choose at least one model.")
@@ -770,6 +864,8 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
             steps = [ensure_model_step(target, model)]
             if target == "modal":
                 steps.append(lambda job, model=model: backends.warm(job, model))
+            elif target == "colab":
+                steps.append(lambda job, model=model: backends.warm_colab(job, model))
             argv = [sys.executable, "-m", "backend.evals.runner", "run", "--model", model,
                     "--run-dir", str(run_dir), *options]
             steps.append(lambda job, argv=argv: job.run_process(argv))
@@ -782,6 +878,13 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
                 if model_key(model) not in {model_key(m) for m in backends.local_models()}:
                     job.write(f"{model} is not installed locally; pulling it.")
                     job.run_process(["ollama", "pull", model])
+                return
+            if target == "colab":
+                if not (backends.colab_tunnel_running() and reachable(COLAB_URL)):
+                    start_colab_step(job)
+                if model_key(model) not in {model_key(m) for m in backends.colab_models()}:
+                    job.write(f"{model} is not in the Colab session; pulling it first.")
+                    pull_colab_step([model])(job)
                 return
             backends.ensure_proxy(job)
             backends.check_token(job)
@@ -813,6 +916,22 @@ def create_app(runs_dir: Path = runner.RUNS_DIR, queue: JobQueue | None = None,
         backends.stop_proxy()
         job.run_process([*modal_cli(), "app", "stop", MODAL_APP_NAME])
         job.write("Stopped. Deploy again to run on Modal.")
+
+    def start_colab_step(job: Job) -> None:
+        job.run_process([sys.executable, "-m", "backend.evals.colab.runtime", "start"])
+        backends.ensure_colab_tunnel(job)
+
+    def pull_colab_step(models: list[str]) -> Callable[[Job], None]:
+        def step(job: Job) -> None:
+            if not (backends.colab_tunnel_running() and reachable(COLAB_URL)):
+                start_colab_step(job)
+            job.run_process([sys.executable, "-m", "backend.evals.colab.runtime", "pull", "--models", ",".join(models)])
+        return step
+
+    def stop_colab_step(job: Job) -> None:
+        backends.stop_colab_tunnel()
+        job.run_process([sys.executable, "-m", "backend.evals.colab.runtime", "stop"])
+        job.write("Stopped the Colab session. Start again to run on Colab.")
 
     @app.get("/api/runs")
     def runs():

@@ -4,7 +4,7 @@
     python -m backend.evals.runner connections --models 2           # ...and the models of one
     python -m backend.evals.runner run --connection 2 --model qwen3:8b [--dataset proofreading]
         [--language pt] [--limit 10] [--validated-only] [--judge-connection 1 --judge-model gpt-5-mini]
-    python -m backend.evals.runner run --ollama-url http://127.0.0.1:11435 --model gemma4:31b   # e.g. Modal proxy
+    python -m backend.evals.runner run --ollama-url http://127.0.0.1:11435 --model gemma4:31b   # e.g. Modal proxy or Colab tunnel (:11436)
     python -m backend.evals.runner bench --ollama-url URL --model a --model b [run options]   # one run per model
     python -m backend.evals.runner report backend/evals/runs/<run> [<other run> ...]
     python -m backend.evals.runner retrieval [--extraction layout-ocr] [--scope pooled] [--embed-model M]   # search only
@@ -626,7 +626,7 @@ def format_report(runs: list[tuple[str, dict[str, Any]]]) -> str:
 def ollama_connection(app, url: str) -> int:
     """Add (once) a connection to the Ollama server at ``url`` in the eval database copy.
 
-    Lets a run target another Ollama, such as the Modal proxy, without changing the app's own
+    Lets a run target another Ollama, such as the Modal proxy or Colab tunnel, without changing the app's own
     connections. Cowriter only accepts Ollama on this computer, so the URL must be a loopback one.
     """
     from backend.auth.providers.Ollama import normalize_ollama_server_url
@@ -860,7 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add_run_options(command: argparse.ArgumentParser, *, bench: bool) -> None:
         target = command.add_mutually_exclusive_group(required=True)
         target.add_argument("--connection", type=int, help="provider connection id")
-        target.add_argument("--ollama-url", help="use the Ollama server at this loopback URL (e.g. the Modal proxy)")
+        target.add_argument("--ollama-url", help="use the Ollama server at this loopback URL (e.g. Modal proxy :11435 or Colab tunnel :11436)")
         if bench:
             command.add_argument("--model", action="append", required=True, help="repeatable: the models to compare")
         else:
