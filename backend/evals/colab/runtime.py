@@ -197,7 +197,7 @@ def session_exists(session: str, *, cli: list[str] | None = None) -> bool:
 
 def exec_python(session: str, code: str, *, cli: list[str] | None = None) -> None:
     subprocess.run(
-        [*(cli or colab_cli()), "exec", "-s", session],
+        [*(cli or colab_cli()), "exec", "-s", session, "--timeout", "0"],
         input=code, text=True, cwd=REPO_ROOT, check=True,
     )
 

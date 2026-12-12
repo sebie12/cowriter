@@ -42,7 +42,7 @@ def build_ssh_command(
 ) -> list[str]:
     """Build the OpenSSH port-forwarding command bridged over ``colab ssh --proxy-mode``."""
     expanded_key = str(Path(ssh_key).expanduser()) if ssh_key else None
-    proxy_argv = [*(cli or colab_cli()), "ssh", "--proxy-mode", "-s", session]
+    proxy_argv = [*(cli or colab_cli()), "ssh", "--proxy-mode", "--force", "-s", session]
     if expanded_key:
         proxy_argv += ["-i", expanded_key]
     ssh = shutil.which("ssh") or "ssh"

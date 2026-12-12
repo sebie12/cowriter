@@ -110,7 +110,7 @@ class RuntimeCommandTests(unittest.TestCase):
         self.assertEqual(calls[0][0], ["colab", "status", "-s", "eval-box"])
         self.assertEqual(calls[1][0], ["colab", "new", "-s", "eval-box", "--gpu", "A100", "--high-mem"])
         self.assertEqual(calls[2][0], ["colab", "drivemount", "-s", "eval-box"])
-        self.assertEqual(calls[3][0], ["colab", "exec", "-s", "eval-box"])
+        self.assertEqual(calls[3][0], ["colab", "exec", "-s", "eval-box", "--timeout", "0"])
         self.assertIn(runtime.DRIVE_MODELS_DIR, calls[3][1]["input"])
 
     def test_start_reuses_active_session_without_recreating(self):
@@ -127,7 +127,7 @@ class RuntimeCommandTests(unittest.TestCase):
 
         self.assertEqual([cmd for cmd, _ in calls], [
             ["colab", "status", "-s", "eval-box"],
-            ["colab", "exec", "-s", "eval-box"],
+            ["colab", "exec", "-s", "eval-box", "--timeout", "0"],
         ])
         self.assertIn(runtime.EPHEMERAL_MODELS_DIR, calls[1][1]["input"])
 
@@ -142,7 +142,7 @@ class RuntimeCommandTests(unittest.TestCase):
             runtime.pull_models(["gemma4:12b"], session="s1", cli=["colab"])
             runtime.stop_runtime(session="s1", cli=["colab"])
 
-        self.assertEqual(calls[0][0], ["colab", "exec", "-s", "s1"])
+        self.assertEqual(calls[0][0], ["colab", "exec", "-s", "s1", "--timeout", "0"])
         self.assertIn("gemma4:12b", calls[0][1]["input"])
         self.assertEqual(calls[1][0], ["colab", "stop", "-s", "s1"])
 
@@ -165,7 +165,7 @@ class TunnelTests(unittest.TestCase):
         self.assertIn("-i", cmd)
         self.assertIn(expanded, cmd)
         proxy_opt = next(arg for arg in cmd if arg.startswith("ProxyCommand="))
-        self.assertIn("/usr/bin/uvx --from google-colab-cli colab ssh --proxy-mode -s cowriter-ollama", proxy_opt)
+        self.assertIn("/usr/bin/uvx --from google-colab-cli colab ssh --proxy-mode --force -s cowriter-ollama", proxy_opt)
         self.assertIn(f"-i {expanded}", proxy_opt)
 
     def test_wait_for_ollama_and_warm(self):
