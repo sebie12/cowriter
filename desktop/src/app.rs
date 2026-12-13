@@ -92,6 +92,7 @@ pub struct CowriterApp {
     /// Set when a focused field is removed; the next render focuses the root.
     pub restore_focus: bool,
     pub chat: crate::views::chat::ChatState,
+    pub docs: crate::views::documents::DocumentsState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,6 +139,7 @@ impl CowriterApp {
             focus,
             restore_focus: false,
             chat: crate::views::chat::ChatState::new(window, cx),
+            docs: crate::views::documents::DocumentsState::new(window, cx),
             _subscriptions: subscriptions,
         };
         app.load_projects(cx);
@@ -482,6 +484,7 @@ impl CowriterApp {
     pub fn tab_status(&self, view: ProjectView) -> Option<TabStatus> {
         match view {
             ProjectView::Chat => self.chat_tab_status(),
+            ProjectView::Documents => self.documents_tab_status(),
             _ => None,
         }
     }
@@ -536,6 +539,10 @@ impl CowriterApp {
             self.sidebar.help_open = false;
         } else if self.pending_screen.is_some() {
             self.pending_screen = None;
+        } else if self.docs_menu_open() {
+            self.close_docs_menu();
+        } else if self.close_source(cx) {
+            self.restore_focus = true;
         } else {
             return;
         }
@@ -588,6 +595,26 @@ impl CowriterApp {
                     this.select_view(ProjectView::Instructions, cx);
                 }
             }))
+            .on_action(cx.listener(move |this, _: &AddSources, _, cx| {
+                if in_project(this) && this.active_view == ProjectView::Documents {
+                    this.add_sources(cx);
+                }
+            }))
+            // "/" filters the sources, when no field has focus.
+            .on_key_down(cx.listener(move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                let slash = event.keystroke.key_char.as_deref() == Some("/") || event.keystroke.key == "/";
+                if slash
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.alt
+                    && in_project(this)
+                    && this.active_view == ProjectView::Documents
+                    && this.focus.is_focused(window)
+                {
+                    this.docs.filter.update(cx, |s, cx| s.focus(window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0, cx)))
@@ -602,6 +629,10 @@ impl Render for CowriterApp {
         // still need a focused element to start from.
         if std::mem::take(&mut self.restore_focus) {
             window.focus(&self.focus, cx);
+        }
+        // The open project's sources load whatever the tab: the sidebar and chat cards use them.
+        if self.docs.project_id() != self.selected.as_deref() {
+            self.load_documents(window, cx);
         }
         let palette = *cx.palette();
         let body = if self.selected_project().is_some() {

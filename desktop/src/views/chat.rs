@@ -755,7 +755,7 @@ impl CowriterApp {
         }
         let strip_key = format!("strip:{key}");
         let open = self.chat.open.contains(&strip_key);
-        let (counts, files) = conv::sources_summary(&results, |card| card.filename.clone());
+        let (counts, files) = conv::sources_summary(&results, |card| self.source_name(card));
         let toggle_key = strip_key.clone();
         div()
             .mb(r(34.))
@@ -870,7 +870,7 @@ impl CowriterApp {
                     .child(
                         div().text_color(accent).font_weight(FontWeight::BOLD).child(card.kind.label().to_uppercase()),
                     )
-                    .child(div().min_w_0().truncate().text_color(palette.text_2).child(card.filename.clone()))
+                    .child(self.card_source(card, cx))
                     .when_some(card.pages.clone(), |this, pages| this.child(div().flex_none().child(pages))),
             )
             .child(
@@ -906,6 +906,39 @@ impl CowriterApp {
                         }),
                 )
             })
+            .into_any_element()
+    }
+
+    /// How a card names its source: "Flores et al. 2021" once the source's details are known.
+    fn source_name(&self, card: &SourceCard) -> String {
+        self.docs
+            .find(card.document_id, &card.filename)
+            .map_or_else(|| card.filename.clone(), crate::sources::source_citation)
+    }
+
+    /// The card's source name, a link to its page in Documents when the project has it.
+    fn card_source(&self, card: &SourceCard, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.palette();
+        let name = self.source_name(card);
+        let Some(source) = self.docs.find(card.document_id, &card.filename) else {
+            return div().min_w_0().truncate().text_color(palette.text_2).child(name).into_any_element();
+        };
+        let (id, page) = (source.id, card.page);
+        let tip = match page {
+            Some(page) => format!("Open in Documents at page {page}"),
+            None => "Open in Documents".to_owned(),
+        };
+        div()
+            .id(ElementId::Name(format!("card-source-{}-{}", card.key, id).into()))
+            .min_w_0()
+            .truncate()
+            .text_color(palette.text_2)
+            .underline()
+            .cursor_pointer()
+            .hover(move |s| s.text_color(palette.accent))
+            .tooltip(Tip::text(tip).title(source.title.clone().unwrap_or_else(|| card.filename.clone())).build())
+            .on_click(cx.listener(move |this, _, window, cx| this.open_source(id, page, window, cx)))
+            .child(name)
             .into_any_element()
     }
 
@@ -1483,7 +1516,7 @@ fn mono(text: &str, cx: &Context<CowriterApp>) -> Div {
     div().font_family(cx.theme_mono()).text_size(r(11.5)).child(text.to_owned())
 }
 
-fn shadow(palette: &Palette, y: f32, blur: f32) -> Vec<BoxShadow> {
+pub fn shadow(palette: &Palette, y: f32, blur: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: palette.shadow,
         offset: point(px(0.), px(y)),

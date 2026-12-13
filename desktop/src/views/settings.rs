@@ -61,7 +61,7 @@ pub struct ProviderPanel {
 }
 
 #[derive(Clone, Copy)]
-enum ButtonKind {
+pub enum ButtonKind {
     Primary,
     Secondary,
     Danger,
@@ -1413,7 +1413,7 @@ fn small_button(id: SharedString, label: &'static str, accent: bool, palette: &P
         .child(label)
 }
 
-fn button(
+pub fn button(
     id: &'static str,
     label: impl Into<SharedString>,
     kind: ButtonKind,

@@ -13,6 +13,7 @@ pub mod prefs;
 pub mod prepare_math;
 pub mod project_fs;
 pub mod providers;
+pub mod sources;
 pub mod theme;
 pub mod ui;
 pub mod views;

@@ -50,6 +50,9 @@ impl CowriterApp {
         if view == ProjectView::Chat {
             return self.render_chat(window, cx);
         }
+        if view == ProjectView::Documents {
+            return self.render_documents(window, cx);
+        }
         let palette = *cx.palette();
         let phase = match view {
             ProjectView::Work => 7,

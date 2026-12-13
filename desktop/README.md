@@ -8,7 +8,7 @@ way. The Flask server still has to be started separately.
 ```bash
 backend/.venv/bin/python backend/app.py                    # Flask on 127.0.0.1:5000
 cargo run --manifest-path desktop/Cargo.toml               # the app (COWRITER_API_BASE_URL overrides the server URL)
-cargo test --manifest-path desktop/Cargo.toml --lib        # unit tests (API client, prefs, folder listing, theme, chat rules, math delimiters)
+cargo test --manifest-path desktop/Cargo.toml --lib        # unit tests (API client, prefs, folder listing, theme, chat rules, math delimiters, source names and statuses)
 cargo clippy --manifest-path desktop/Cargo.toml --all-targets
 cargo fmt --manifest-path desktop/Cargo.toml
 ```
@@ -37,10 +37,13 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 - `src/conversation.rs`: the chat's rules without UI: grouping document tool calls under replies (`Conversation.tsx`),
   source cards from tool results (`SourceCards.tsx`), tool activity phrases (`toolActivity.ts`), and the statistics
   rows and number formats (`ChatStatsPanel.tsx`), all unit-tested.
-- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat). Tabs and
+- `src/sources.rs`: the Documents tab's rules without UI: citations and row headings, reading status and queue
+  position, failure help, sizes and time left (`sourceFormat.ts`), and the list's filter and sort, all unit-tested.
+- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat, documents). Tabs and
   dialogs not yet ported show a placeholder naming their phase. `views/markdown.rs` renders markdown (parsed with
   `markdown`, GFM plus `$$` math) as GPUI elements; `views/chat.rs` is the Chat tab, whose reply streams in on a
-  background thread that queues events for the UI to apply every frame.
+  background thread that queues events for the UI to apply every frame. `views/documents.rs` is the Documents tab;
+  its list is loaded for the open project whatever the tab, so the sidebar and chat's source cards can use it.
 - `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
   whole UI scales.
@@ -53,8 +56,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 1 | Landing, sidebar, workspace tabs, shortcuts, zoom, server-down retry | done |
 | 2 | Settings and provider connections (API key, OAuth, Ollama) | done |
 | 3 | Chat: streaming, markdown and math, sources, stats | done |
-| 4 | Documents: list, upload, preview, semantic search | next |
-| 5 | Memories and Instructions | |
+| 4 | Documents: list, upload, preview, semantic search | done |
+| 5 | Memories and Instructions | next |
 | 6 | New project modal and autofill, locate folder | |
 | 7 | Work tab: rich-text draft editor and proofreading | |
 | 8 | Motion, quill animation, light theme and keyboard polish | |
@@ -86,3 +89,6 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 - **Chat scrolling follows content, not every frame.** Pinning to the end on each render undid wheel scrolling
   (one notch is less than the 96 px "near the end" margin), so the chat scrolls along only when the conversation
   grows, as the web app does.
+- **Dropdowns are menus, not native selects.** GPUI has no select element, so sort, language and the embedding
+  model open a menu anchored to a button. Uploads use the system file picker (`prompt_for_paths`) and GPUI's
+  `ExternalPaths` drops; files are read and sent one at a time on the background executor.
