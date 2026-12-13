@@ -16,15 +16,16 @@ pub const PROSE_FONT: &str = "Atkinson Hyperlegible";
 pub const WORDMARK_FONT: &str = "Miniver";
 pub const MONO_FONT: &str = "monospace";
 
-pub const RADIUS_SM: Pixels = px(5.);
-pub const RADIUS_CONTROL: Pixels = px(7.);
-pub const RADIUS_MD: Pixels = px(8.);
-pub const RADIUS_LG: Pixels = px(12.);
-pub const RADIUS_CARD: Pixels = px(14.);
+/// Radii and fixed sizes in CSS pixels; views pass them through `ui::r`.
+pub const RADIUS_SM: f32 = 5.;
+pub const RADIUS_CONTROL: f32 = 7.;
+pub const RADIUS_MD: f32 = 8.;
+pub const RADIUS_LG: f32 = 12.;
+pub const RADIUS_CARD: f32 = 14.;
 
-pub const HEADER_HEIGHT: Pixels = px(48.);
-pub const SIDEBAR_WIDTH: Pixels = px(248.);
-pub const SIDEBAR_RAIL_WIDTH: Pixels = px(56.);
+pub const HEADER_HEIGHT: f32 = 48.;
+pub const SIDEBAR_WIDTH: f32 = 248.;
+pub const SIDEBAR_RAIL_WIDTH: f32 = 56.;
 /// Below this window width the sidebar collapses on its own.
 pub const SIDEBAR_AUTO_COLLAPSE_WIDTH: Pixels = px(900.);
 

@@ -1,25 +1,27 @@
 //! Cowriter's 16×16 line icons (`components/ui/Icons.tsx`), tinted with the
 //! current text color.
 
-use gpui_kit::{App, IntoElement, Pixels, RenderOnce, Styled, Svg, Window, px, svg};
+use gpui_kit::{App, IntoElement, Rems, RenderOnce, Styled, Svg, Window, svg};
 
 use crate::assets::icon_path;
+use crate::ui::r;
 
 #[derive(IntoElement)]
 pub struct Icon {
     name: &'static str,
-    size: Pixels,
+    size: Rems,
     color: Option<gpui_kit::Hsla>,
 }
 
 /// An icon by file name under `assets/icons/`, e.g. `icon("settings")`.
 pub fn icon(name: &'static str) -> Icon {
-    Icon { name, size: px(16.), color: None }
+    Icon { name, size: r(16.), color: None }
 }
 
 impl Icon {
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
+    /// The size in CSS pixels at the default zoom.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = r(size);
         self
     }
 

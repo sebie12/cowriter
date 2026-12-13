@@ -28,15 +28,22 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 - `src/assets.rs`: icons converted from `components/ui/Icons.tsx` (served as `cowriter/icons/*.svg`), images, and the
   bundled fonts (SN Pro static weights, Atkinson Hyperlegible, Miniver).
 - `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline.
-- `src/ui/`: shared pieces (icons, the custom window frame). `src/app.rs` is the root view.
+- `src/app.rs`: the root view and app state (projects with the server-down retry, the chat model, the open project
+  and tab, the sidebar), the shortcuts from `src/actions.rs`, and zoom. `src/chat_model.rs` holds the connection and
+  model choice rules, `src/format.rs` the path and time formatting, both unit-tested.
+- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace). Tabs and dialogs not
+  yet ported show a placeholder naming their phase.
+- `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
+  written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
+  whole UI scales.
 
 ## Port status
 
 | Phase | Scope | State |
 |---|---|---|
 | 0 | Crate, theme, assets, window frame, API client, prefs, math spike | done |
-| 1 | Landing, sidebar, workspace tabs, shortcuts, zoom, server-down retry | next |
-| 2 | Settings and provider connections (API key, OAuth, Ollama) | |
+| 1 | Landing, sidebar, workspace tabs, shortcuts, zoom, server-down retry | done |
+| 2 | Settings and provider connections (API key, OAuth, Ollama) | next |
 | 3 | Chat: streaming, markdown and math, sources, stats | |
 | 4 | Documents: list, upload, preview, semantic search | |
 | 5 | Memories and Instructions | |
@@ -57,5 +64,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   backend clips tall formulas, so it isn't used. Glyphs are black paths, so GPUI's `svg()` tints them with the text
   color. This replaces the planned typst + mitex pipeline, which would pull in a document compiler to typeset
   formulas. `src/math.rs` renders and caches formulas with their baseline for inline alignment.
+- **Shortcuts use `ctrl-`/`cmd-` chosen at compile time.** GPUI's `secondary-` modifier only parses when the
+  keymap is loaded with an OS, which `KeyBinding::new` doesn't pass. Zoom binds both `=` and `+` so it works on
+  layouts where `+` has its own key.
 - **HTTP: `ureq`, blocking and without TLS.** The client only talks to the loopback Flask server, and GPUI already
   has a background executor, so there is no async runtime and no TLS stack.
