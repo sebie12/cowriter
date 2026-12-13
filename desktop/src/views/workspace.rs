@@ -53,6 +53,12 @@ impl CowriterApp {
         if view == ProjectView::Documents {
             return self.render_documents(window, cx);
         }
+        if view == ProjectView::Memories {
+            return self.render_memories(window, cx);
+        }
+        if view == ProjectView::Instructions {
+            return self.render_instructions(window, cx);
+        }
         let palette = *cx.palette();
         let phase = match view {
             ProjectView::Work => 7,

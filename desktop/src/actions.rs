@@ -18,6 +18,7 @@ actions!(
         ZoomReset,
         Dismiss,
         AddSources,
+        SaveInstructions,
     ]
 );
 
@@ -49,5 +50,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(m!("0"), ZoomReset, context),
         KeyBinding::new("escape", Dismiss, context),
         KeyBinding::new(m!("o"), AddSources, context),
+        KeyBinding::new(m!("s"), SaveInstructions, context),
     ]);
 }

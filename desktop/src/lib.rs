@@ -8,6 +8,7 @@ pub mod assets;
 pub mod chat_model;
 pub mod conversation;
 pub mod format;
+pub mod instructions;
 pub mod math;
 pub mod prefs;
 pub mod prepare_math;
