@@ -1,5 +1,7 @@
 //! Custom themes: terminal colour schemes in Ghostty's format, one file per
-//! theme in `~/.config/cowriter/themes/`, named after the file:
+//! theme in the `cowriter/themes` folder of the system's config directory
+//! (`~/.config` on Linux, `~/Library/Application Support` on macOS,
+//! `%APPDATA%` on Windows), named after the file:
 //!
 //! ```text
 //! background = #282a36
@@ -56,6 +58,8 @@ fn parse_color(text: &str) -> Option<Rgba> {
 /// can't be read is an error naming it.
 pub fn parse(text: &str) -> Result<TerminalTheme, String> {
     let mut theme = TerminalTheme::default();
+    // Some Windows editors (Notepad) start UTF-8 files with a byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (number, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -170,7 +174,7 @@ impl TerminalTheme {
     }
 }
 
-/// `~/.config/cowriter/themes`.
+/// `cowriter/themes` in the system's config directory.
 pub fn themes_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("cowriter").join("themes"))
 }
@@ -269,6 +273,14 @@ palette = 15=#ffffff
         assert!(!palette.dark);
         // No ANSI colours: the built-in light accent.
         assert_eq!(palette.accent, Palette::light().accent);
+    }
+
+    #[test]
+    fn windows_files_read_too() {
+        // A byte order mark and CRLF line endings, as Notepad saves them.
+        let theme = parse("\u{feff}background = #282a36\r\nforeground = #f8f8f2\r\npalette = 4=#bd93f9\r\n").unwrap();
+        same(theme.palette().bg, 0x282a36);
+        same(theme.palette().accent, 0xbd93f9);
     }
 
     #[test]
