@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod memories;
 pub mod project_modal;
 pub mod project_views;
+pub mod quill;
 pub mod settings;
 pub mod sidebar;
 pub mod work;

@@ -14,6 +14,7 @@ macro_rules! embedded {
 /// Cowriter's own files, served as `cowriter/<path under assets/>` so they
 /// never shadow GPUI Kit's icons of the same name.
 static FILES: &[(&str, &[u8])] = embedded![
+    "icons/appearance.svg",
     "icons/back.svg",
     "icons/brief.svg",
     "icons/chat.svg",

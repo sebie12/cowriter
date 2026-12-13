@@ -9,11 +9,14 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
+use crate::actions::{ListFirst, ListLast, ListNext, ListPrev};
 use crate::api::Project;
 use crate::app::CowriterApp;
 use crate::format::{MOD_KEY, display_path, project_time};
 use crate::theme::{PaletteExt, RADIUS_LG, RADIUS_MD, WORDMARK_FONT};
+use crate::ui::FocusRing as _;
 use crate::ui::window_frame::on_drag_press;
+use crate::ui::{Step, step_focus};
 use crate::ui::{Tip, fade, icon, r, shortcut};
 
 /// Past this many projects the menu gets a filter box.
@@ -24,6 +27,8 @@ impl CowriterApp {
         let palette = *cx.palette();
         let viewport = window.viewport_size();
         let wordmark_size = (f32::from(viewport.width) * 0.05).clamp(48., 88.) / 16.;
+        // `clamp(7px, min(0.62vw, 1.1vh), 10px)`: the quill is text, so its font size sets its size.
+        let quill_size = (f32::from(viewport.width) * 0.0062).min(f32::from(viewport.height) * 0.011).clamp(7., 10.);
         let list_max = (f32::from(viewport.height) * 0.55).min(440.);
 
         let state = &self.projects;
@@ -146,6 +151,21 @@ impl CowriterApp {
             .child(
                 div()
                     .id("landing-projects")
+                    .track_focus(&self.list_focus)
+                    .tab_group()
+                    .key_context(crate::actions::LIST_CONTEXT)
+                    .on_action(cx.listener(|this, _: &ListNext, window, cx| {
+                        step_focus(&this.list_focus, Step::Next, false, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ListPrev, window, cx| {
+                        step_focus(&this.list_focus, Step::Prev, false, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ListFirst, window, cx| {
+                        step_focus(&this.list_focus, Step::First, false, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ListLast, window, cx| {
+                        step_focus(&this.list_focus, Step::Last, false, window, cx)
+                    }))
                     .max_h(r(list_max))
                     .overflow_y_scroll()
                     .overflow_x_hidden()
@@ -185,11 +205,25 @@ impl CowriterApp {
             .child(
                 div()
                     .flex_none()
-                    .font_family(WORDMARK_FONT)
-                    .text_size(gpui_kit::rems(wordmark_size))
-                    .line_height(gpui_kit::rems(wordmark_size))
-                    .text_color(palette.text)
-                    .child("Cowriter"),
+                    .flex()
+                    .items_center()
+                    .gap(r(28.))
+                    .child(crate::views::quill::ascii_quill(
+                        self.landing_opened.unwrap_or_else(std::time::Instant::now),
+                        quill_size,
+                        &palette,
+                        window,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(WORDMARK_FONT)
+                            .text_size(gpui_kit::rems(wordmark_size))
+                            .line_height(gpui_kit::rems(wordmark_size))
+                            .text_color(palette.text)
+                            .child("Cowriter"),
+                    ),
             )
             .child(
                 div()
@@ -220,6 +254,7 @@ impl CowriterApp {
                     .cursor_pointer()
                     .hover(move |style| style.bg(palette.hover).text_color(palette.text))
                     .tooltip(Tip::text("Settings").keys(&[MOD_KEY, ","]).build())
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
                     .child(icon("settings").size(18.))
                     .child("Settings"),
@@ -254,16 +289,18 @@ impl CowriterApp {
             .cursor_pointer()
             .when(bg.is_none(), |this| this.hover(move |style| style.bg(palette.hover)))
             .when(retry, |this| {
-                this.on_click(cx.listener(|this, _, _, cx| {
-                    if !this.projects.retrying {
-                        this.retry_projects(cx);
-                    }
-                }))
-                .child(icon("refresh"))
-                .child(if retrying { "Checking…" } else { "Try again" })
+                this.focus_ring()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.projects.retrying {
+                            this.retry_projects(cx);
+                        }
+                    }))
+                    .child(icon("refresh"))
+                    .child(if retrying { "Checking…" } else { "Try again" })
             })
             .when(!retry, |this| {
-                this.on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
+                this.focus_ring()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
                     .child(icon("plus"))
                     .child("New project")
                     .child(div().ml(r(4.)).child(shortcut(&[MOD_KEY, "N"], &palette)))
@@ -286,6 +323,7 @@ impl CowriterApp {
             .text_color(palette.text_2)
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover))
+            .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         match self.model_summary() {
             Some(model) => {
@@ -362,6 +400,7 @@ fn project_row(
         .cursor_pointer()
         .hover(move |style| style.bg(palette.hover))
         .tooltip(tip.build())
+        .focus_ring()
         .on_click(cx.listener(move |this, _, _, cx| this.select_project(id.clone(), cx)))
         .child(
             div()

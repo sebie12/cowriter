@@ -18,6 +18,7 @@ use crate::app::CowriterApp;
 use crate::instructions::{self, MAX_MEMORY_LENGTH, MAX_TOPIC_LENGTH};
 use crate::sources::format_added;
 use crate::theme::{Palette, PaletteExt, RADIUS_LG};
+use crate::ui::FocusRing as _;
 use crate::ui::{fade, icon, r};
 use crate::views::controls::{character_count, checkbox};
 use crate::views::settings::{ButtonKind, button};
@@ -319,11 +320,13 @@ impl CowriterApp {
             )
             .child(div().w(r(280.)).child(Input::new(&state.filter).prefix(icon("search").size(14.)).small()))
             .child(div().flex_1())
-            .child(
-                button("memory-new", "New memory", ButtonKind::Primary, creating, &palette).when(!creating, |this| {
-                    this.on_click(cx.listener(|this, _, window, cx| this.open_memory_form(None, window, cx)))
-                }),
-            );
+            .child(button("memory-new", "New memory", ButtonKind::Primary, creating, &palette).when(
+                !creating,
+                |this| {
+                    this.focus_ring()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_memory_form(None, window, cx)))
+                },
+            ));
 
         let column = || div().w_full().max_w(r(760.)).mx_auto();
         let content: AnyElement = if state.loading && state.memories.is_empty() {
@@ -423,31 +426,36 @@ impl CowriterApp {
             .items_center()
             .justify_end()
             .gap(r(8.))
-            .child(
-                checkbox(name("hide"), hidden, "Hide from model", pending, palette).mr_auto().when(!pending, |this| {
-                    this.on_click(cx.listener(move |this, _, _, cx| this.set_memory_hidden(id, !hidden, cx)))
-                }),
-            )
+            .child(checkbox(name("hide"), hidden, "Hide from model", pending, palette).mr_auto().when(
+                !pending,
+                |this| {
+                    this.focus_ring()
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_memory_hidden(id, !hidden, cx)))
+                },
+            ))
             .map(|this| {
                 if confirming {
                     this.child(div().text_size(r(12.)).text_color(palette.danger).child("Delete this memory?"))
-                        .child(button(name("keep"), "Keep", ButtonKind::Secondary, false, palette).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.memories.confirming_delete.remove(&id);
-                                cx.notify();
-                            }),
-                        ))
                         .child(
-                            button(name("delete"), "Delete", ButtonKind::Danger, pending, palette)
-                                .when(!pending, |this| {
-                                    this.on_click(cx.listener(move |this, _, _, cx| this.delete_memory(id, cx)))
+                            button(name("keep"), "Keep", ButtonKind::Secondary, false, palette).focus_ring().on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.memories.confirming_delete.remove(&id);
+                                    cx.notify();
                                 }),
+                            ),
                         )
+                        .child(button(name("delete"), "Delete", ButtonKind::Danger, pending, palette).when(
+                            !pending,
+                            |this| {
+                                this.focus_ring()
+                                    .on_click(cx.listener(move |this, _, _, cx| this.delete_memory(id, cx)))
+                            },
+                        ))
                 } else {
                     this.child(button(name("edit"), "Edit", ButtonKind::Secondary, pending, palette).when(
                         !pending,
                         |this| {
-                            this.on_click(
+                            this.focus_ring().on_click(
                                 cx.listener(move |this, _, window, cx| this.open_memory_form(Some(id), window, cx)),
                             )
                         },
@@ -456,7 +464,7 @@ impl CowriterApp {
                         button(name("ask-delete"), "Delete", ButtonKind::Danger, pending, palette).when(
                             !pending,
                             |this| {
-                                this.on_click(cx.listener(move |this, _, _, cx| {
+                                this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
                                     this.memories.confirming_delete.insert(id);
                                     cx.notify();
                                 }))
@@ -561,6 +569,7 @@ impl CowriterApp {
                     )
                     .child(
                         button(name("cancel"), "Cancel", ButtonKind::Secondary, false, palette)
+                            .focus_ring()
                             .on_click(cx.listener(move |this, _, _, cx| this.close_memory_form(target, cx))),
                     )
                     .child(
@@ -572,7 +581,8 @@ impl CowriterApp {
                             palette,
                         )
                         .when(can_submit, |this| {
-                            this.on_click(cx.listener(move |this, _, _, cx| this.submit_memory_form(target, cx)))
+                            this.focus_ring()
+                                .on_click(cx.listener(move |this, _, _, cx| this.submit_memory_form(target, cx)))
                         }),
                     ),
             )

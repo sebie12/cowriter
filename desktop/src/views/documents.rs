@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use gpui_kit::AnimationExt as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +26,7 @@ use crate::api::{
 use crate::app::CowriterApp;
 use crate::sources::{self, SortKey, StatusFilter};
 use crate::theme::{Palette, PaletteExt, RADIUS_CARD};
+use crate::ui::FocusRing as _;
 use crate::ui::{StatusTone, Tip, fade, icon, r, status_glyph};
 use crate::views::controls::{callout, dropdown_button, labelled, link_button};
 use crate::views::markdown::{MarkdownStyle, render_markdown};
@@ -37,7 +39,7 @@ const INDEX_POLL: Duration = Duration::from_secs(2);
 /// How long a deletion can be undone before it is sent.
 const UNDO_DELETE: Duration = Duration::from_secs(8);
 /// How long a page reached from a card or a search hit stays marked.
-const MARK_PAGE: Duration = Duration::from_millis(1600);
+const MARK_PAGE: Duration = Duration::from_millis(2400);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UploadState {
@@ -1123,6 +1125,7 @@ impl CowriterApp {
                             .child(format!("Deleted {}.", sources::source_citation(&removing)))
                             .child(
                                 button("documents-undo", "Undo", ButtonKind::Secondary, false, &palette)
+                                    .focus_ring()
                                     .on_click(cx.listener(|this, _, _, cx| this.undo_remove(cx))),
                             ),
                     ),
@@ -1205,6 +1208,7 @@ impl CowriterApp {
                             .text_size(r(12.))
                             .text_color(color)
                             .cursor_pointer()
+                            .focus_ring()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.docs.status_filter =
                                     if this.docs.status_filter == filter { StatusFilter::All } else { filter };
@@ -1229,6 +1233,7 @@ impl CowriterApp {
                                 .relative()
                                 .child(
                                     dropdown_button("documents-sort", sort.label().into(), &palette)
+                                        .focus_ring()
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Sort, cx))),
                                 )
                                 .when(self.docs.menu == Some(Menu::Sort), |this| {
@@ -1250,6 +1255,7 @@ impl CowriterApp {
                         button("documents-add", "Add sources", ButtonKind::Primary, false, &palette)
                             .gap(r(6.))
                             .tooltip(Tip::text("Add sources").keys(&[crate::format::MOD_KEY, "O"]).build())
+                            .focus_ring()
                             .on_click(cx.listener(|this, _, _, cx| this.add_sources(cx))),
                     ),
             )
@@ -1273,11 +1279,12 @@ impl CowriterApp {
 
     fn menu(&self, items: Vec<(String, bool, MenuChoice)>, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
-        let panel = menu_panel(&palette)
+        let panel = menu_panel(&palette, &self.menu_focus)
             .min_w(r(180.))
             .max_h(r(320.))
             .children(items.into_iter().enumerate().map(|(index, (label, checked, choice))| {
                 menu_item(ElementId::Name(format!("menu-choice-{index}").into()), &palette)
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(choice.clone(), cx)))
                     .child(div().w(r(14.)).flex_none().when(checked, |this| this.child(icon("check").size(14.))))
                     .child(div().truncate().child(label))
@@ -1290,7 +1297,9 @@ impl CowriterApp {
             .absolute()
             .top(r(34.))
             .right_0()
-            .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel)))
+            .child(deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(crate::motion::pop_in("docs-menu-in", panel)),
+            ))
             .into_any_element()
     }
 
@@ -1382,6 +1391,7 @@ impl CowriterApp {
                                 .into(),
                                 &palette,
                             )
+                            .focus_ring()
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_embedding_settings(cx))),
                         )
                     }),
@@ -1455,7 +1465,7 @@ impl CowriterApp {
                                 .relative()
                                 .child(
                                     dropdown_button("embedding-connection", connection_label, &palette)
-                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::EmbeddingConnection, cx))),
+                                        .focus_ring().on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::EmbeddingConnection, cx))),
                                 )
                                 .when(self.docs.menu == Some(Menu::EmbeddingConnection), |this| {
                                     this.child(self.menu(connection_items, cx))
@@ -1470,7 +1480,7 @@ impl CowriterApp {
                                     dropdown_button("embedding-model", model_label, &palette).when(
                                         !model_items.is_empty(),
                                         |this| {
-                                            this.on_click(
+                                            this.focus_ring().on_click(
                                                 cx.listener(|this, _, _, cx| this.toggle_menu(Menu::EmbeddingModel, cx)),
                                             )
                                         },
@@ -1508,7 +1518,7 @@ impl CowriterApp {
                             this.child(
                                 button("embedding-save", save_label, ButtonKind::Primary, !can_save, &palette)
                                     .when(can_save, |this| {
-                                        this.on_click(cx.listener(|this, _, _, cx| this.save_embedding(true, cx)))
+                                        this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.save_embedding(true, cx)))
                                     }),
                             )
                         })
@@ -1517,7 +1527,7 @@ impl CowriterApp {
                             this.child(
                                 button("embedding-off", "Turn off", ButtonKind::Secondary, saving, &palette).when(
                                     !saving,
-                                    |this| this.on_click(cx.listener(|this, _, _, cx| this.save_embedding(false, cx))),
+                                    |this| this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.save_embedding(false, cx))),
                                 ),
                             )
                         }),
@@ -1556,12 +1566,12 @@ impl CowriterApp {
                     .child(div().flex_none().text_color(color).child(text))
             }))
             .when(finished, |this| {
-                this.child(link_button("uploads-dismiss".into(), "Dismiss".into(), &palette).on_click(cx.listener(
-                    |this, _, _, cx| {
+                this.child(link_button("uploads-dismiss".into(), "Dismiss".into(), &palette).focus_ring().on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.docs.uploads.clear();
                         cx.notify();
-                    },
-                )))
+                    }),
+                ))
             })
             .into_any_element()
     }
@@ -1593,7 +1603,7 @@ impl CowriterApp {
                 .text_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(fade(palette.hover, 0.5)))
-                .on_click(cx.listener(|this, _, _, cx| this.add_sources(cx)))
+                .focus_ring().on_click(cx.listener(|this, _, _, cx| this.add_sources(cx)))
                 .child(div().text_size(r(15.)).font_weight(FontWeight::SEMIBOLD).text_color(palette.text).child("Drop papers here or click to add them"))
                 .child(div().max_w(r(460.)).text_color(palette.text_2).child(
                     "Add the papers, notes and sources you are writing from. Chat can search them once they are read, and you can check every page it reads.",
@@ -1622,13 +1632,13 @@ impl CowriterApp {
                     .p(r(12.))
                     .text_color(palette.text_3)
                     .child(format!("No sources match{what}."))
-                    .child(link_button("sources-show-all".into(), "Show all".into(), &palette).on_click(cx.listener(
-                        |this, _, window, cx| {
+                    .child(link_button("sources-show-all".into(), "Show all".into(), &palette).focus_ring().on_click(
+                        cx.listener(|this, _, window, cx| {
                             this.docs.filter.update(cx, |s, cx| s.set_value("", window, cx));
                             this.docs.status_filter = StatusFilter::All;
                             cx.notify();
-                        },
-                    ))),
+                        }),
+                    )),
             );
         }
         list.into_any_element()
@@ -1679,6 +1689,7 @@ impl CowriterApp {
             .when(is_selected, |this| this.bg(palette.active))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover))
+            .focus_ring()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let next = if this.docs.selected == Some(id) { None } else { Some(id) };
                 this.select_source(next, cx);
@@ -1751,17 +1762,18 @@ impl CowriterApp {
             .gap(r(8.))
             .child(
                 button("source-open", "Open original", ButtonKind::Secondary, false, &palette)
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.open_original(id, cx))),
             )
             .when(can_read_again, |this| {
                 let disabled = busy || still_flattened;
                 let doc = document.clone();
-                this.child(
-                    button("source-reread", "Read again", ButtonKind::Secondary, disabled, &palette)
-                        .when(!disabled, |this| {
-                            this.on_click(cx.listener(move |this, _, _, cx| this.reindex_document(&doc, cx)))
-                        }),
-                )
+                this.child(button("source-reread", "Read again", ButtonKind::Secondary, disabled, &palette).when(
+                    !disabled,
+                    |this| {
+                        this.focus_ring().on_click(cx.listener(move |this, _, _, cx| this.reindex_document(&doc, cx)))
+                    },
+                ))
             })
             .map(|this| {
                 if self.docs.confirming_delete {
@@ -1772,21 +1784,22 @@ impl CowriterApp {
                             .text_color(palette.text_2)
                             .child("Delete this source? You can undo for a few seconds."),
                     )
-                    .child(button("source-keep", "Keep", ButtonKind::Secondary, false, &palette).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(button("source-keep", "Keep", ButtonKind::Secondary, false, &palette).focus_ring().on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.docs.confirming_delete = false;
                             cx.notify();
-                        },
-                    )))
+                        }),
+                    ))
                     .child(
                         button("source-delete-confirm", "Delete", ButtonKind::Danger, false, &palette)
+                            .focus_ring()
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_document(doc.clone(), cx))),
                     )
                 } else {
                     this.child(button("source-delete", "Delete", ButtonKind::Danger, busy, &palette).when(
                         !busy,
                         |this| {
-                            this.on_click(cx.listener(|this, _, _, cx| {
+                            this.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                                 this.docs.confirming_delete = true;
                                 cx.notify();
                             }))
@@ -1814,12 +1827,12 @@ impl CowriterApp {
                             if disabled {
                                 this.opacity(0.5).tooltip(Tip::text("Available once the source has been read").build())
                             } else {
-                                this.cursor_pointer().hover(move |s| s.text_color(palette.text)).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                this.cursor_pointer().hover(move |s| s.text_color(palette.text)).focus_ring().on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         this.docs.tab = tab;
                                         cx.notify();
-                                    },
-                                ))
+                                    }),
+                                )
                             }
                         })
                         .child(label)
@@ -1883,7 +1896,7 @@ impl CowriterApp {
                             .cursor_pointer()
                             .hover(move |s| s.bg(palette.hover).text_color(palette.text))
                             .tooltip(Tip::text("Close").keys(&["Esc"]).build())
-                            .on_click(cx.listener(|this, _, _, cx| this.select_source(None, cx)))
+                            .focus_ring().on_click(cx.listener(|this, _, _, cx| this.select_source(None, cx)))
                             .child(icon("close").size(15.)),
                     ),
             )
@@ -1896,6 +1909,11 @@ impl CowriterApp {
             .when_some(self.docs.open_error.clone(), |this, e| this.child(div().text_color(palette.danger).child(e)))
             .child(tabs)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            // `source-preview-in`: it slides in from the right.
+            .relative()
+            .with_animation(("source-preview-in", id as usize), crate::motion::EASE_OUT_EXPO.animation(160), |preview, t| {
+                preview.left(px(14. * (1. - t)))
+            })
             .into_any_element()
     }
 
@@ -1922,7 +1940,16 @@ impl CowriterApp {
             color: palette.text,
             block_gap: 12.,
         };
-        let marked = self.docs.marked.map(|(page, _)| page);
+        // `source-page-mark`: the page lights up, then fades out over 2.4 s.
+        let marked = self.docs.marked.map(|(page, at)| {
+            let alpha = if cx.reduce_motion() {
+                0.14
+            } else {
+                window.request_animation_frame();
+                0.16 * (1. - crate::motion::EASE_OUT_EXPO.at(at.elapsed().as_secs_f32() / MARK_PAGE.as_secs_f32()))
+            };
+            (page, alpha)
+        });
         div()
             .flex_1()
             .min_h_0()
@@ -1950,7 +1977,7 @@ impl CowriterApp {
                     .overflow_y_scroll()
                     .track_scroll(&self.docs.pages_scroll)
                     .children(pages.iter().map(|page| {
-                        let is_marked = marked == Some(page.number);
+                        let mark = marked.filter(|(number, _)| *number == page.number).map(|(_, alpha)| alpha);
                         div()
                             .flex()
                             .flex_col()
@@ -1958,7 +1985,7 @@ impl CowriterApp {
                             .p(r(10.))
                             .mb(r(10.))
                             .rounded(r(10.))
-                            .when(is_marked, |this| this.bg(fade(palette.accent, 0.14)))
+                            .when_some(mark, |this, alpha| this.bg(fade(palette.accent, alpha)))
                             .when(paged, |this| {
                                 this.child(
                                     div()
@@ -2018,7 +2045,9 @@ impl CowriterApp {
                             disabled,
                             &palette,
                         )
-                        .when(!disabled, |this| this.on_click(cx.listener(|this, _, _, cx| this.search_document(cx)))),
+                        .when(!disabled, |this| {
+                            this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.search_document(cx)))
+                        }),
                     ),
             )
             .child(
@@ -2061,6 +2090,7 @@ impl CowriterApp {
                                         &palette,
                                     )
                                     .tooltip(Tip::text("Show in pages").build())
+                                    .focus_ring()
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.docs.jump = Some(page);
@@ -2193,6 +2223,7 @@ impl CowriterApp {
                                 .relative()
                                 .child(
                                     dropdown_button("source-language", language_label, &palette)
+                                        .focus_ring()
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Language, cx))),
                                 )
                                 .when(self.docs.menu == Some(Menu::Language), |this| {
@@ -2212,12 +2243,13 @@ impl CowriterApp {
                     .child(
                         button("source-save", save_label, ButtonKind::Primary, save_disabled, &palette)
                             .when(!save_disabled, |this| {
-                                this.on_click(cx.listener(|this, _, _, cx| this.save_details(cx)))
+                                this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.save_details(cx)))
                             }),
                     )
                     .when(changed, |this| {
                         this.child(
                             button("source-undo-changes", "Undo changes", ButtonKind::Secondary, false, &palette)
+                                .focus_ring()
                                 .on_click(cx.listener(|this, _, window, cx| this.reset_details(window, cx))),
                         )
                     })
@@ -2274,7 +2306,7 @@ impl CowriterApp {
                         .cursor_pointer()
                         .hover(move |s| s.bg(palette.hover))
                         .tooltip(Tip::text("Copy the install command").build())
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .focus_ring().on_click(cx.listener(move |_, _, _, cx| {
                             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(to_copy.clone()))
                         }))
                         .child(icon("copy").size(13.)),

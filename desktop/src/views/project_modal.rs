@@ -15,6 +15,7 @@ use crate::api::{CreateProjectInput, ProjectSettings, ProjectSettingsSuggestion,
 use crate::app::CowriterApp;
 use crate::instructions::{self as rules, MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_TITLE_LENGTH, SettingField};
 use crate::theme::{Palette, PaletteExt, RADIUS_LG, mono_font};
+use crate::ui::FocusRing as _;
 use crate::ui::{fade, icon, r};
 use crate::views::controls::character_count;
 use crate::views::instructions::SettingsForm;
@@ -375,11 +376,12 @@ impl CowriterApp {
                     .rounded(r(7.))
                     .text_color(palette.text_3)
                     .when(!submitting, |this| {
-                        this.cursor_pointer().hover(move |s| s.bg(palette.hover).text_color(palette.text)).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        this.cursor_pointer()
+                            .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                            .focus_ring()
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.dismiss_new_project(cx);
-                            }),
-                        )
+                            }))
                     })
                     .child(icon("close").size(16.)),
             );
@@ -453,7 +455,7 @@ impl CowriterApp {
                             busy || selecting,
                         )
                         .when(!busy && !selecting, |this| {
-                            this.on_click(cx.listener(|this, _, _, cx| this.choose_project_folder(cx)))
+                            this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.choose_project_folder(cx)))
                         }),
                     ),
             )
@@ -525,7 +527,7 @@ impl CowriterApp {
                             !can_fill || rules::is_over_limit(&brief, MAX_BRIEF_LENGTH),
                         )
                         .when(can_fill && !rules::is_over_limit(&brief, MAX_BRIEF_LENGTH), |this| {
-                            this.on_click(cx.listener(|this, _, _, cx| this.fill_with_ai(cx)))
+                            this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.fill_with_ai(cx)))
                         }),
                     )
                     .when_some(fill_hint.map(str::to_owned).or(note), |this, text| {
@@ -551,7 +553,7 @@ impl CowriterApp {
                     .h(r(36.))
                     .px(r(14.))
                     .when(!submitting, |this| {
-                        this.on_click(cx.listener(|this, _, _, cx| {
+                        this.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                             this.dismiss_new_project(cx);
                         }))
                     }),
@@ -567,7 +569,7 @@ impl CowriterApp {
                 .h(r(36.))
                 .px(r(14.))
                 .when(can_continue, |this| {
-                    this.on_click(cx.listener(|this, _, window, cx| this.create_project(window, cx)))
+                    this.focus_ring().on_click(cx.listener(|this, _, window, cx| this.create_project(window, cx)))
                 }),
             );
 

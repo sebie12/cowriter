@@ -20,6 +20,7 @@ use crate::prefs::Prefs;
 use crate::theme::{self, PaletteExt, SIDEBAR_AUTO_COLLAPSE_WIDTH, UI_FONT};
 use crate::ui::r;
 use crate::ui::window_frame::WindowControls;
+use crate::ui::{Step, step_focus};
 use crate::views::project_views::{ProjectView, TabStatus};
 use crate::views::settings::SettingsDialog;
 
@@ -66,6 +67,8 @@ pub struct SidebarState {
     pub was_narrow: Option<bool>,
     pub switcher_open: bool,
     pub help_open: bool,
+    /// When the sidebar was last collapsed or expanded: its width follows for 160 ms.
+    pub toggled: Option<std::time::Instant>,
 }
 
 pub struct CowriterApp {
@@ -92,6 +95,15 @@ pub struct CowriterApp {
     pub memories: crate::views::memories::MemoriesState,
     pub instructions: crate::views::instructions::InstructionsState,
     pub work: crate::views::work::WorkState,
+    /// When the start screen last opened: its quill draws itself from then.
+    pub landing_opened: Option<std::time::Instant>,
+    /// Focus for whichever menu is open (`views::sidebar::menu_panel`).
+    pub menu_focus: gpui_kit::FocusHandle,
+    /// The start screen's project list, a tab group the arrow keys move within.
+    pub list_focus: gpui_kit::FocusHandle,
+    /// Whether a menu was open last frame, and what had focus before it opened.
+    menu_was_open: bool,
+    menu_return: Option<gpui_kit::FocusHandle>,
     /// The confirm dialog that is open, if any.
     pub confirm: Option<crate::views::instructions::ConfirmKind>,
     _subscriptions: Vec<Subscription>,
@@ -101,6 +113,13 @@ impl CowriterApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs_path = Prefs::default_path();
         let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
+        // A custom theme that can't be read shows the system's look; Appearance says why.
+        let custom = match &prefs.theme {
+            theme::ThemeChoice::Custom(name) => crate::custom_theme::load(name).ok(),
+            _ => None,
+        };
+        cx.set_global(theme::ChosenTheme { choice: prefs.theme.clone(), custom });
+        theme::sync_appearance(window, cx);
         let landing_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| theme::sync_appearance(window, cx)),
@@ -159,6 +178,12 @@ impl CowriterApp {
             memories: crate::views::memories::MemoriesState::new(window, cx),
             instructions: crate::views::instructions::InstructionsState::new(window, cx),
             work: crate::views::work::WorkState::default(),
+            landing_opened: None,
+            // Not a Tab stop itself: focus moves from it to the menu's first item.
+            menu_focus: cx.focus_handle().tab_stop(false),
+            list_focus: cx.focus_handle().tab_stop(false),
+            menu_was_open: false,
+            menu_return: None,
             confirm: None,
             _subscriptions: subscriptions,
         };
@@ -492,6 +517,7 @@ impl CowriterApp {
             self.prefs.sidebar_collapsed = !collapsed;
             self.save_prefs();
         }
+        self.sidebar.toggled = Some(std::time::Instant::now());
         cx.notify();
     }
 
@@ -536,6 +562,30 @@ impl CowriterApp {
         cx.notify();
     }
 
+    pub fn theme_choice(&self) -> &theme::ThemeChoice {
+        &self.prefs.theme
+    }
+
+    /// Switches the theme and remembers it. A custom theme is read first: one
+    /// that can't be read is not chosen, and the reason comes back.
+    pub fn set_theme(
+        &mut self,
+        choice: theme::ThemeChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let custom = match &choice {
+            theme::ThemeChoice::Custom(name) => Some(crate::custom_theme::load(name)?),
+            _ => None,
+        };
+        self.prefs.theme = choice.clone();
+        self.save_prefs();
+        cx.set_global(theme::ChosenTheme { choice, custom });
+        theme::sync_appearance(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
     fn zoom(&mut self, direction: i8, cx: &mut Context<Self>) {
         self.prefs.zoom = Prefs::zoom_step(self.prefs.zoom, direction);
         self.save_prefs();
@@ -573,6 +623,48 @@ impl CowriterApp {
             return;
         }
         cx.notify();
+    }
+
+    fn any_menu_open(&self) -> bool {
+        self.sidebar.switcher_open
+            || self.sidebar.help_open
+            || self.instructions.menu_open()
+            || self.work.menu_open()
+            || self.docs_menu_open()
+    }
+
+    fn close_menus(&mut self) {
+        self.sidebar.switcher_open = false;
+        self.sidebar.help_open = false;
+        self.instructions.close_menu();
+        self.work.close_menu();
+        self.close_docs_menu();
+    }
+
+    /// A menu that opens takes focus, on its first item; one that closes gives
+    /// it back to the control that opened it (`ui/Popover.tsx`).
+    fn sync_menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.any_menu_open();
+        if open == self.menu_was_open {
+            return;
+        }
+        self.menu_was_open = open;
+        if open {
+            self.menu_return = window.focused(cx);
+            let menu = self.menu_focus.clone();
+            window.focus(&menu, cx);
+            // The items are tab stops once this frame is drawn.
+            cx.defer_in(window, move |_, window, cx| {
+                if menu.is_focused(window) {
+                    window.focus_next(cx);
+                }
+            });
+        } else if let Some(previous) = self.menu_return.take() {
+            // Only when focus was in the menu: an item may have focused something else.
+            if window.focused(cx).is_none() || self.menu_focus.contains_focused(window, cx) {
+                window.focus(&previous, cx);
+            }
+        }
     }
 
     fn register_actions(&self, root: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -649,6 +741,30 @@ impl CowriterApp {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
+            .on_action(
+                cx.listener(|this, _: &MenuNext, window, cx| {
+                    step_focus(&this.menu_focus, Step::Next, true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &MenuPrev, window, cx| {
+                    step_focus(&this.menu_focus, Step::Prev, true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MenuFirst, window, cx| {
+                step_focus(&this.menu_focus, Step::First, true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MenuLast, window, cx| {
+                    step_focus(&this.menu_focus, Step::Last, true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MenuLeave, _, cx| {
+                this.close_menus();
+                cx.notify();
+            }))
     }
 }
 
@@ -660,14 +776,17 @@ impl Render for CowriterApp {
         if std::mem::take(&mut self.restore_focus) {
             window.focus(&self.focus, cx);
         }
+        self.sync_menu_focus(window, cx);
         // The open project's sources load whatever the tab: the sidebar and chat cards use them.
         if self.docs.project_id() != self.selected.as_deref() {
             self.load_documents(window, cx);
         }
         let palette = *cx.palette();
         let body = if self.selected_project().is_some() {
+            self.landing_opened = None;
             div().size_full().flex().child(self.render_sidebar(window, cx)).child(self.render_workspace(window, cx))
         } else {
+            self.landing_opened.get_or_insert_with(std::time::Instant::now);
             div().size_full().flex().child(self.render_landing(window, cx))
         };
 
