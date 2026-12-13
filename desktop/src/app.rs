@@ -1,146 +1,519 @@
-//! The window's root view. For now (phase 0 of the GPUI port) it draws the
-//! frame and checks the backend connection; the landing screen, sidebar and
-//! tabs replace the body in the next phases.
+//! The window's root view: app-wide state (projects, the chat model, the
+//! open project and tab, the sidebar) and the shortcuts, ported from the web
+//! app's `App.tsx`. The screens render in `views/`.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::window_border;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
+    Render, Styled, Subscription, Task, Window, div, px,
 };
 
-use crate::api::{ApiError, Client, Project};
-use crate::theme::{self, PaletteExt, RADIUS_CONTROL, UI_FONT, WORDMARK_FONT};
-use crate::ui::window_frame::{WindowControls, on_drag_press};
+use crate::actions::*;
+use crate::api::{ApiError, Client, Project, ProjectUpdate, ProviderConnection, ProviderModel, SupportedProvider};
+use crate::chat_model::{self, ModelSummary};
+use crate::prefs::Prefs;
+use crate::theme::{self, PaletteExt, SIDEBAR_AUTO_COLLAPSE_WIDTH, UI_FONT};
+use crate::ui::r;
+use crate::ui::window_frame::WindowControls;
+use crate::views::project_views::{ProjectView, TabStatus};
 
-enum Connection {
-    Checking,
-    Connected(Vec<Project>),
-    Failed(ApiError),
+/// Loading state of the project list. The server may not be up yet (the app
+/// doesn't start it), so an unreachable server is retried on its own.
+pub struct ProjectsState {
+    pub items: Vec<Project>,
+    pub loading: bool,
+    pub error: Option<ApiError>,
+    pub retrying: bool,
+    attempt: u32,
+    _retry: Option<Task<()>>,
+}
+
+impl ProjectsState {
+    pub fn server_down(&self) -> bool {
+        self.error.as_ref().is_some_and(ApiError::is_unreachable)
+    }
+}
+
+/// Providers, connections and the active connection's models.
+#[derive(Default)]
+pub struct ModelState {
+    pub providers: Vec<SupportedProvider>,
+    pub connections: Vec<ProviderConnection>,
+    pub providers_loading: bool,
+    pub providers_error: Option<String>,
+    /// The connection whose models are loaded.
+    pub models_connection: Option<i64>,
+    pub models: Vec<ProviderModel>,
+    pub models_loading: bool,
+    pub models_error: Option<String>,
+    /// Remembered so a replaced connection keeps the same provider in use.
+    last_provider: Option<String>,
+}
+
+/// A screen that isn't in the native app yet (Settings, New project).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingScreen {
+    Settings,
+    NewProject,
+}
+
+#[derive(Default)]
+pub struct SidebarState {
+    /// The user's choice while the window is narrow; reset when the width
+    /// class changes, so wide windows fall back to the remembered choice.
+    pub narrow_choice: Option<bool>,
+    pub was_narrow: Option<bool>,
+    pub switcher_open: bool,
+    pub help_open: bool,
 }
 
 pub struct CowriterApp {
-    client: Client,
-    connection: Connection,
-    _appearance: Subscription,
+    pub client: Client,
+    prefs: Prefs,
+    prefs_path: Option<PathBuf>,
+    pub projects: ProjectsState,
+    pub models: ModelState,
+    pub selected: Option<String>,
+    pub active_view: ProjectView,
+    pub sidebar: SidebarState,
+    pub pending_screen: Option<PendingScreen>,
+    /// The error banner.
+    pub error: Option<String>,
+    pub landing_filter: Entity<InputState>,
+    pub focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl CowriterApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            theme::sync_appearance(window, cx);
-        });
-        let mut app = Self { client: Client::from_env(), connection: Connection::Checking, _appearance: appearance };
+        let prefs_path = Prefs::default_path();
+        let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
+        let landing_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let subscriptions = vec![
+            cx.observe_window_appearance(window, |_, window, cx| theme::sync_appearance(window, cx)),
+            cx.subscribe_in(&landing_filter, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    if let Some(first) = this.filtered_projects(cx).first() {
+                        let id = first.id.clone();
+                        this.select_project(id, cx);
+                    }
+                }
+                _ => {}
+            }),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut app = Self {
+            client: Client::from_env(),
+            prefs,
+            prefs_path,
+            projects: ProjectsState {
+                items: Vec::new(),
+                loading: true,
+                error: None,
+                retrying: false,
+                attempt: 0,
+                _retry: None,
+            },
+            models: ModelState::default(),
+            selected: None,
+            active_view: ProjectView::Work,
+            sidebar: SidebarState::default(),
+            pending_screen: None,
+            error: None,
+            landing_filter,
+            focus,
+            _subscriptions: subscriptions,
+        };
         app.load_projects(cx);
+        app.load_providers(cx);
         app
     }
 
+    fn save_prefs(&self) {
+        if let Some(path) = &self.prefs_path {
+            self.prefs.save(path);
+        }
+    }
+
+    // Projects
+
     fn load_projects(&mut self, cx: &mut Context<Self>) {
-        self.connection = Connection::Checking;
-        cx.notify();
+        self.projects._retry = None;
         let client = self.client.clone();
         let task = cx.background_executor().spawn(async move { client.list_projects() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            this.update(cx, |this, cx| this.finish_loading_projects(result, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn finish_loading_projects(&mut self, result: Result<Vec<Project>, ApiError>, cx: &mut Context<Self>) {
+        let state = &mut self.projects;
+        state.loading = false;
+        state.retrying = false;
+        match result {
+            Ok(items) => {
+                state.items = items;
+                state.error = None;
+                state.attempt = 0;
+                // The server may have just come up: providers too.
+                if self.models.providers_error.is_some() {
+                    self.load_providers(cx);
+                }
+            }
+            Err(error) => {
+                let unreachable = error.is_unreachable();
+                state.error = Some(error);
+                if unreachable {
+                    // Check again on its own: 2 s, 4 s, 8 s, then every 15 s.
+                    let delay = Duration::from_millis((2000u64 << state.attempt.min(3)).min(15_000));
+                    state.attempt += 1;
+                    let timer = cx.background_executor().timer(delay);
+                    state._retry = Some(cx.spawn(async move |this, cx| {
+                        timer.await;
+                        this.update(cx, |this, cx| this.load_projects(cx)).ok();
+                    }));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn retry_projects(&mut self, cx: &mut Context<Self>) {
+        self.projects.retrying = true;
+        cx.notify();
+        self.load_projects(cx);
+    }
+
+    pub fn selected_project(&self) -> Option<&Project> {
+        let id = self.selected.as_ref()?;
+        self.projects.items.iter().find(|project| &project.id == id)
+    }
+
+    /// Projects matching the landing filter.
+    pub fn filtered_projects(&self, cx: &gpui_kit::App) -> Vec<&Project> {
+        let query = self.landing_filter.read(cx).value().trim().to_lowercase();
+        self.projects
+            .items
+            .iter()
+            .filter(|project| query.is_empty() || project.title.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    pub fn select_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.selected = Some(project_id.clone());
+        // Each project opens on the Work view.
+        self.active_view = ProjectView::Work;
+        self.pending_screen = None;
+        self.sidebar.switcher_open = false;
+        self.sidebar.help_open = false;
+        self.error = None;
+        cx.notify();
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.open_project(&project_id) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("Could not update the project's last-opened time: {error}"));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn show_all_projects(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.sidebar.switcher_open = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    pub fn replace_project(&mut self, project: Project, cx: &mut Context<Self>) {
+        if let Some(slot) = self.projects.items.iter_mut().find(|item| item.id == project.id) {
+            *slot = project;
+        }
+        cx.notify();
+    }
+
+    /// Asks for the missing folder's new location and saves it.
+    pub fn locate_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(project_id) = self.selected.clone() else { return };
+        self.sidebar.switcher_open = false;
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose a folder for this project".into()),
+        });
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            let update = ProjectUpdate { path: Some(folder.to_string_lossy().into_owned()), ..Default::default() };
+            let result = cx.background_spawn(async move { client.update_project(&project_id, &update) }).await;
+            this.update(cx, |this, cx| match result {
+                Ok(project) => this.replace_project(project, cx),
+                Err(error) => {
+                    this.error = Some(format!("Could not change the project's folder: {error}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // Chat model
+
+    fn load_providers(&mut self, cx: &mut Context<Self>) {
+        self.models.providers_loading = true;
+        let client = self.client.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { Ok::<_, ApiError>((client.list_providers()?, client.list_provider_connections()?)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
             this.update(cx, |this, cx| {
-                this.connection = match result {
-                    Ok(projects) => Connection::Connected(projects),
-                    Err(error) => Connection::Failed(error),
-                };
+                this.models.providers_loading = false;
+                match result {
+                    Ok((providers, connections)) => {
+                        this.models.providers = providers;
+                        this.models.connections = connections;
+                        this.models.providers_error = None;
+                        this.reconcile_connection(cx);
+                    }
+                    Err(error) => this.models.providers_error = Some(error.to_string()),
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
     }
+
+    /// Picks the active connection and loads its models when it changed.
+    fn reconcile_connection(&mut self, cx: &mut Context<Self>) {
+        let connected = chat_model::chat_connections(&self.models.providers, &self.models.connections);
+        let chosen = chat_model::choose_connection(
+            self.prefs.active_connection_id,
+            &connected,
+            self.models.last_provider.as_deref(),
+        );
+        if chosen != self.prefs.active_connection_id {
+            self.prefs.active_connection_id = chosen;
+            self.save_prefs();
+        }
+        match chosen {
+            Some(id) if self.models.models_connection != Some(id) => self.load_models(id, cx),
+            Some(_) => {}
+            None => {
+                self.models.models.clear();
+                self.models.models_connection = None;
+            }
+        }
+    }
+
+    fn load_models(&mut self, connection_id: i64, cx: &mut Context<Self>) {
+        self.models.models.clear();
+        self.models.models_connection = None;
+        self.models.models_loading = true;
+        self.models.models_error = None;
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.list_models(connection_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                // A newer choice of connection makes this answer stale.
+                if this.prefs.active_connection_id != Some(connection_id) {
+                    return;
+                }
+                this.models.models_loading = false;
+                match result {
+                    Ok(models) => {
+                        let key = connection_id.to_string();
+                        let saved = this.prefs.model_by_connection_id.get(&key).map(String::as_str);
+                        if let Some(model) = chat_model::choose_model(&models, saved) {
+                            this.prefs.model_by_connection_id.insert(key, model);
+                            this.save_prefs();
+                        }
+                        this.models.models = models;
+                        this.models.models_connection = Some(connection_id);
+                    }
+                    Err(error) => this.models.models_error = Some(error.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn active_connection(&self) -> Option<&ProviderConnection> {
+        let id = self.prefs.active_connection_id?;
+        self.models.connections.iter().find(|connection| connection.id == id)
+    }
+
+    /// The chosen model, once its connection's models are loaded.
+    pub fn model_summary(&self) -> Option<ModelSummary> {
+        let connection = self.active_connection()?;
+        if self.models.models_connection != Some(connection.id) {
+            return None;
+        }
+        let model_id = self.prefs.model_by_connection_id.get(&connection.id.to_string())?;
+        self.models
+            .models
+            .iter()
+            .any(|model| &model.id == model_id)
+            .then(|| ModelSummary::new(connection, model_id, &self.models.models))
+    }
+
+    pub fn model_loading(&self) -> bool {
+        self.models.providers_loading || self.models.models_loading
+    }
+
+    // Sidebar, tabs and screens
+
+    /// Below 900px the sidebar collapses until the user opens it again.
+    pub fn sidebar_collapsed(&mut self, window: &Window) -> bool {
+        let narrow = window.viewport_size().width < SIDEBAR_AUTO_COLLAPSE_WIDTH;
+        if self.sidebar.was_narrow != Some(narrow) {
+            self.sidebar.was_narrow = Some(narrow);
+            self.sidebar.narrow_choice = None;
+        }
+        if narrow { self.sidebar.narrow_choice.unwrap_or(true) } else { self.prefs.sidebar_collapsed }
+    }
+
+    pub fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let collapsed = self.sidebar_collapsed(window);
+        if self.sidebar.was_narrow == Some(true) {
+            self.sidebar.narrow_choice = Some(!collapsed);
+        } else {
+            self.prefs.sidebar_collapsed = !collapsed;
+            self.save_prefs();
+        }
+        cx.notify();
+    }
+
+    pub fn select_view(&mut self, view: ProjectView, cx: &mut Context<Self>) {
+        self.active_view = view;
+        cx.notify();
+    }
+
+    /// Live work behind each tab. Filled in as the tabs are ported.
+    pub fn tab_status(&self, _view: ProjectView) -> Option<TabStatus> {
+        None
+    }
+
+    pub fn open_screen(&mut self, screen: PendingScreen, cx: &mut Context<Self>) {
+        self.pending_screen = Some(screen);
+        self.sidebar.switcher_open = false;
+        self.sidebar.help_open = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn zoom(&mut self, direction: i8, cx: &mut Context<Self>) {
+        self.prefs.zoom = Prefs::zoom_step(self.prefs.zoom, direction);
+        self.save_prefs();
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.switcher_open || self.sidebar.help_open {
+            self.sidebar.switcher_open = false;
+            self.sidebar.help_open = false;
+        } else if self.pending_screen.is_some() {
+            self.pending_screen = None;
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+
+    fn register_actions(&self, root: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
+        // Shortcuts that open screens work on the start screen too, but not
+        // while a dialog is open; tab shortcuts need an open project.
+        let in_project = |this: &Self| this.selected.is_some() && this.pending_screen.is_none();
+        root.key_context(ROOT_CONTEXT)
+            .on_action(cx.listener(|this, _: &NewProject, _, cx| {
+                if this.pending_screen.is_none() {
+                    this.open_screen(PendingScreen::NewProject, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                if this.pending_screen.is_none() {
+                    this.open_screen(PendingScreen::Settings, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &ToggleSidebar, window, cx| {
+                if in_project(this) {
+                    this.toggle_sidebar(window, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &ShowWork, _, cx| {
+                if in_project(this) {
+                    this.select_view(ProjectView::Work, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &ShowDocuments, _, cx| {
+                if in_project(this) {
+                    this.select_view(ProjectView::Documents, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &ShowChat, _, cx| {
+                if in_project(this) {
+                    this.select_view(ProjectView::Chat, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &ShowMemories, _, cx| {
+                if in_project(this) {
+                    this.select_view(ProjectView::Memories, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &ShowInstructions, _, cx| {
+                if in_project(this) {
+                    this.select_view(ProjectView::Instructions, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+    }
 }
 
 impl Render for CowriterApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(16. * self.prefs.zoom));
         let palette = *cx.palette();
-        let status: String = match &self.connection {
-            Connection::Checking => "Connecting to Cowriter's local server…".into(),
-            Connection::Connected(projects) => match projects.len() {
-                1 => "Connected. 1 project.".into(),
-                count => format!("Connected. {count} projects."),
-            },
-            Connection::Failed(error) => error.to_string(),
+        let body = if self.selected_project().is_some() {
+            div().size_full().flex().child(self.render_sidebar(window, cx)).child(self.render_workspace(window, cx))
+        } else {
+            div().size_full().flex().child(self.render_landing(window, cx))
         };
-        let failed = matches!(self.connection, Connection::Failed(_));
 
-        let body = div()
-            .flex_1()
+        let root = div()
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
             .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(14.))
-            .child(
-                div()
-                    .font_family(WORDMARK_FONT)
-                    .text_size(px(64.))
-                    .line_height(px(64.))
-                    .text_color(palette.wordmark)
-                    .child("Cowriter"),
-            )
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .text_color(if failed { palette.danger } else { palette.text_2 })
-                    .child(status),
-            )
-            .when(failed, |this| {
-                this.child(
-                    div()
-                        .id("retry")
-                        .px(px(12.))
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .rounded(RADIUS_CONTROL)
-                        .bg(palette.accent)
-                        .text_color(palette.accent_ink)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.load_projects(cx)))
-                        .child("Try again"),
-                )
-            })
-            .when_some(
-                match &self.connection {
-                    Connection::Connected(projects) => Some(projects),
-                    _ => None,
-                },
-                |this, projects| {
-                    this.child(div().flex().flex_col().gap(px(4.)).children(projects.iter().take(6).map(|project| {
-                        div().text_size(px(13.)).text_color(palette.text_3).child(project.title.clone())
-                    })))
-                },
-            );
-
-        window_border().child(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(palette.bg)
-                .text_color(palette.text)
-                .font_family(UI_FONT)
-                .text_size(px(13.))
-                // The landing screen has no header: an invisible strip along
-                // the top drags the window (`.window-drag-strip`).
-                .child(
-                    div()
-                        .id("drag-strip")
-                        .h(px(40.))
-                        .w_full()
-                        .flex_none()
-                        .on_mouse_down(MouseButton::Left, on_drag_press),
-                )
-                .child(body)
-                .child(WindowControls::new()),
-        )
+            .bg(palette.bg)
+            .text_color(palette.text)
+            .font_family(UI_FONT)
+            .text_size(r(13.))
+            .child(body)
+            .child(WindowControls::new())
+            .when_some(self.pending_screen, |this, screen| this.child(self.render_pending_screen(screen, cx)));
+        window_border().child(self.register_actions(root, cx))
     }
 }

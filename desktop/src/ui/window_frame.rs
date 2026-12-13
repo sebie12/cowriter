@@ -5,11 +5,11 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Decorations, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    RenderOnce, StatefulInteractiveElement, Styled, Window, div, px,
+    RenderOnce, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::theme::{PaletteExt, RADIUS_CONTROL};
-use crate::ui::icon;
+use crate::ui::{icon, r};
 
 /// Starts a window move on a left press, or toggles maximize on a double
 /// click. Attach to header areas that aren't controls.
@@ -85,11 +85,11 @@ impl RenderOnce for WindowControls {
             };
             div()
                 .id(id)
-                .size(px(32.))
+                .size(r(32.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(RADIUS_CONTROL)
+                .rounded(r(RADIUS_CONTROL))
                 .text_color(palette.text_2)
                 .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -107,7 +107,7 @@ impl RenderOnce for WindowControls {
                         },
                     }
                 })
-                .child(icon(glyph).size(px(10.)))
+                .child(icon(glyph).size(10.))
         };
 
         div()
@@ -115,11 +115,11 @@ impl RenderOnce for WindowControls {
             .absolute()
             .top_0()
             .right_0()
-            .h(px(48.))
-            .px(px(8.))
+            .h(r(48.))
+            .px(r(8.))
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(r(2.))
             .child(button(Control::Minimize, "window-minimize"))
             .child(button(Control::Maximize, if maximized { "window-restore" } else { "window-maximize" }))
             .child(button(Control::Close, "window-close"))
