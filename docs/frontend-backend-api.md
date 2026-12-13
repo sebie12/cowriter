@@ -1,27 +1,16 @@
-# Cowriter frontend backend API
+# Cowriter backend API
 
 ## Scope
 
-The active Cowriter frontend is a standalone React/Vite application. It does not boot the DeepSeek Harness client module system and does not import Cordis, generated RPC clients, Harness session objects, or Harness runtime packages.
+The client of this API is the native desktop app in `desktop/` (GPUI). Its HTTP client lives in `desktop/src/api/`: `client.rs` calls every route below with blocking `ureq` on GPUI's background executor and reads the NDJSON chat stream, `normalize.rs` validates responses and maps the snake_case wire fields to the app's types, and `multipart.rs` builds upload bodies. Views contain no transport code.
 
-The runtime path is:
+The React/Vite UI (`frontend/`) and Tauri shell (`src-tauri/`) that this contract was first written for were removed once the desktop app matched them; they remain in git history. Where this document says "the frontend", it means the desktop app.
 
-```text
-React components
-  -> CowriterApi interface
-  -> HTTP Cowriter API adapter
-  -> existing Flask backend
-```
-
-`frontend/src/services/backend/types.ts` is the UI-facing interface. `frontend/src/services/backend/cowriterApi.ts` implements it, validates backend responses, and translates snake_case wire fields into frontend types. `frontend/src/services/backend/http.ts` is the only module that knows the API base URL or calls `fetch`.
-
-The visible application frame is a standalone Cowriter adaptation of the MIT-licensed DeepSeek Harness presentation layer. It ports the frame/sidebar geometry, workspace session rows, conversation skeleton and message layout, empty-session hero, composer, hierarchical model selector, settings shell, icons, and theme tokens from the Harness `ui-layout`, `ui-sidebar`, `ui-workspace`, `ui-conversation`, `ui-model-selection`, `ui-settings-general`, `ui-primitives`, and `ui-theme` packages. The port retains Cowriter's logo, SN Pro interface font, and Atkinson Hyperlegible conversation font. Harness Cordis services, slots, stores, RPC types, sessions, tools, and coding-agent controls are not part of the port.
-
-The default base URL is `http://127.0.0.1:5000`. `VITE_API_BASE_URL` overrides it.
+The default base URL is `http://127.0.0.1:5000`. `COWRITER_API_BASE_URL` overrides it.
 
 ## Required API
 
-These are the backend routes called by the retained frontend. All application routes use the `/api` prefix.
+These are the backend routes the desktop app calls. All application routes use the `/api` prefix.
 
 Project selection records its last-opened time with `POST /api/projects/:projectId/open` (no request body). Tool-call history is available at `GET /api/conversations/:conversationId/tool-calls`. Provider connections are created or reconnected only through `POST /api/providers/:providerId/connect`; direct `POST /api/provider-connections/` is not supported. There is one connection per provider: when connecting creates a new one (a new API key has a new fingerprint, so a new `account_id`), the provider's other connections are removed with their keyring credentials, and projects that used them for document search move to the new one. `DELETE /api/provider-connections/:connectionId` (Settings → Disconnect) removes a connection and its keyring credentials; projects that searched documents with it lose their embedding model (`ON DELETE SET NULL`). 404 when it doesn't exist.
 
@@ -64,7 +53,7 @@ Response: `application/x-ndjson`. Each event is one JSON object followed by a ne
 {"type":"done"}
 ```
 
-During tool-enabled turns, each state change of a tool call is emitted as a `tool_call` event carrying the persisted record, as it happens (the tool loop waits for each event to be sent before its next provider call). Status moves `pending` → `running` → `completed` or `failed`, and the frontend replaces the previous state by `id`. `provider` and `model` name the model that asked for the call (`null` on calls recorded before they were tracked). Tool calls are not drawn in the conversation: while one runs, the chat shows a phrase for it (`components/conversation/toolActivity.ts`), and their details are listed in the chat statistics panel. Completed `find_in_documents` and `search_documents` calls (`output_data.results[]`: `filename`, `pages`, `kind`, `text`, optional `note`) and `read_document` calls (`filename`, `page`, `content`, `truncated`) are shown as source cards, folded under the reply that follows them: each result's markdown `text` is rendered with its tables and TeX math, so these output fields are part of the contract.
+During tool-enabled turns, each state change of a tool call is emitted as a `tool_call` event carrying the persisted record, as it happens (the tool loop waits for each event to be sent before its next provider call). Status moves `pending` → `running` → `completed` or `failed`, and the frontend replaces the previous state by `id`. `provider` and `model` name the model that asked for the call (`null` on calls recorded before they were tracked). Tool calls are not drawn in the conversation: while one runs, the chat shows a phrase for it (`desktop/src/conversation.rs`), and their details are listed in the chat statistics panel. Completed `find_in_documents` and `search_documents` calls (`output_data.results[]`: `filename`, `pages`, `kind`, `text`, optional `note`) and `read_document` calls (`filename`, `page`, `content`, `truncated`) are shown as source cards, folded under the reply that follows them: each result's markdown `text` is rendered with its tables and TeX math, so these output fields are part of the contract.
 
 ```json
 {"type":"tool_call","tool_call":{"id":7,"conversation_id":3,"provider_call_id":"call_abc","tool_name":"read_file","input_data":{"path":"main.tex"},"output_data":null,"status":"running","error":null,"provider":"ollama","model":"qwen3.5:4b","created_at":"2026-09-19T10:00:00Z","completed_at":null}}
@@ -605,7 +594,7 @@ GET /api/providers/:providerId/oauth/callback
 
 Purpose: receive the external provider redirect, exchange the authorization code, and update the attempt read by the status endpoint.
 
-Used by: the external browser, not directly by React. Its URL is normally embedded in the authorization request initiated by the connect endpoint.
+Used by: the external browser, not directly by the app. Its URL is normally embedded in the authorization request initiated by the connect endpoint.
 
 Request: provider-defined query fields, including the opaque OAuth `state` and authorization `code`.
 
@@ -619,127 +608,14 @@ Replaces: the callback/credential completion portion of Harness provider onboard
 
 ## Client-Local Features
 
-The following retained features do not require backend endpoints:
+The following features do not require backend endpoints:
 
-- Listing files inside a project directory uses Tauri commands (`frontend/src/services/projectFilesystem.ts` → `src-tauri/src/main.rs`), not Flask, and is only available in the desktop app.
-- Active provider connection and per-connection model preference use `localStorage` key `cowriter.chat-preferences.v1`. The Work tab's review uses the same selection.
+- Listing files inside a project directory is done by the desktop app itself (`desktop/src/project_fs.rs`), sandboxed to the project folder, not by Flask.
+- The chosen provider connection and model, the sidebar's collapsed state, zoom and the theme are kept in the app's preferences file (`desktop/src/prefs.rs`). The Work tab's review uses the same model selection.
 - Proofreading highlights, filters, Apply and Dismiss are client state. Applying a suggestion edits the draft, and any edit to a highlighted passage removes its issue.
-- Message copy uses the browser clipboard API.
-- Stop response uses `AbortController` on the active `/api/chat` request.
+- Stop response drops the active `/api/chat` request.
 - Conversation zoom, bottom-follow, jump-to-latest, streaming status, and error/stopped presentation are client behavior.
 
-Projects and tool calls are persisted by the backend, but chat messages are not: `/api/chat` does not append user or assistant messages to the conversation, so messages exchanged after a project is created are lost on reload. No speculative message-append endpoints were added to the frontend contract.
+## History
 
-## Harness API Replacement Inventory
-
-### Replaced by the Cowriter API
-
-| Harness frontend dependency | Cowriter replacement |
-| --- | --- |
-| `session.prompt` | `POST /api/chat` |
-| `session.cancel` | Abort the active `/api/chat` request |
-| `session/event` assistant text frames | NDJSON `assistant_start`, `assistant_delta`, `assistant_end`, `tool_call`, `usage`, `done`, and `error` events |
-| `session.models`, `llm.models` | `GET /api/provider-connections/:connectionId/models` |
-| `llm.providers` and LLM adapter registry | `GET /api/providers/` |
-| Provider route/configuration state | `GET /api/provider-connections/` |
-| Provider credential/settings writes | `POST /api/providers/:providerId/connect` |
-| Credential refresh during OAuth | OAuth status and callback capability |
-
-### Replaced by ordinary React composition
-
-| Harness mechanism | Cowriter replacement |
-| --- | --- |
-| `window.__DSH_BOOT__` | Static Vite entrypoint in `frontend/src/main.tsx` |
-| `ClientModuleSystem` and dynamic client bundles | Normal ESM imports |
-| Cordis Loader and browser plugin activation | React component tree |
-| `ctx.slots.register` and slot renderer | Explicit typed component props |
-| `ctx.sessions` observable object layer | React project/message state |
-| Harness stream folding/session projection | One keyed assistant message updated from typed stream events |
-| `ctx.connection`, API proxy, gateway, and generated RPC carrier | Injected `CowriterApi` interface |
-| Harness reconnecting WebSocket streams | One Fetch request per chat response and ordinary HTTP provider reads |
-
-## Intentionally Removed Harness Capabilities
-
-These coding-agent or runtime-management features are not used by the Cowriter frontend and need no replacement endpoint.
-
-### Coding execution and repository context
-
-- Shell, bash, PowerShell, persistent terminal, subprocess, and process-tree execution.
-- Filesystem write/edit, grep/glob, diff, repository file references, and native open-path behavior. The backend does provide project-scoped read-only MCP tools for reading and listing files.
-- Workspace directory picking, directory listing/creation, and coding workspace roots.
-- Repository instructions, skills, coding deliverables, produced files, and session file mentions.
-- Sandbox, E2B, Landlock, local execution policy, and permission presets for tool execution.
-- LSP and coding-specific syntax/tool result surfaces.
-
-Original APIs removed: `host.pickDirectory`, `host.listDirectory`, `host.createDirectory`, `host.openPath`, `fileReferences.list`, `sessionReferenceResolver.candidates`, `skill.list`, and the Harness tool-call/event rendering contracts (Cowriter renders its own `tool_call` stream events).
-
-### Agent orchestration
-
-- Agent loop, system-prompt pipeline, plan mode, goal execution, retries, compaction internals, and max-token turn nodes.
-- Subagents, addressed subagent transcripts, parent/child lineage, delegation, and interruption.
-- Background jobs, workflows, workflow workers, and durable workflow-run nodes.
-- User approvals, agent questions, plan review, and RPC response correlation.
-- Dynamic Cordis package definition/execution and runtime self-modification.
-- Agent presets and per-session agent composition.
-
-Original APIs removed: all `subagent.*`, `goal.*`, `agentPreset.*`, `respond`, `commands.*`, and `dynamicCordisRunner.*` operations, plus approval/question/job/projection stream frames.
-
-### Harness session and workspace management
-
-- Host-backed session listing, searching, creation, history paging, rename, fork, queueing, steering, and archive.
-- Host-backed workspace listing, creation, rename, deletion, ordering, and session ordering.
-- Host session status, reconnect projections, archived-session changes, and workspace events.
-
-Original APIs removed: `session.list`, `session.search`, `session.create`, `session.history`, `session.rename`, `session.fork`, `session.attachment`, `session.updateQueue`, all `workspace.*` operations, and all host/session WebSocket streams.
-
-The Cowriter project sidebar remains client-local. Durable project/conversation history is therefore a known unsupported feature, not an implied backend endpoint.
-
-### Harness settings and plugin management
-
-- Plugin inventory and plugin-specific settings cards.
-- Opening or replacing local Harness settings documents.
-- Bash, Web search, agent-loop, and agent-preset settings.
-- Dynamic model-provider schema editing and arbitrary model discovery drafts.
-- Harness theme/locale settings synchronization events.
-
-Original APIs removed: `settings.describe`, `settings.openDocument`, `settings.update`, `settings.replace`, `settings.mutate`, `credentials.describe`, `credentials.unset`, `llm.discoverModels`, and `pluginInventory.list`.
-
-Cowriter retains its existing provider settings and visual branding. Provider secrets are configured only through the Cowriter provider connect route.
-
-### Feedback and telemetry
-
-- Per-message like/dislike records and versioned notes.
-- Harness session telemetry, OpenTelemetry projection, token meter, and session statistics.
-- Host description and Harness build/plugin metadata.
-
-Original APIs removed: all `messageFeedback.*` operations and `host.describe`.
-
-## Frontend Features Requiring Future Backend Support
-
-The following Harness experiences were not preserved because the existing Cowriter backend does not expose the corresponding writing-oriented data:
-
-- Durable conversation history, including message append/update (projects themselves are persisted).
-- Conversation search, rename, delete, fork, and archive.
-- History pagination for long conversations.
-- Image or document attachments in chat messages.
-- Server-provided citations, structured writing artifacts, reasoning sections, token usage, or finish reasons.
-- Message feedback persistence.
-- Server-side cancellation confirmation. Client cancellation is available now through request abort.
-
-Endpoints for these features are deliberately omitted until the frontend retains a feature that calls them and the backend has a concrete data contract.
-
-## Removed Runtime Modules
-
-The active frontend no longer requires these Harness layers:
-
-- `packages/client/web` boot and seed code.
-- `packages/client/modules` dynamic module system.
-- `packages/client/connection` and its reconnecting RPC/WebSocket carriers.
-- `packages/api/gateway` and `packages/api/remotes` generated RPC services.
-- `packages/client/runtime` sessions, workspaces, projections, stream folding, and stores.
-- `packages/client/ui-slots` and `packages/client/ui-renderer`.
-- Cordis and Cordis Loader.
-- Coding feature UI packages for tools, workspace directories, commands, references, skills, subagents, jobs, goals, permissions, plans, workflows, trajectories, deliverables, and agent presets.
-- Host API proxy, Web runtime glue, worker runtime, session projection cache, plugin inventory, and agent-preset registry.
-
-`deepseek-harness/` remains source/reference material in the repository, but no file under `frontend/src` imports it. The retained frontend therefore has no runtime coupling to Harness. The upstream license notice is preserved in `THIRD_PARTY_NOTICES.md`.
+The first frontend was a React adaptation of the MIT-licensed DeepSeek Harness UI's presentation layer (frame, sidebar, conversation layout, composer, model selector, settings shell, icons and theme tokens), without its runtime. The `Replaces:` notes above map each route to the Harness API it took the place of. The desktop app carries that visual design over; the attribution is kept in `THIRD_PARTY_NOTICES.md`.

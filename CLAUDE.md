@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Cowriter is a desktop app for AI-assisted research and writing: React/Vite UI (`frontend/`), Tauri v2 shell (`src-tauri/`), and a Flask backend (`backend/`) that owns LLM providers, persistence, and MCP tool orchestration. A native GPUI app (`desktop/`, see `desktop/README.md` for its phases and decisions) is replacing `frontend/` and `src-tauri/` screen by screen; until it matches them, both UIs stay working against the same backend.
+Cowriter is a desktop app for AI-assisted research and writing: a native GPUI app (`desktop/`, see `desktop/README.md` for its layout and decisions) and a Flask backend (`backend/`) that owns LLM providers, persistence, and MCP tool orchestration. The app is an HTTP client of Flask on loopback. It replaced a React/Vite UI (`frontend/`) and Tauri shell (`src-tauri/`), which were removed and remain in git history; the desktop sources still name the TS files their logic was ported from.
 
 ## Development rules
 
@@ -13,15 +13,12 @@ Cowriter is a desktop app for AI-assisted research and writing: React/Vite UI (`
 - Commit messages should summarize what changed overall, not just name the files touched.
 
 ### Dependencies
-- Ask the user before adding any new dependency (npm, Python, or Cargo).
+- Ask the user before adding any new dependency (Python or Cargo).
 
 ## Commands
 
-Not an npm workspace — root `package.json` only wraps the Tauri CLI; React deps/scripts live in `frontend/package.json`.
-
 ```bash
 # Install
-npm install && npm install --prefix frontend
 python -m venv backend/.venv && backend/.venv/bin/pip install -r backend/requirements.txt
 ollama pull hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF   # OCR model for tables/formulas/scans in uploaded PDFs (needs a GPU)
 ollama pull qwen3-embedding:0.6b                       # embedding model for searching documents by meaning (picked per project in the Documents tab)
@@ -31,14 +28,8 @@ backend/.venv/bin/flask --app backend.app db upgrade
 backend/.venv/bin/flask --app backend.app db migrate -m "describe the change"   # after model changes; review the generated file
 
 # Run
-backend/.venv/bin/python backend/app.py   # Flask on 127.0.0.1:5000 (Tauri does NOT start it)
-npm run dev                               # Tauri desktop app; starts Vite on 127.0.0.1:5173
-python run.py                             # Flask + Vite together (browser only, no Tauri window)
-# On Linux, WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev may be needed
-
-# Build / typecheck
-npm run build --prefix frontend           # tsc + vite build (the only frontend check)
-npm run build                             # full Tauri production build
+backend/.venv/bin/python backend/app.py   # Flask on 127.0.0.1:5000 (the app does NOT start it)
+python run.py                             # Flask + the desktop app (release build) together; closing the window stops both
 
 # Native GPUI app (desktop/; pinned Rust 1.100.1 via desktop/rust-toolchain.toml)
 cargo run --manifest-path desktop/Cargo.toml                        # needs Flask running; COWRITER_API_BASE_URL overrides the URL
@@ -85,26 +76,25 @@ The runner copies the app DB into `backend/evals/runs/<run>/eval.db` (projects w
 - `runner retrieval` (`evals/retrieval.py`) scores document search without a chat model: each fixture's source file is extracted like an upload (cached per method in `runs/retrieval-cache/`; the first `layout-ocr` pass OCRs ~400 PDF pages, ~25 min, and needs the OCR model in Ollama), chunked and indexed, and every answerable `file_qa` question is searched with its own wording. It reports recall@1/5/10 and MRR@10 of the evidence quotes (matched on folded word 4-grams), plus `in_text` (did the evidence survive extraction), pooled over all fixtures and per document, sliced by language, source type and `tags` (`table`, `cross-language`: English questions about pt/es papers). Rankers: `bm25`, and with `--embed-model` (Ollama models, vectors cached in `runs/retrieval-cache/embeddings/`) `semantic` and `hybrid` (reciprocal rank fusion).
 Validated answers override generated ones in `datasets.load_dataset`, rejected examples are dropped, and unvalidated ones are still used.
 
-No linter, formatter, frontend tests, or CI are configured for `frontend/` or `backend/` — don't invent commands (`desktop/` has the cargo commands above). `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.
+No linter, formatter, or CI is configured for `backend/` — don't invent commands (`desktop/` has the cargo commands above). `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.
 
 ## Runtime gotchas
 
-- Vite uses `strictPort: true` on 5173; a busy port fails startup.
-- `src-tauri/tauri.conf.json` runs commands from repo root, so its npm prefixes are `frontend`, not `../frontend`.
-- Frontend API base defaults to `http://127.0.0.1:5000`; override with `VITE_API_BASE_URL`. Backend secrets (e.g. `GOOGLE_OAUTH_CLIENT_ID/SECRET`, `GOOGLE_CLOUD_PROJECT`) must never go in `VITE_*` vars.
-- DB path defaults to `<repo>/instance/database.db`; override with `COWRITER_DATABASE_URI`. Extra CORS origins via `COWRITER_ALLOWED_ORIGINS`.
+- The desktop app's API base defaults to `http://127.0.0.1:5000`; override with `COWRITER_API_BASE_URL`. Backend secrets (e.g. `GOOGLE_OAUTH_CLIENT_ID/SECRET`, `GOOGLE_CLOUD_PROJECT`) belong to Flask's environment only.
+- DB path defaults to `<repo>/instance/database.db`; override with `COWRITER_DATABASE_URI`. No browser origin is allowed by CORS by default (the app sends no `Origin`); add one with `COWRITER_ALLOWED_ORIGINS`.
 - SQLite foreign keys are enforced (`PRAGMA foreign_keys=ON` in `database/extensions.py`, for every connection, tests included): `ON DELETE CASCADE` works, and test rows must point at rows that exist (e.g. a real `ProviderConnection` for `Project.embedding_connection_id`).
 - All backend imports use the `backend.` package prefix; `app.py` and `mcp_server.py` patch `sys.path` so they also work as scripts. All routes are under `/api`.
-- `npm run dev` is long-running; `Running target/debug/cowriter` means launch succeeded.
+- `desktop/` pins Rust 1.100.1 (`rust-toolchain.toml`); on Linux GPUI needs Vulkan, Wayland or X11, and xkbcommon. `COWRITER_APPEARANCE=light|dark` and `COWRITER_REDUCE_MOTION=1` override the system's appearance and motion settings.
 
 ## Architecture
 
-### Frontend
-- `main.tsx` injects a `CowriterApi` instance into `App` (`App.tsx` holds top-level app state). `services/backend/types.ts` defines the interface; `cowriterApi.ts` implements it, validates responses, and maps snake_case wire fields to frontend types; `http.ts` is the only module that calls `fetch` or knows the base URL. Components contain no transport code.
-- The project sidebar (`components/Sidebar.tsx`, strings in `components/sidebar/sidebarText.ts`): the open project as a switcher menu (recent projects, all projects, new project, and "Locate folder" when its folder is missing, `path_missing`), the tabs with live status (sources being read or failed, a chat reply running; App loads the documents for this), and the chat model with whether it runs locally. Tooltips (`ui/Tooltip.tsx`) also show on keyboard focus; `ui/Popover.tsx` holds the switcher and help. `Ctrl/Cmd+\` toggles the sidebar, `Ctrl/Cmd+1…5` open tabs `Ctrl/Cmd+N` starts a new project and `Ctrl/Cmd+,` opens Settings (both also from the start screen, `components/Landing.tsx`); collapsing is remembered for wide windows and automatic below 900px (`hooks/useSidebarCollapse.ts`).
-- An open project has five tabs (`Workspace.tsx`, listed in `components/projectViews.ts`): **Work** (`components/work/`: TipTap prose draft autosaved via `PUT /api/projects/:id/draft`, AI proofreading with ProseMirror decorations), **Documents** (`components/documents/`: the project's sources, uploaded via multipart `POST /api/projects/:id/documents`; drag-and-drop works because `dragDropEnabled` is off in `tauri.conf.json`. Each source is listed by its citation, e.g. "Flores et al. (2021)" (`sourceFormat.ts`: citation, status, failure help), and opens `SourcePreview.tsx`: its extracted text by page, a search inside it, editable details, and "Open original" (Flask opens the file with the system app). Deleting waits 8 s for undo in `useDocuments`. Chat source cards open the cited page here through `SourceLinksContext` (`SourceLinks.tsx`, provided by `Workspace.tsx`)), **Chat** (`components/chat/ChatTab.tsx`; replies render as markdown with GFM tables and KaTeX math in `components/MarkdownContent.tsx`, whose `prepareMath` maps the delimiters our sources use (`\(…\)`, table cells' escaped `\\(…\\)`, standalone `\[…\]`, `$$…$$`; single `$` is never math) to remark-math; tool calls aren't drawn in the conversation: while one runs, a phrase from `conversation/toolActivity.ts` (tool name → phrase, edit there) shows instead, and finished `find_in_documents`/`search_documents`/`read_document` results fold under the reply that follows them as a "Sources" strip of cards (`conversation/SourcesStrip.tsx`, `SourceCards.tsx`: table, formula, passage or reading, labelled filename and pages); a toggle opens `chat/ChatStatsPanel.tsx`, the chat's tokens per model, the tools each model used, and every tool call's details (`hooks/useConversationStats.ts`: `GET /api/projects/:id/conversation/stats` plus live `usage` events)). The chat model is chosen in Settings, in its "AI model" section (`settings/AiSettings.tsx`; sections are listed in `settings/SettingsSidebar.tsx`, so new settings get their own entry there: where it runs, a card per provider with what that means for privacy, then that provider's models; models whose capabilities leave out `tools` are folded away, since chat and proofreading need tools), not in the composer, **Memories** (`components/memories/`: the model's per-project memories), and **Instructions** (`components/instructions/`: title, writing context, and, under "Advanced settings", the project's chat prompt sections via `PUT /api/projects/:id`. Unsaved edits live in `instructionDrafts.ts`, outside the tab, so they survive switching tabs and projects, show as a dot on the sidebar's Instructions tab, and closing the window asks first. Fields have no `maxLength`: `ui/CharacterCount.tsx` shows the count near the limit and going over blocks saving; limits mirror the backend in `projects/projectLimits.ts`. Saving an override that no longer names a tool its default names asks first (`toolPhrases.ts`). "Copy from another project" puts another project's writing settings and chat sections (not its title) into the unsaved edits, and "Restore all defaults" resets every custom section there, after a confirm. Each section shows a plain summary of its default (`sectionSummaries.ts`, keep in step with `CHAT_PROMPT_SECTIONS` in `backend/prompts/System.py`) and its raw text behind "Edit raw text").
-- Local project files (listing; the Rust side also still exposes LaTeX read/write, currently unused by the UI) do **not** go through Flask: `services/projectFilesystem.ts` calls Rust `#[tauri::command]`s in `src-tauri/src/main.rs`, and only works inside the Tauri runtime.
-- UI frame is adapted from the MIT-licensed DeepSeek Harness UI (presentation only, no Harness runtime) — see `THIRD_PARTY_NOTICES.md`.
+### Desktop app (`desktop/src/`)
+- `main.rs` opens one window with a custom frame; `app.rs` holds the root view and app state (projects with a server-down retry, chat model, open project and tab, sidebar, zoom, theme), with shortcuts in `actions.rs`. Views are `impl CowriterApp` blocks in `views/` (landing, sidebar, workspace, settings, chat, documents, memories, instructions, project_modal, `work/`). Rules without UI sit in unit-tested modules beside them: `chat_model.rs`, `providers.rs`, `conversation.rs`, `sources.rs`, `instructions.rs`, `format.rs`, `prepare_math.rs`, `draft/`.
+- `api/` is the only code that talks to Flask: `client.rs` (blocking `ureq` on GPUI's background executor, NDJSON chat stream), `normalize.rs` (wire validation, snake_case → app types, the same lenient fallbacks the web app had), `multipart.rs` (uploads). Views contain no transport code.
+- The project sidebar: the open project as a switcher menu (recent projects, all projects, new project, and "Locate folder" when its folder is missing, `path_missing`), the tabs with live status (sources being read or failed, a chat reply running), and the chat model with whether it runs locally. `Ctrl/Cmd+\` toggles the sidebar, `Ctrl/Cmd+1…5` open tabs, `Ctrl/Cmd+N` starts a new project and `Ctrl/Cmd+,` opens Settings (both also from the start screen); `Ctrl/Cmd+=/-/0` zoom. Tab and Shift+Tab move between controls (`ui::FocusRing`), arrows within menus and the start screen's project list (`ui::step_focus`).
+- An open project has five tabs: **Work** (`views/work/`, `draft/`: a rich-text editor written here, ProseMirror JSON compatible with what Tiptap saved, autosaved 800 ms after the last edit via `PUT /api/projects/:id/draft`; AI proofreading highlights mapped through edits), **Documents** (`views/documents.rs`, `sources.rs`: sources listed by citation, upload by file picker or drag and drop, an 8 s undo on delete, a preview with pages, search, editable details and "Open original"; chat source cards open the cited page here), **Chat** (`views/chat.rs`, `conversation.rs`: markdown with GFM tables and TeX math (`views/markdown.rs`, `math.rs` via `latex-rust`, delimiters from `prepare_math.rs`; single `$` is never math); tool calls show as an activity phrase while they run (phrases in `conversation.rs`) and finished document-search results fold under the reply as source cards; a stats panel lists tokens per model and every tool call), **Memories**, and **Instructions** (`views/instructions.rs`, `instructions.rs`: title, writing context, and under "Advanced settings" the chat prompt sections; unsaved edits live outside the tab, mark the sidebar tab and make closing the window ask first; limits mirror the backend; section summaries keep in step with `CHAT_PROMPT_SECTIONS` in `backend/prompts/System.py`). Settings has "AI model" (provider cards, models; tool-less models folded away) and "Appearance" (system/light/dark and custom Ghostty-format themes, `custom_theme.rs`).
+- Local project files (folder listing) do **not** go through Flask: `project_fs.rs`, sandboxed to the project root. Preferences (chat model, sidebar, zoom, theme) are in `prefs.rs`, `desktop-prefs.json` in the system config directory.
+- The visual design is adapted from the MIT-licensed DeepSeek Harness UI — see `THIRD_PARTY_NOTICES.md`.
 - `docs/frontend-backend-api.md` documents the API contract.
 
 ### Backend
@@ -127,4 +117,4 @@ No linter, formatter, frontend tests, or CI are configured for `frontend/` or `b
 
 ## Scope limits
 
-Keep AI/provider calls behind the Flask boundary, never from React. Don't add Anthropic, LangChain, LangGraph, RAG, or embeddings integrations unless explicitly requested.
+Keep AI/provider calls behind the Flask boundary, never from the desktop app. Don't add Anthropic, LangChain, LangGraph, RAG, or embeddings integrations unless explicitly requested.

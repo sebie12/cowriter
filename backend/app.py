@@ -116,19 +116,13 @@ app.register_blueprint(chat_bp)
 app.register_blueprint(projects_bp)
 app.register_blueprint(tool_calls_bp)
 
-DEFAULT_ALLOWED_ORIGINS = {
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-    "tauri://localhost",
-}
-configured_origins = {
+# The desktop app is a native client and sends no Origin, so no browser origin is
+# allowed by default; COWRITER_ALLOWED_ORIGINS opts one in (comma-separated).
+allowed_origins = {
     origin.strip()
     for origin in os.environ.get("COWRITER_ALLOWED_ORIGINS", "").split(",")
     if origin.strip()
 }
-allowed_origins = DEFAULT_ALLOWED_ORIGINS | configured_origins
 
 @app.after_request
 def add_cors_headers(response):
