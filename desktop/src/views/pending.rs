@@ -13,7 +13,6 @@ impl CowriterApp {
     pub fn render_pending_screen(&self, screen: PendingScreen, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
         let (title, phase) = match screen {
-            PendingScreen::Settings => ("Settings", 2),
             PendingScreen::NewProject => ("New project", 6),
         };
         div()

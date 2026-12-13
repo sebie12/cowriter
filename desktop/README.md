@@ -30,8 +30,9 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 - `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline.
 - `src/app.rs`: the root view and app state (projects with the server-down retry, the chat model, the open project
   and tab, the sidebar), the shortcuts from `src/actions.rs`, and zoom. `src/chat_model.rs` holds the connection and
-  model choice rules, `src/format.rs` the path and time formatting, both unit-tested.
-- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace). Tabs and dialogs not
+  model choice rules, `src/providers.rs` Settings' provider rules and wording (Ollama address check, model
+  folding), `src/format.rs` the path and time formatting, all unit-tested.
+- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings). Tabs and dialogs not
   yet ported show a placeholder naming their phase.
 - `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
@@ -43,8 +44,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 |---|---|---|
 | 0 | Crate, theme, assets, window frame, API client, prefs, math spike | done |
 | 1 | Landing, sidebar, workspace tabs, shortcuts, zoom, server-down retry | done |
-| 2 | Settings and provider connections (API key, OAuth, Ollama) | next |
-| 3 | Chat: streaming, markdown and math, sources, stats | |
+| 2 | Settings and provider connections (API key, OAuth, Ollama) | done |
+| 3 | Chat: streaming, markdown and math, sources, stats | next |
 | 4 | Documents: list, upload, preview, semantic search | |
 | 5 | Memories and Instructions | |
 | 6 | New project modal and autofill, locate folder | |

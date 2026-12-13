@@ -3,5 +3,6 @@
 pub mod landing;
 pub mod pending;
 pub mod project_views;
+pub mod settings;
 pub mod sidebar;
 pub mod workspace;

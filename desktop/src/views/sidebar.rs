@@ -287,7 +287,7 @@ impl CowriterApp {
             .min_h(r(if collapsed { 38. } else { 44. }))
             .when(!collapsed, |this| this.w_full().py(r(4.)))
             .tooltip(model_tip.build())
-            .on_click(cx.listener(|this, _, _, cx| this.open_screen(PendingScreen::Settings, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
             .child(icon(glyph).size(icon_size).color(if warn { palette.status_warning } else { palette.text_2 }))
             .when(!collapsed, |this| {
                 this.child(
@@ -324,7 +324,7 @@ impl CowriterApp {
             .when(!collapsed, |this| this.flex_1().min_w_0())
             .text_size(r(13.5))
             .tooltip(Tip::text("Settings").keys(&[MOD_KEY, ","]).build())
-            .on_click(cx.listener(|this, _, _, cx| this.open_screen(PendingScreen::Settings, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
             .child(icon("settings").size(icon_size))
             .when(!collapsed, |this| this.child("Settings"));
         let mut help = icon_button("sidebar-help", &palette)
