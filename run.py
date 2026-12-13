@@ -21,11 +21,10 @@ def backend_python() -> str:
     return str(next((path for path in candidates if path.is_file()), Path(sys.executable)))
 
 
-def npm_command() -> str:
-    executable = "npm.cmd" if os.name == "nt" else "npm"
-    command = shutil.which(executable)
+def cargo_command() -> str:
+    command = shutil.which("cargo")
     if command is None:
-        raise RuntimeError("npm was not found. Install Node.js and npm before starting Cowriter.")
+        raise RuntimeError("cargo was not found. Install Rust (https://rustup.rs) before starting Cowriter.")
     return command
 
 
@@ -84,17 +83,20 @@ def main() -> int:
             start_process("backend", [backend_python(), str(ROOT / "backend" / "app.py")]),
         ))
         processes.append((
-            "frontend",
-            start_process("frontend", [npm_command(), "run", "dev", "--prefix", "frontend"]),
+            "desktop app",
+            start_process(
+                "desktop app",
+                [cargo_command(), "run", "--release", "--manifest-path", str(ROOT / "desktop" / "Cargo.toml")],
+            ),
         ))
-        print("Cowriter is available at http://127.0.0.1:5173", flush=True)
-        print("Press Ctrl+C to stop both services.", flush=True)
+        print("Closing the Cowriter window or pressing Ctrl+C stops both.", flush=True)
 
         while True:
             for label, process in processes:
                 return_code = process.poll()
                 if return_code is not None:
-                    print(f"{label.capitalize()} exited with status {return_code}.", file=sys.stderr)
+                    if return_code != 0:
+                        print(f"The {label} exited with status {return_code}.", file=sys.stderr)
                     return return_code
             time.sleep(0.25)
     except KeyboardInterrupt:

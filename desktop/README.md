@@ -1,9 +1,11 @@
 # Cowriter desktop (GPUI)
 
-The native replacement for the React/Vite UI (`frontend/`) and the Tauri shell (`src-tauri/`), built on
-[GPUI Kit](https://gpui-kit.com) (`gpui-kit`: GPUI, gpui-base and gpui-component in one crate). It talks to the
-same Flask backend over the same `/api` contract, so both UIs can run against one database while the port is under
-way. The Flask server still has to be started separately.
+Cowriter's app, built on [GPUI Kit](https://gpui-kit.com) (`gpui-kit`: GPUI, gpui-base and gpui-component in one
+crate). It talks to the Flask backend over the `/api` contract in `docs/frontend-backend-api.md`; the Flask server
+has to be started separately (`python run.py` at the repo root starts both).
+
+It replaced the React/Vite UI (`frontend/`) and the Tauri shell (`src-tauri/`), which were removed in phase 9 and
+remain in git history. The notes below still name the TS files each module was ported from.
 
 ```bash
 backend/.venv/bin/python backend/app.py                    # Flask on 127.0.0.1:5000
@@ -90,7 +92,7 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 6 | New project modal and autofill, locate folder | done |
 | 7 | Work tab: rich-text draft editor and proofreading | done |
 | 8 | Motion, quill animation, light theme and keyboard polish; Appearance settings and custom themes | done |
-| 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | next |
+| 9 | Remove `frontend/` and `src-tauri/` | done |
 
 ## Decisions
 

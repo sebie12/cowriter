@@ -1,5 +1,0 @@
-// Mirror MAX_TITLE_LENGTH, MAX_ADDITIONAL_INSTRUCTIONS_LENGTH and MAX_PROMPT_SECTION_LENGTH
-// in backend/services/project_settings.py.
-export const MAX_TITLE_LENGTH = 200;
-export const MAX_ADDITIONAL_INSTRUCTIONS_LENGTH = 1000;
-export const MAX_SECTION_LENGTH = 8000;
