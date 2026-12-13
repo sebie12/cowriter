@@ -91,6 +91,7 @@ pub struct CowriterApp {
     pub docs: crate::views::documents::DocumentsState,
     pub memories: crate::views::memories::MemoriesState,
     pub instructions: crate::views::instructions::InstructionsState,
+    pub work: crate::views::work::WorkState,
     /// The confirm dialog that is open, if any.
     pub confirm: Option<crate::views::instructions::ConfirmKind>,
     _subscriptions: Vec<Subscription>,
@@ -121,6 +122,7 @@ impl CowriterApp {
         window.on_window_should_close(cx, move |_, cx| {
             app.update(cx, |this, cx| {
                 if this.unsaved_instruction_count() == 0 {
+                    this.flush_draft_save_now();
                     return true;
                 }
                 this.confirm = Some(crate::views::instructions::ConfirmKind::CloseWindow);
@@ -156,6 +158,7 @@ impl CowriterApp {
             docs: crate::views::documents::DocumentsState::new(window, cx),
             memories: crate::views::memories::MemoriesState::new(window, cx),
             instructions: crate::views::instructions::InstructionsState::new(window, cx),
+            work: crate::views::work::WorkState::default(),
             confirm: None,
             _subscriptions: subscriptions,
         };
@@ -558,6 +561,8 @@ impl CowriterApp {
             return;
         } else if self.instructions.menu_open() {
             self.instructions.close_menu();
+        } else if self.work.menu_open() {
+            self.work.close_menu();
         } else if self.active_view == ProjectView::Memories && self.dismiss_memory_form(window, cx) {
             return;
         } else if self.docs_menu_open() {

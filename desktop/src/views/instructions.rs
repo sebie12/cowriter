@@ -464,6 +464,7 @@ impl CowriterApp {
             self.confirm = Some(ConfirmKind::CloseWindow);
             cx.notify();
         } else {
+            self.flush_draft_save_now();
             window.remove_window();
         }
     }
@@ -1214,7 +1215,10 @@ impl CowriterApp {
         match kind {
             ConfirmKind::RestoreDefaults => self.restore_default_sections(cx),
             ConfirmKind::DroppedTools(_) => self.save_instructions(cx),
-            ConfirmKind::CloseWindow => window.remove_window(),
+            ConfirmKind::CloseWindow => {
+                self.flush_draft_save_now();
+                window.remove_window();
+            }
         }
         cx.notify();
     }
