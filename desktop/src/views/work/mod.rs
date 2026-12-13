@@ -501,14 +501,17 @@ impl CowriterApp {
                     }
                 },
             )
-            .tooltip(
-                Tip::text(if no_providers {
-                    "Open settings to connect a provider".into()
-                } else {
-                    model_label.clone()
-                })
-                .build(),
-            )
+            // No tooltip while the menu is open: it would sit on top of the menu.
+            .when(pane.is_none(), |this| {
+                this.tooltip(
+                    Tip::text(if no_providers {
+                        "Open settings to connect a provider".into()
+                    } else {
+                        model_label.clone()
+                    })
+                    .build(),
+                )
+            })
             .when(!disabled, |this| {
                 this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
                     if no_providers {
@@ -602,11 +605,19 @@ impl CowriterApp {
                 panel = panel.child(status("Loading models...".into(), palette.text_3));
             } else if let Some(error) = &self.models.models_error {
                 panel = panel.child(status(error.clone(), palette.danger));
-            } else if self.models.models.is_empty() {
-                panel = panel.child(status("No models available".into(), palette.text_3));
+            }
+            // As in Settings: the review hands the model tools, so models that can't use them are left out
+            // (unless one is already selected, so the choice stays visible).
+            let groups = crate::providers::group_models(&self.models.models, selected.as_deref());
+            if !loading && self.models.models_error.is_none() {
+                if self.models.models.is_empty() {
+                    panel = panel.child(status("No models available".into(), palette.text_3));
+                } else if groups.shown.is_empty() {
+                    panel = panel.child(status("No model here can use tools".into(), palette.text_3));
+                }
             }
             if !loading {
-                for model in &self.models.models {
+                for model in groups.shown.iter().copied() {
                     let id = model.id.clone();
                     let checked = selected.as_deref() == Some(id.as_str());
                     panel = panel.child(
@@ -623,6 +634,15 @@ impl CowriterApp {
                             .child(div().flex_1().min_w_0().truncate().child(model.name.clone().unwrap_or(id)))
                             .when(checked, |this| this.child(icon("check").size(14.))),
                     );
+                }
+                if !groups.folded.is_empty() {
+                    let count = groups.folded.len();
+                    let text = if count == 1 {
+                        "1 model can't use tools".to_owned()
+                    } else {
+                        format!("{count} models can't use tools")
+                    };
+                    panel = panel.child(status(text, palette.text_3).text_size(r(11.)));
                 }
             }
         }
