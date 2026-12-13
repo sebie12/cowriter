@@ -37,7 +37,7 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   `~/Library/Application Support` on macOS, `%APPDATA%` on Windows), one file per theme. The app palette is derived
   from them: blends of background and foreground for surfaces, borders and text, ANSI blue for the accent, and
   the ANSI colours for statuses and proofreading issues, each checked for contrast. Unit-tested.
-- `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline.
+- `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline; drawn with `svg()`.
 - `src/app.rs`: the root view and app state (projects with the server-down retry, the chat model, the open project
   and tab, the sidebar), the shortcuts from `src/actions.rs`, and zoom. `src/chat_model.rs` holds the connection and
   model choice rules, `src/providers.rs` Settings' provider rules and wording (Ollama address check, model
@@ -103,9 +103,11 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   output, and one required dependency (`skrifa`). On the 61 display formulas extracted from the project's sources it
   rendered 60, at about 0.4 ms each. The one failure was an OCR artifact, `\operatorname*{m i n}`, which will show as
   TeX source the way KaTeX's `throwOnError: false` does. The SVG output is correctly bounded; the crate's own PNG
-  backend clips tall formulas, so it isn't used. Formulas are rendered in the text color and drawn with `img()`. GPUI
-  rasterizes an SVG at its own size, and latex-rust sizes it for a 1 pt font, so `views/markdown.rs` rewrites the root's
-  width and height to 64 px per em first. This replaces the planned typst + mitex pipeline, which would pull in a document compiler to typeset
+  backend clips tall formulas, so it isn't used. Formulas are drawn with GPUI's `svg()`, the way icons are: it
+  rasterizes the SVG at its exact size on screen (at twice the device pixels, then halved) as a mask tinted with
+  the text color, so formulas stay sharp at any zoom and scale and are rendered once whatever the theme. They were
+  first drawn with `img()` from a fixed 64 px-per-em raster, which the GPU scaled down about 4× without filtering,
+  breaking thin strokes. This replaces the planned typst + mitex pipeline, which would pull in a document compiler to typeset
   formulas. `src/math.rs` renders and caches formulas with their baseline for inline alignment.
 - **Shortcuts use `ctrl-`/`cmd-` chosen at compile time.** GPUI's `secondary-` modifier only parses when the
   keymap is loaded with an OS, which `KeyBinding::new` doesn't pass. Zoom binds both `=` and `+` so it works on

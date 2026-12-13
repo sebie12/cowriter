@@ -9,10 +9,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontStyle, FontWeight, Hsla, Image, ImageFormat, ImageSource,
-    InteractiveElement as _, InteractiveText, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle, div, font, img,
-    px,
+    AnyElement, App, Div, ElementId, FontStyle, FontWeight, Hsla, InteractiveElement as _, InteractiveText,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText,
+    Svg, TextRun, UnderlineStyle, div, font, px, svg,
 };
 use markdown::mdast::{AlignKind, Node};
 use markdown::{Constructs, ParseOptions};
@@ -62,46 +61,12 @@ fn parse(source: &str) -> Arc<Node> {
     node
 }
 
-/// Math images by TeX, style and color.
-fn math_image(tex: &str, display: bool, color: Hsla) -> Option<(Arc<Image>, Arc<crate::math::RenderedMath>)> {
-    type Key = (String, bool, [u8; 3]);
-    static IMAGES: OnceLock<Mutex<HashMap<Key, Arc<Image>>>> = OnceLock::new();
-    let rgb = color.to_rgb();
-    let rgb = [(rgb.r * 255.) as u8, (rgb.g * 255.) as u8, (rgb.b * 255.) as u8];
-    let rendered = crate::math::render(tex, display, rgb).ok()?;
-    let images = IMAGES.get_or_init(Default::default);
-    let key = (tex.to_owned(), display, rgb);
-    let mut images = images.lock().ok()?;
-    if images.len() > 4096 {
-        images.clear();
-    }
-    let image = images
-        .entry(key)
-        .or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Svg, rasterizable(&rendered))))
-        .clone();
-    Some((image, rendered))
-}
-
-/// Pixels per em the SVG is rasterized at: sharp for body text at 2× scale.
-const MATH_RASTER: f32 = 64.;
-
-/// The SVG with its root sized in pixels. It is drawn at a 1 pt font size,
-/// and GPUI rasterizes an SVG at its own size, so it is enlarged first.
-fn rasterizable(math: &crate::math::RenderedMath) -> Vec<u8> {
-    let svg = String::from_utf8_lossy(&math.svg);
-    let Some(root) = svg.find("<svg") else { return math.svg.to_vec() };
-    let Some(end) = svg[root..].find('>').map(|at| root + at) else { return math.svg.to_vec() };
-    let mut head = svg[root..end].to_owned();
-    for (name, em) in [("width", math.width_em), ("height", math.height_em)] {
-        let key = format!(" {name}=\"");
-        if let Some(start) = head.find(&key) {
-            let value_start = start + key.len();
-            if let Some(len) = head[value_start..].find('"') {
-                head.replace_range(value_start..value_start + len, &format!("{:.2}", em * MATH_RASTER));
-            }
-        }
-    }
-    format!("{}{}{}", &svg[..root], head, &svg[end..]).into_bytes()
+/// A rendered formula, drawn by GPUI's `svg()` at its exact size on screen and
+/// tinted with `color`. Drawing it as an image scaled down from a fixed raster
+/// sampled away thin strokes; `svg()` rasterizes at twice the device pixels and
+/// halves that, which antialiases like the app's icons.
+fn math_svg(rendered: &crate::math::RenderedMath, width: f32, height: f32, color: Hsla) -> Svg {
+    svg().data(&rendered.svg).flex_none().w(r(width)).h(r(height)).text_color(color)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -250,14 +215,14 @@ fn block(node: &Node, ctx: &Ctx) -> Option<AnyElement> {
 
 fn display_math(tex: &str, ctx: &Ctx) -> AnyElement {
     let fs = ctx.style.font_size * 1.05;
-    match math_image(tex, true, ctx.style.color) {
-        Some((image, m)) => div()
+    match crate::math::render(tex, true).ok() {
+        Some(m) => div()
             .id(ctx.next_id("math"))
             .overflow_x_scroll()
             .py(r(4.))
             .flex()
             .justify_center()
-            .child(img(ImageSource::Image(image)).flex_none().w(r(m.width_em * fs)).h(r(m.height_em * fs)))
+            .child(math_svg(&m, m.width_em * fs, m.height_em * fs, ctx.style.color))
             .into_any_element(),
         // As KaTeX's `throwOnError: false`: the source, quietly.
         None => div().text_color(ctx.palette.text_3).child(format!("$${tex}$$")).into_any_element(),
@@ -394,16 +359,14 @@ fn paragraph(nodes: &[Node], ctx: &Ctx, font_size: Option<f32>) -> AnyElement {
                     pieces.push(styled_text(&[(word, marks, link.clone())], ctx));
                 }
             }
-            Inline::Math(tex) => pieces.push(match math_image(&tex, false, ctx.style.color) {
-                Some((image, m)) => {
+            Inline::Math(tex) => pieces.push(match crate::math::render(&tex, false).ok() {
+                Some(m) => {
                     let descent = (m.height_em - m.baseline_em) * fs * 1.05;
                     let below = (line - baseline - descent).max(0.);
                     div()
                         .flex_none()
                         .pb(r(below))
-                        .child(
-                            img(ImageSource::Image(image)).w(r(m.width_em * fs * 1.05)).h(r(m.height_em * fs * 1.05)),
-                        )
+                        .child(math_svg(&m, m.width_em * fs * 1.05, m.height_em * fs * 1.05, ctx.style.color))
                         .into_any_element()
                 }
                 None => styled_text(&[(format!("$${tex}$$"), Marks::default(), None)], ctx),
