@@ -46,6 +46,13 @@ enum Menu {
     Setting(SettingField),
 }
 
+/// Which form's writing settings a field belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsForm {
+    Instructions,
+    NewProject,
+}
+
 /// A question waiting for an answer in a confirm dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfirmKind {
@@ -150,6 +157,43 @@ impl CowriterApp {
         change(draft, &project);
         self.instructions.saved = None;
         cx.notify();
+    }
+
+    fn settings_menu(&self, form: SettingsForm) -> Option<SettingField> {
+        match form {
+            SettingsForm::Instructions => match self.instructions.menu {
+                Some(Menu::Setting(field)) => Some(field),
+                _ => None,
+            },
+            SettingsForm::NewProject => self.new_project.as_ref().and_then(|dialog| dialog.menu),
+        }
+    }
+
+    fn set_settings_menu(&mut self, form: SettingsForm, field: Option<SettingField>) {
+        match form {
+            SettingsForm::Instructions => self.instructions.menu = field.map(Menu::Setting),
+            SettingsForm::NewProject => {
+                if let Some(dialog) = &mut self.new_project {
+                    dialog.menu = field;
+                }
+            }
+        }
+    }
+
+    fn choose_setting(&mut self, form: SettingsForm, field: SettingField, value: &str, cx: &mut Context<Self>) {
+        match form {
+            SettingsForm::Instructions => self.edit_draft(cx, |draft, project| {
+                let mut settings = rules::shown_settings(draft, project);
+                field.set(&mut settings, value);
+                draft.settings = Some(settings);
+            }),
+            SettingsForm::NewProject => {
+                if let Some(dialog) = &mut self.new_project {
+                    field.set(&mut dialog.settings, value);
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// Whether a project has edits that would be lost.
@@ -476,7 +520,14 @@ impl CowriterApp {
                     .gap(r(20.))
                     .when(!others.is_empty(), |this| this.child(self.render_copy_toolbar(&others, cx)))
                     .child(self.render_title_field(&draft, &project, &palette))
-                    .child(self.render_context_fields(&draft, &project, cx))
+                    .child(self.render_context_fields(
+                        SettingsForm::Instructions,
+                        &rules::shown_settings(&draft, &project),
+                        &self.instructions.additional_input.clone(),
+                        "How the chat and the proofreader should write for this project.",
+                        self.instructions.saving,
+                        cx,
+                    ))
                     .child(self.render_advanced(&draft, &project, &changes.sections, cx)),
             );
 
@@ -645,16 +696,26 @@ impl CowriterApp {
             .into_any_element()
     }
 
-    fn render_context_fields(&self, draft: &Draft, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+    /// The writing context fields (`ProjectContextFields.tsx`), for Instructions or the new project dialog.
+    pub fn render_context_fields(
+        &self,
+        form: SettingsForm,
+        settings: &crate::api::ProjectSettings,
+        additional_input: &Entity<TextareaState>,
+        description: &'static str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = *cx.palette();
-        let settings = rules::shown_settings(draft, project);
-        let state = &self.instructions;
+        let settings = settings.clone();
         let group = |heading: &'static str, fields: &[SettingField], cx: &mut Context<Self>| {
             let mut rows = div().flex().flex_col().gap(r(14.));
             for pair in fields.chunks(2) {
                 let mut row = div().flex().items_start().gap(r(12.));
                 for field in pair {
-                    row = row.child(div().flex_1().min_w_0().child(self.render_choice(*field, &settings, cx)));
+                    row = row.child(
+                        div().flex_1().min_w_0().child(self.render_choice(form, *field, &settings, disabled, cx)),
+                    );
                 }
                 if pair.len() == 1 {
                     row = row.child(div().flex_1());
@@ -688,13 +749,7 @@ impl CowriterApp {
                     .text_color(palette.text)
                     .child("Writing context"),
             )
-            .child(
-                div()
-                    .mt(r(-3.))
-                    .text_size(r(11.))
-                    .text_color(palette.text_3)
-                    .child("How the chat and the proofreader should write for this project."),
-            )
+            .child(div().mt(r(-3.)).text_size(r(11.)).text_color(palette.text_3).child(description))
             .child(group("Voice", &SettingField::VOICE, cx))
             .child(group("The essay", &SettingField::ESSAY, cx))
             .child(
@@ -707,25 +762,23 @@ impl CowriterApp {
                         character_count(&additional, MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, &palette),
                         &palette,
                     ))
-                    .child(
-                        field_frame(over, &palette)
-                            .child(Textarea::new(&state.additional_input).disabled(state.saving)),
-                    ),
+                    .child(field_frame(over, &palette).child(Textarea::new(additional_input).disabled(disabled))),
             )
             .into_any_element()
     }
 
     fn render_choice(
         &self,
+        form: SettingsForm,
         field: SettingField,
         settings: &crate::api::ProjectSettings,
+        saving: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *cx.palette();
         let selected = field.selected(settings);
         let label = selected.map_or_else(|| field.get(settings).to_owned(), |choice| choice.label.to_owned());
-        let open = self.instructions.menu == Some(Menu::Setting(field));
-        let saving = self.instructions.saving;
+        let open = self.settings_menu(form) == Some(field);
         let current = field.get(settings).to_owned();
         div()
             .flex()
@@ -748,8 +801,8 @@ impl CowriterApp {
                             .when(saving, |this| this.opacity(0.55))
                             .when(!saving, |this| {
                                 this.on_click(cx.listener(move |this, _, _, cx| {
-                                    let menu = Some(Menu::Setting(field));
-                                    this.instructions.menu = if this.instructions.menu == menu { None } else { menu };
+                                    let open = this.settings_menu(form) == Some(field);
+                                    this.set_settings_menu(form, (!open).then_some(field));
                                     cx.notify();
                                 }))
                             }),
@@ -759,12 +812,8 @@ impl CowriterApp {
                             let value = choice.value;
                             menu_item(ElementId::Name(format!("setting-{field:?}-{value}").into()), &palette)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.instructions.menu = None;
-                                    this.edit_draft(cx, |draft, project| {
-                                        let mut settings = rules::shown_settings(draft, project);
-                                        field.set(&mut settings, value);
-                                        draft.settings = Some(settings);
-                                    });
+                                    this.set_settings_menu(form, None);
+                                    this.choose_setting(form, field, value, cx);
                                 }))
                                 .child(
                                     div()
@@ -775,8 +824,8 @@ impl CowriterApp {
                                 .child(choice.label)
                         });
                         let panel = menu_panel(&palette).min_w(r(200.)).children(items).on_mouse_down_out(cx.listener(
-                            |this, _, _, cx| {
-                                this.instructions.menu = None;
+                            move |this, _, _, cx| {
+                                this.set_settings_menu(form, None);
                                 cx.notify();
                             },
                         ));
