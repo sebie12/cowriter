@@ -91,6 +91,7 @@ pub struct CowriterApp {
     pub focus: FocusHandle,
     /// Set when a focused field is removed; the next render focuses the root.
     pub restore_focus: bool,
+    pub chat: crate::views::chat::ChatState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -136,6 +137,7 @@ impl CowriterApp {
             landing_filter,
             focus,
             restore_focus: false,
+            chat: crate::views::chat::ChatState::new(window, cx),
             _subscriptions: subscriptions,
         };
         app.load_projects(cx);
@@ -223,6 +225,10 @@ impl CowriterApp {
         self.sidebar.switcher_open = false;
         self.sidebar.help_open = false;
         self.error = None;
+        self.chat.reset_view();
+        if self.prefs.chat_stats_open {
+            self.load_chat_stats(cx);
+        }
         cx.notify();
         let client = self.client.clone();
         let task = cx.background_executor().spawn(async move { client.open_project(&project_id) });
@@ -473,8 +479,20 @@ impl CowriterApp {
     }
 
     /// Live work behind each tab. Filled in as the tabs are ported.
-    pub fn tab_status(&self, _view: ProjectView) -> Option<TabStatus> {
-        None
+    pub fn tab_status(&self, view: ProjectView) -> Option<TabStatus> {
+        match view {
+            ProjectView::Chat => self.chat_tab_status(),
+            _ => None,
+        }
+    }
+
+    pub fn chat_stats_open(&self) -> bool {
+        self.prefs.chat_stats_open
+    }
+
+    pub fn set_chat_stats_open(&mut self, open: bool) {
+        self.prefs.chat_stats_open = open;
+        self.save_prefs();
     }
 
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
