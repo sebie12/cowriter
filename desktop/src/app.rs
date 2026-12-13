@@ -21,6 +21,7 @@ use crate::theme::{self, PaletteExt, SIDEBAR_AUTO_COLLAPSE_WIDTH, UI_FONT};
 use crate::ui::r;
 use crate::ui::window_frame::WindowControls;
 use crate::views::project_views::{ProjectView, TabStatus};
+use crate::views::settings::SettingsDialog;
 
 /// Loading state of the project list. The server may not be up yet (the app
 /// doesn't start it), so an unreachable server is retried on its own.
@@ -51,14 +52,15 @@ pub struct ModelState {
     pub models: Vec<ProviderModel>,
     pub models_loading: bool,
     pub models_error: Option<String>,
+    /// "Try again" in Settings is reloading everything.
+    pub refreshing: bool,
     /// Remembered so a replaced connection keeps the same provider in use.
     last_provider: Option<String>,
 }
 
-/// A screen that isn't in the native app yet (Settings, New project).
+/// A screen that isn't in the native app yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingScreen {
-    Settings,
     NewProject,
 }
 
@@ -82,10 +84,13 @@ pub struct CowriterApp {
     pub active_view: ProjectView,
     pub sidebar: SidebarState,
     pub pending_screen: Option<PendingScreen>,
+    pub settings: Option<SettingsDialog>,
     /// The error banner.
     pub error: Option<String>,
     pub landing_filter: Entity<InputState>,
     pub focus: FocusHandle,
+    /// Set when a focused field is removed; the next render focuses the root.
+    pub restore_focus: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -126,9 +131,11 @@ impl CowriterApp {
             active_view: ProjectView::Work,
             sidebar: SidebarState::default(),
             pending_screen: None,
+            settings: None,
             error: None,
             landing_filter,
             focus,
+            restore_focus: false,
             _subscriptions: subscriptions,
         };
         app.load_projects(cx);
@@ -285,12 +292,12 @@ impl CowriterApp {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.models.providers_loading = false;
+                this.models.refreshing = false;
                 match result {
                     Ok((providers, connections)) => {
                         this.models.providers = providers;
-                        this.models.connections = connections;
                         this.models.providers_error = None;
-                        this.reconcile_connection(cx);
+                        this.set_connections(connections, cx);
                     }
                     Err(error) => this.models.providers_error = Some(error.to_string()),
                 }
@@ -299,6 +306,56 @@ impl CowriterApp {
             .ok();
         })
         .detach();
+    }
+
+    /// "Try again" in Settings: providers, connections and the model list.
+    pub fn refresh_ai_settings(&mut self, cx: &mut Context<Self>) {
+        self.models.refreshing = true;
+        self.models.models_connection = None;
+        cx.notify();
+        self.load_providers(cx);
+    }
+
+    /// New connections from the server (after loading, connecting or
+    /// disconnecting); the model list reloads too, since a changed server
+    /// address may offer other models.
+    pub fn set_connections(&mut self, connections: Vec<ProviderConnection>, cx: &mut Context<Self>) {
+        self.models.connections = connections;
+        self.models.models_connection = None;
+        self.reconcile_connection(cx);
+        cx.notify();
+    }
+
+    /// The user chose where the AI runs.
+    pub fn select_connection(&mut self, connection_id: i64, cx: &mut Context<Self>) {
+        if self.prefs.active_connection_id == Some(connection_id) {
+            return;
+        }
+        self.prefs.active_connection_id = Some(connection_id);
+        self.save_prefs();
+        self.reconcile_connection(cx);
+        cx.notify();
+    }
+
+    pub fn select_model(&mut self, model_id: String, cx: &mut Context<Self>) {
+        let Some(connection_id) = self.prefs.active_connection_id else { return };
+        self.prefs.model_by_connection_id.insert(connection_id.to_string(), model_id);
+        self.save_prefs();
+        cx.notify();
+    }
+
+    /// The chosen model id of the active connection.
+    pub fn selected_model_id(&self) -> Option<&str> {
+        let id = self.prefs.active_connection_id?;
+        self.prefs.model_by_connection_id.get(&id.to_string()).map(String::as_str)
+    }
+
+    pub fn zoom_level(&self) -> f32 {
+        self.prefs.zoom
+    }
+
+    pub fn active_connection_id(&self) -> Option<i64> {
+        self.prefs.active_connection_id
     }
 
     /// Picks the active connection and loads its models when it changed.
@@ -313,12 +370,18 @@ impl CowriterApp {
             self.prefs.active_connection_id = chosen;
             self.save_prefs();
         }
+        // Remembered so a replaced connection (a new key) keeps its provider.
+        if let Some(connection) = connected.iter().find(|c| Some(c.id) == chosen) {
+            self.models.last_provider = Some(connection.provider_id.clone());
+        }
         match chosen {
             Some(id) if self.models.models_connection != Some(id) => self.load_models(id, cx),
             Some(_) => {}
             None => {
                 self.models.models.clear();
                 self.models.models_connection = None;
+                self.models.models_loading = false;
+                self.models.models_error = None;
             }
         }
     }
@@ -414,6 +477,19 @@ impl CowriterApp {
         None
     }
 
+    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.restore_focus = true;
+        cx.notify();
+    }
+
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = Some(SettingsDialog::default());
+        self.sidebar.switcher_open = false;
+        self.sidebar.help_open = false;
+        cx.notify();
+    }
+
     pub fn open_screen(&mut self, screen: PendingScreen, cx: &mut Context<Self>) {
         self.pending_screen = Some(screen);
         self.sidebar.switcher_open = false;
@@ -429,7 +505,15 @@ impl CowriterApp {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar.switcher_open || self.sidebar.help_open {
+        if let Some(settings) = &mut self.settings {
+            // The connect panel closes first, then Settings.
+            if settings.panel.is_some() {
+                settings.panel = None;
+            } else {
+                self.settings = None;
+            }
+            self.restore_focus = true;
+        } else if self.sidebar.switcher_open || self.sidebar.help_open {
             self.sidebar.switcher_open = false;
             self.sidebar.help_open = false;
         } else if self.pending_screen.is_some() {
@@ -443,16 +527,17 @@ impl CowriterApp {
     fn register_actions(&self, root: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
         // Shortcuts that open screens work on the start screen too, but not
         // while a dialog is open; tab shortcuts need an open project.
-        let in_project = |this: &Self| this.selected.is_some() && this.pending_screen.is_none();
+        let in_project =
+            |this: &Self| this.selected.is_some() && this.pending_screen.is_none() && this.settings.is_none();
         root.key_context(ROOT_CONTEXT)
             .on_action(cx.listener(|this, _: &NewProject, _, cx| {
-                if this.pending_screen.is_none() {
+                if this.pending_screen.is_none() && this.settings.is_none() {
                     this.open_screen(PendingScreen::NewProject, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 if this.pending_screen.is_none() {
-                    this.open_screen(PendingScreen::Settings, cx);
+                    this.open_settings(cx);
                 }
             }))
             .on_action(cx.listener(move |this, _: &ToggleSidebar, window, cx| {
@@ -495,6 +580,11 @@ impl CowriterApp {
 impl Render for CowriterApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16. * self.prefs.zoom));
+        // When a focused field goes away (a closed panel), shortcuts and Escape
+        // still need a focused element to start from.
+        if std::mem::take(&mut self.restore_focus) {
+            window.focus(&self.focus, cx);
+        }
         let palette = *cx.palette();
         let body = if self.selected_project().is_some() {
             div().size_full().flex().child(self.render_sidebar(window, cx)).child(self.render_workspace(window, cx))
@@ -513,7 +603,8 @@ impl Render for CowriterApp {
             .text_size(r(13.))
             .child(body)
             .child(WindowControls::new())
-            .when_some(self.pending_screen, |this, screen| this.child(self.render_pending_screen(screen, cx)));
+            .when_some(self.pending_screen, |this, screen| this.child(self.render_pending_screen(screen, cx)))
+            .when(self.settings.is_some(), |this| this.child(self.render_settings(window, cx)));
         window_border().child(self.register_actions(root, cx))
     }
 }

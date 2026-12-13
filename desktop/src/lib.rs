@@ -10,6 +10,7 @@ pub mod format;
 pub mod math;
 pub mod prefs;
 pub mod project_fs;
+pub mod providers;
 pub mod theme;
 pub mod ui;
 pub mod views;

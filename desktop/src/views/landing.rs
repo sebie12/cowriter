@@ -220,7 +220,7 @@ impl CowriterApp {
                     .cursor_pointer()
                     .hover(move |style| style.bg(palette.hover).text_color(palette.text))
                     .tooltip(Tip::text("Settings").keys(&[MOD_KEY, ","]).build())
-                    .on_click(cx.listener(|this, _, _, cx| this.open_screen(PendingScreen::Settings, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
                     .child(icon("settings").size(18.))
                     .child("Settings"),
             )
@@ -286,7 +286,7 @@ impl CowriterApp {
             .text_color(palette.text_2)
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover))
-            .on_click(cx.listener(|this, _, _, cx| this.open_screen(PendingScreen::Settings, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         match self.model_summary() {
             Some(model) => {
                 let (glyph, where_, color) = if model.no_tools {
