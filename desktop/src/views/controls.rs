@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::instructions;
 use crate::theme::{Palette, RADIUS_CONTROL, RADIUS_LG};
+use crate::ui::FocusRing as _;
 use crate::ui::{fade, icon, r};
 use crate::views::settings::{ButtonKind, button};
 
@@ -204,6 +205,7 @@ pub fn confirm_dialog(confirm: Confirm, palette: &Palette) -> AnyElement {
                                 .h(r(36.))
                                 .px(r(14.))
                                 .text_color(palette.text)
+                                .focus_ring()
                                 .on_click(move |_, window, cx| on_cancel(window, cx)),
                         )
                         .child(
@@ -211,6 +213,7 @@ pub fn confirm_dialog(confirm: Confirm, palette: &Palette) -> AnyElement {
                                 .h(r(36.))
                                 .px(r(14.))
                                 .bg(fade(palette.status_failed, 0.14))
+                                .focus_ring()
                                 .on_click(move |_, window, cx| on_confirm(window, cx)),
                         ),
                 ),

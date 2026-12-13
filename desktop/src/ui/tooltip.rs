@@ -7,6 +7,8 @@ use gpui_kit::{
     Styled, Window, div, point, px,
 };
 
+use gpui_kit::AnimationExt as _;
+
 use crate::theme::{PaletteExt, UI_FONT};
 use crate::ui::{r, shortcut};
 
@@ -83,5 +85,10 @@ impl Render for Tip {
                 this.child(div().text_color(palette.status_warning).child(warning))
             })
             .when(!keys.is_empty(), |this| this.child(shortcut(&keys, &palette)))
+            // `sidebar-tooltip-in`: a quick fade while it settles 4 px into place.
+            .relative()
+            .with_animation("tooltip-in", crate::motion::EASE_OUT_QUICK.animation(140), |tip, t| {
+                tip.opacity(t).left(px(-4. * (1. - t)))
+            })
     }
 }

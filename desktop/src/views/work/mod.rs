@@ -20,7 +20,8 @@ use crate::app::CowriterApp;
 use crate::draft::json;
 use crate::draft::{ContainerKind, EditorState, Marks};
 use crate::theme::{Palette, PaletteExt, RADIUS_MD, mono_font};
-use crate::ui::{Tip, fade, icon, r};
+use crate::ui::FocusRing as _;
+use crate::ui::{StatusTone, Tip, fade, icon, r, status_glyph};
 use crate::views::sidebar::{menu_item, menu_panel};
 use editor::{DraftEditor, DraftEvent};
 
@@ -394,6 +395,7 @@ impl CowriterApp {
                         _ => this,
                     })
                     .tooltip(Tip::text(label).build())
+                    .focus_ring()
                     .on_click(cx.listener(move |_, _, window, cx| {
                         editor.update(cx, |editor, cx| {
                             editor.command(cx, command);
@@ -426,8 +428,8 @@ impl CowriterApp {
             .font_weight(FontWeight::SEMIBOLD)
             .tooltip(Tip::text(review_tip).build())
             .map(|this| if can_review { this.cursor_pointer() } else { this.opacity(0.5) })
-            .when(can_review, |this| this.on_click(cx.listener(|this, _, _, cx| this.review_draft(cx))))
-            .when(reviewing, |this| this.child(icon("status-running").size(12.)))
+            .when(can_review, |this| this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.review_draft(cx))))
+            .when(reviewing, |this| this.child(status_glyph(StatusTone::Running, 12., palette.accent_ink)))
             .child(if reviewing { "Reviewing…" } else { "Review draft" });
         div()
             .flex()
@@ -508,7 +510,7 @@ impl CowriterApp {
                 .build(),
             )
             .when(!disabled, |this| {
-                this.on_click(cx.listener(move |this, _, _, cx| {
+                this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
                     if no_providers {
                         this.open_settings(cx);
                         return;
@@ -527,6 +529,7 @@ impl CowriterApp {
 
         let cell = |id: &'static str, label: &'static str, value: String, next: ModelPane| {
             menu_item(id, &palette)
+                .focus_ring()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.work.model_menu = Some(next);
                     cx.notify();
@@ -535,7 +538,8 @@ impl CowriterApp {
                 .child(div().flex_1().min_w_0().truncate().text_right().text_color(palette.text_3).child(value))
                 .child(icon("chevron-right").size(14.))
         };
-        let mut panel = menu_panel(&palette).w(r(280.)).max_h(r(360.)).id("model-menu").overflow_y_scroll();
+        let mut panel =
+            menu_panel(&palette, &self.menu_focus).w(r(280.)).max_h(r(360.)).id("model-menu").overflow_y_scroll();
         match pane {
             ModelPane::Root => {
                 let provider =
@@ -547,6 +551,7 @@ impl CowriterApp {
             _ => {
                 panel = panel.child(
                     menu_item("model-menu-back", &palette)
+                        .focus_ring()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.work.model_menu = Some(ModelPane::Root);
                             cx.notify();
@@ -562,6 +567,7 @@ impl CowriterApp {
                 let id = connection.id;
                 panel = panel.child(
                     menu_item(SharedString::from(format!("model-menu-connection-{id}")), &palette)
+                        .focus_ring()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_connection(id, cx);
                             this.work.model_menu = Some(ModelPane::Model);
@@ -605,6 +611,7 @@ impl CowriterApp {
                     let checked = selected.as_deref() == Some(id.as_str());
                     panel = panel.child(
                         menu_item(SharedString::from(format!("model-menu-model-{id}")), &palette)
+                            .focus_ring()
                             .on_click(cx.listener({
                                 let id = id.clone();
                                 move |this, _, _, cx| {
@@ -626,9 +633,14 @@ impl CowriterApp {
         div()
             .relative()
             .child(trigger)
-            .child(div().absolute().top(r(34.)).right_0().child(deferred(
-                anchored().anchor(gpui_kit::Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(panel),
-            )))
+            .child(
+                div().absolute().top(r(34.)).right_0().child(deferred(
+                    anchored()
+                        .anchor(gpui_kit::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(crate::motion::pop_in("model-menu-in", panel)),
+                )),
+            )
             .into_any_element()
     }
 
@@ -671,12 +683,12 @@ impl CowriterApp {
                 .child(div().text_color(palette.text_3).child(number.to_string()))
         };
         let mut filters = div().flex().flex_wrap().gap(r(6.)).px(r(16.)).pb(r(10.)).child(
-            chip("filter-all".into(), "All".into(), issues.len(), filter.is_none(), None).on_click(cx.listener(
-                |this, _, _, cx| {
+            chip("filter-all".into(), "All".into(), issues.len(), filter.is_none(), None).focus_ring().on_click(
+                cx.listener(|this, _, _, cx| {
                     this.work.filter = None;
                     cx.notify();
-                },
-            )),
+                }),
+            ),
         );
         for kind in IssueType::ALL {
             let (_, plural, _) = issue_label(kind);
@@ -688,6 +700,7 @@ impl CowriterApp {
                     filter == Some(kind),
                     Some(colors(kind).ink),
                 )
+                .focus_ring()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.work.filter = if this.work.filter == Some(kind) { None } else { Some(kind) };
                     cx.notify();
@@ -811,7 +824,7 @@ impl CowriterApp {
                 ]));
             }
             ReviewStatus::Reviewing => list.push(empty(vec![
-                icon("status-running").size(14.).into_any_element(),
+                status_glyph(StatusTone::Running, 14., palette.text_3),
                 "Reviewing your draft…".into_any_element(),
             ])),
             ReviewStatus::Error => list.push(
@@ -941,6 +954,7 @@ impl CowriterApp {
                 let id = id.clone();
                 move |this, hovered: &bool, _, cx| this.hover_issue(hovered.then(|| id.clone()), cx)
             }))
+            .focus_ring()
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| this.select_issue(id.clone(), cx)
@@ -1016,14 +1030,18 @@ impl CowriterApp {
                 .gap(r(6.))
                 .when_some(suggestion, |this, suggestion| {
                     let id = id.clone();
-                    this.child(small_button("apply", "Apply", true).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let id = id.clone();
-                        let suggestion = suggestion.clone();
-                        this.with_editor(cx, |editor, cx| editor.command(cx, |s| s.apply_suggestion(&id, &suggestion)));
-                    })))
+                    this.child(small_button("apply", "Apply", true).focus_ring().on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let id = id.clone();
+                            let suggestion = suggestion.clone();
+                            this.with_editor(cx, |editor, cx| {
+                                editor.command(cx, |s| s.apply_suggestion(&id, &suggestion))
+                            });
+                        },
+                    )))
                 })
-                .child(small_button("dismiss", "Dismiss", false).on_click(cx.listener({
+                .child(small_button("dismiss", "Dismiss", false).focus_ring().on_click(cx.listener({
                     let id = id.clone();
                     move |this, _, _, cx| {
                         cx.stop_propagation();

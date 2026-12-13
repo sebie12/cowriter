@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use gpui_kit::AnimationExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -24,6 +25,7 @@ use crate::instructions::{
     self as rules, Draft, MAX_ADDITIONAL_INSTRUCTIONS_LENGTH, MAX_SECTION_LENGTH, MAX_TITLE_LENGTH, SettingField,
 };
 use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_MD, mono_font};
+use crate::ui::FocusRing as _;
 use crate::ui::{fade, icon, r};
 use crate::views::controls::{
     Confirm, bullets, character_count, confirm_dialog, dropdown_button, field_hint, link_button,
@@ -583,7 +585,7 @@ impl CowriterApp {
             .child(
                 button("instructions-discard", "Discard", ButtonKind::Secondary, !dirty || saving, &palette)
                     .when(dirty && !saving, |this| {
-                        this.on_click(cx.listener(|this, _, _, cx| this.discard_instructions(cx)))
+                        this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.discard_instructions(cx)))
                     }),
             )
             .child(
@@ -596,7 +598,8 @@ impl CowriterApp {
                 )
                 .tooltip(crate::ui::Tip::text("Save changes").keys(&[crate::format::MOD_KEY, "S"]).build())
                 .when(can_save, |this| {
-                    this.on_click(cx.listener(|this, _, window, cx| this.request_save_instructions(window, cx)))
+                    this.focus_ring()
+                        .on_click(cx.listener(|this, _, window, cx| this.request_save_instructions(window, cx)))
                 }),
             );
 
@@ -619,7 +622,7 @@ impl CowriterApp {
                             .child(div().mr(r(7.)).child(icon("copy").size(15.)))
                             .child("Copy from another project")
                             .when(!saving, |this| {
-                                this.on_click(cx.listener(|this, _, _, cx| {
+                                this.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                                     this.instructions.menu = if this.instructions.menu == Some(Menu::Copy) {
                                         None
                                     } else {
@@ -633,12 +636,13 @@ impl CowriterApp {
                         let items = others.iter().map(|other| {
                             let id = other.id.clone();
                             menu_item(ElementId::Name(format!("copy-from-{}", other.id).into()), &palette)
+                                .focus_ring()
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.copy_instructions_from(id.clone(), cx)),
                                 )
                                 .child(div().truncate().child(other.title.clone()))
                         });
-                        let panel = menu_panel(&palette)
+                        let panel = menu_panel(&palette, &self.menu_focus)
                             .w(r(300.))
                             .max_h(r(360.))
                             .child(
@@ -660,11 +664,11 @@ impl CowriterApp {
                                 cx.notify();
                             }));
                         this.child(
-                            div()
-                                .absolute()
-                                .top(r(36.))
-                                .right_0()
-                                .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel))),
+                            div().absolute().top(r(36.)).right_0().child(deferred(
+                                anchored()
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(crate::motion::pop_in("settings-menu-in", panel)),
+                            )),
                         )
                     }),
             )
@@ -801,7 +805,7 @@ impl CowriterApp {
                             .h(r(38.))
                             .when(saving, |this| this.opacity(0.55))
                             .when(!saving, |this| {
-                                this.on_click(cx.listener(move |this, _, _, cx| {
+                                this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
                                     let open = this.settings_menu(form) == Some(field);
                                     this.set_settings_menu(form, (!open).then_some(field));
                                     cx.notify();
@@ -812,6 +816,7 @@ impl CowriterApp {
                         let items = field.choices().iter().map(|choice| {
                             let value = choice.value;
                             menu_item(ElementId::Name(format!("setting-{field:?}-{value}").into()), &palette)
+                                .focus_ring()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.set_settings_menu(form, None);
                                     this.choose_setting(form, field, value, cx);
@@ -824,18 +829,19 @@ impl CowriterApp {
                                 )
                                 .child(choice.label)
                         });
-                        let panel = menu_panel(&palette).min_w(r(200.)).children(items).on_mouse_down_out(cx.listener(
-                            move |this, _, _, cx| {
+                        let panel = menu_panel(&palette, &self.menu_focus)
+                            .min_w(r(200.))
+                            .children(items)
+                            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                                 this.set_settings_menu(form, None);
                                 cx.notify();
-                            },
-                        ));
+                            }));
                         this.child(
-                            div()
-                                .absolute()
-                                .top(r(42.))
-                                .left_0()
-                                .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel))),
+                            div().absolute().top(r(42.)).left_0().child(deferred(
+                                anchored()
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(crate::motion::pop_in("sections-menu-in", panel)),
+                            )),
                         )
                     }),
             )
@@ -869,6 +875,7 @@ impl CowriterApp {
             .text_color(palette.text_2)
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+            .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.instructions.advanced_open = !this.instructions.advanced_open;
                 cx.notify();
@@ -950,7 +957,7 @@ impl CowriterApp {
                                 &palette,
                             )
                             .when(!state.saving, |this| {
-                                this.on_click(cx.listener(|this, _, _, cx| {
+                                this.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm = Some(ConfirmKind::RestoreDefaults);
                                     cx.notify();
                                 }))
@@ -979,12 +986,12 @@ impl CowriterApp {
                                 .child(format!("Couldn’t load the chat’s instructions. {error}")),
                         )
                         .child(
-                            button("instructions-retry", "Try again", ButtonKind::Secondary, false, &palette).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            button("instructions-retry", "Try again", ButtonKind::Secondary, false, &palette)
+                                .focus_ring()
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.instructions.sections_error = None;
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         ),
                 );
             }
@@ -1076,7 +1083,7 @@ impl CowriterApp {
                     button(name("reset"), "Reset to default", ButtonKind::Secondary, state.saving, &palette).when(
                         !state.saving,
                         |this| {
-                            this.on_click(cx.listener(move |this, _, _, cx| {
+                            this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
                                 let (key, default) = (key.clone(), default.clone());
                                 this.edit_draft(cx, |draft, _| {
                                     draft.sections.insert(key, default);
@@ -1168,15 +1175,17 @@ impl CowriterApp {
                 if !show_raw {
                     let key = key.clone();
                     let input = input.clone();
-                    this.child(link_button(name("raw"), "Edit raw text".into(), &palette).ml(r(-8.)).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.instructions.raw_open.insert(key.clone());
-                            if let Some(input) = &input {
-                                input.update(cx, |s, cx| s.focus(window, cx));
-                            }
-                            cx.notify();
-                        }),
-                    ))
+                    this.child(
+                        link_button(name("raw"), "Edit raw text".into(), &palette).ml(r(-8.)).focus_ring().on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.instructions.raw_open.insert(key.clone());
+                                if let Some(input) = &input {
+                                    input.update(cx, |s, cx| s.focus(window, cx));
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
                 } else {
                     match input {
                         Some(input) => this.child(field_frame(over, &palette).child(
@@ -1188,12 +1197,14 @@ impl CowriterApp {
             })
             .when(show_raw && !has_draft, |this| {
                 let key = key.clone();
-                this.child(link_button(name("hide"), "Hide raw text".into(), &palette).ml(r(-8.)).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.instructions.raw_open.remove(&key);
-                        cx.notify();
-                    }),
-                ))
+                this.child(
+                    link_button(name("hide"), "Hide raw text".into(), &palette).ml(r(-8.)).focus_ring().on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.instructions.raw_open.remove(&key);
+                            cx.notify();
+                        }),
+                    ),
+                )
             })
             .into_any_element()
     }
@@ -1358,6 +1369,12 @@ fn skeleton(palette: &Palette) -> AnyElement {
         .children((0..3).map(|_| {
             div().flex().flex_col().gap(r(8.)).child(bar(0.22, 13.)).child(bar(0.68, 12.)).child(bar(0.54, 12.))
         }))
+        // `instructions-skeleton-pulse`: dims to 45 % and back every 1.4 s.
+        .with_animation(
+            "skeleton-pulse",
+            gpui_kit::Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+            |this, t| this.opacity(1. - 0.55 * (1. - (t * 2. - 1.).abs())),
+        )
         .into_any_element()
 }
 

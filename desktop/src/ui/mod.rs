@@ -19,6 +19,100 @@ use gpui_kit::{
 
 use crate::theme::Palette;
 
+thread_local! {
+    /// The palette's focus colour, kept by `theme::sync_appearance` so a focus ring needs no palette.
+    pub static FOCUS_COLOR: std::cell::Cell<Hsla> = const { std::cell::Cell::new(gpui_kit::blue()) };
+}
+
+/// Keyboard focus for clickable elements: `button:focus-visible` in `styles.css`.
+pub trait FocusRing: gpui_kit::InteractiveElement + Sized {
+    /// Makes the element a Tab stop (Enter and Space click it) with a 2 px ring
+    /// in the focus colour, just inside its edge, when focus came from the keyboard.
+    fn focus_ring(self) -> Self {
+        let color = FOCUS_COLOR.with(|c| c.get());
+        self.tab_index(0).focus_visible(move |style| {
+            style.shadow(vec![gpui_kit::BoxShadow {
+                color,
+                offset: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                blur_radius: gpui_kit::px(0.),
+                spread_radius: gpui_kit::px(2.),
+                // Inset: GPUI fills an outer shadow under the whole element, which would
+                // cover a transparent button; an inset one is only the ring.
+                inset: true,
+            }])
+        })
+    }
+}
+
+impl<T: gpui_kit::InteractiveElement> FocusRing for T {}
+
+/// A move between the tab stops inside a container (a menu, the project list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Prev,
+    First,
+    Last,
+}
+
+/// Moves focus between the tab stops inside `container`, whose handle is not
+/// a stop itself. `wrap`: past either end goes round
+/// (menus); otherwise focus stays at the end (the project list).
+pub fn step_focus(
+    container: &gpui_kit::FocusHandle,
+    step: Step,
+    wrap: bool,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) {
+    let inside = |window: &gpui_kit::Window, cx: &gpui_kit::App| {
+        container.contains_focused(window, cx) && !container.is_focused(window)
+    };
+    let before = window.focused(cx);
+    let first = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        window.focus(container, cx);
+        window.focus_next(cx);
+    };
+    let last = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        window.focus(container, cx);
+        let mut last = None;
+        for _ in 0..256 {
+            window.focus_next(cx);
+            if !inside(window, cx) || window.focused(cx) == last {
+                break;
+            }
+            last = window.focused(cx);
+        }
+        if let Some(last) = last {
+            window.focus(&last, cx);
+        }
+    };
+    match step {
+        Step::First => first(window, cx),
+        Step::Last => last(window, cx),
+        Step::Next => {
+            window.focus_next(cx);
+            if !inside(window, cx) {
+                if wrap {
+                    first(window, cx);
+                } else if let Some(before) = before {
+                    window.focus(&before, cx);
+                }
+            }
+        }
+        Step::Prev => {
+            window.focus_prev(cx);
+            if !inside(window, cx) {
+                if wrap {
+                    last(window, cx);
+                } else if let Some(before) = before {
+                    window.focus(&before, cx);
+                }
+            }
+        }
+    }
+}
+
 /// CSS pixels at the default zoom, as rems.
 pub fn r(px: f32) -> Rems {
     rems(px / 16.)

@@ -24,6 +24,7 @@ use crate::app::CowriterApp;
 use crate::conversation::{self as conv, Block, CardKind, SourceCard, SourceResult};
 use crate::format::parse_timestamp;
 use crate::theme::{PROSE_FONT, Palette, PaletteExt, RADIUS_CONTROL};
+use crate::ui::FocusRing as _;
 use crate::ui::{Tip, fade, icon, r};
 use crate::views::markdown::{MarkdownStyle, render_markdown};
 use crate::views::project_views::{TabStatus, TabTone};
@@ -563,6 +564,7 @@ impl CowriterApp {
                                     .cursor_pointer()
                                     .shadow(shadow(&palette, 6., 18.))
                                     .tooltip(Tip::text("Jump to latest message").build())
+                                    .focus_ring()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.chat.pin = true;
                                         cx.notify();
@@ -648,7 +650,12 @@ impl CowriterApp {
                     .text_size(r(13.))
                     .text_color(palette.text_3)
                     .child(pulse_dot(palette.status_running, "activity-dot"))
-                    .child(conv::tool_activity(&call.tool_name)),
+                    // `tool-activity-in`: each new phrase fades in (the blur has no GPUI counterpart).
+                    .child(div().child(conv::tool_activity(&call.tool_name)).with_animation(
+                        SharedString::from(format!("activity-{}", call.id)),
+                        crate::motion::EASE_OUT.animation(260),
+                        |text, t| text.opacity(t),
+                    )),
             );
         } else if sending && !streaming {
             column = column.child(div().mb(r(34.)).child(typing_indicator("Thinking", &palette)));
@@ -741,6 +748,7 @@ impl CowriterApp {
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.hover).text_color(palette.text))
                     .tooltip(Tip::text(if copied { "Copied" } else { "Copy message" }).build())
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_message(&to_copy, cx)))
                     .child(icon(if copied { "check" } else { "copy" }).size(14.)),
             )
@@ -780,6 +788,7 @@ impl CowriterApp {
                     .text_color(palette.text_2)
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.hover))
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(toggle_key.clone(), cx)))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(14.).color(palette.text_3))
                     .child(div().text_color(palette.text).font_weight(FontWeight::SEMIBOLD).child("Sources"))
@@ -825,6 +834,7 @@ impl CowriterApp {
                         format!("Show {hidden} more {}", if hidden == 1 { "result" } else { "results" }),
                         &palette,
                     )
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(more_key.clone(), cx))),
                 )
             })
@@ -898,6 +908,7 @@ impl CowriterApp {
                                     if folded { "Show more".into() } else { "Show less".into() },
                                     &palette,
                                 )
+                                .focus_ring()
                                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(key.clone(), cx))),
                             )
                         })
@@ -937,6 +948,7 @@ impl CowriterApp {
             .cursor_pointer()
             .hover(move |s| s.text_color(palette.accent))
             .tooltip(Tip::text(tip).title(source.title.clone().unwrap_or_else(|| card.filename.clone())).build())
+            .focus_ring()
             .on_click(cx.listener(move |this, _, window, cx| this.open_source(id, page, window, cx)))
             .child(name)
             .into_any_element()
@@ -963,7 +975,7 @@ impl CowriterApp {
                     .shadow(shadow(&palette, 6., 18.))
                     .child("Delete this chat and its tool history?")
                     .child(pill("chat-delete-cancel", "Cancel", deleting, &palette).when(!deleting, |this| {
-                        this.on_click(cx.listener(|this, _, _, cx| {
+                        this.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                             this.chat.confirming_delete = false;
                             cx.notify();
                         }))
@@ -971,7 +983,9 @@ impl CowriterApp {
                     .child(
                         pill("chat-delete-confirm", if deleting { "Deleting…" } else { "Delete" }, deleting, &palette)
                             .text_color(palette.danger)
-                            .when(!deleting, |this| this.on_click(cx.listener(|this, _, _, cx| this.delete_chat(cx)))),
+                            .when(!deleting, |this| {
+                                this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.delete_chat(cx)))
+                            }),
                     )
                     .into_any_element()
             } else {
@@ -979,7 +993,7 @@ impl CowriterApp {
                 if sending {
                     button = button.tooltip(Tip::text("Wait for the reply to finish").build());
                 } else {
-                    button = button.on_click(cx.listener(|this, _, _, cx| {
+                    button = button.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                         this.chat.confirming_delete = true;
                         cx.notify();
                     }));
@@ -1009,6 +1023,7 @@ impl CowriterApp {
                         })
                         .build(),
                     )
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_stats_panel(cx)))
                     .child(icon("stats").size(15.)),
             )
@@ -1031,6 +1046,7 @@ impl CowriterApp {
                 .bg(palette.text)
                 .cursor_pointer()
                 .tooltip(Tip::text("Stop response").build())
+                .focus_ring()
                 .on_click(cx.listener(|this, _, _, cx| this.stop_reply(cx)))
                 .child(div().size(r(9.)).rounded(r(2.)).bg(palette.bg))
         } else {
@@ -1047,6 +1063,7 @@ impl CowriterApp {
                         this.bg(palette.text)
                             .text_color(palette.bg)
                             .cursor_pointer()
+                            .focus_ring()
                             .on_click(cx.listener(|this, _, window, cx| this.send_from_composer(window, cx)))
                     } else {
                         this.bg(palette.active).text_color(palette.text_3)
@@ -1076,6 +1093,7 @@ impl CowriterApp {
                                 .text_color(palette.accent)
                                 .underline()
                                 .cursor_pointer()
+                                .focus_ring()
                                 .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
                                 .child("Choose a chat model in Settings"),
                         )
@@ -1290,6 +1308,7 @@ impl CowriterApp {
                             .text_color(palette.text_3)
                             .cursor_pointer()
                             .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                            .focus_ring()
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_stats_panel(cx)))
                             .child(icon("close").size(14.)),
                     ),
@@ -1338,6 +1357,7 @@ impl CowriterApp {
                     .cursor_pointer()
                     .when(open, |this| this.bg(palette.hover))
                     .hover(move |s| s.bg(palette.hover))
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(toggle.clone(), cx)))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }).size(14.).color(palette.text_3))
                     .child(div().min_w_0().flex_1().child(label))
@@ -1430,6 +1450,7 @@ impl CowriterApp {
                     .gap(r(8.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(fade(palette.hover, 0.7)))
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(toggle.clone(), cx)))
                     .child(
                         div()

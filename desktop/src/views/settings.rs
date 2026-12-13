@@ -1,11 +1,14 @@
-//! Settings (`components/settings/`): a dialog with one section, "AI model":
+//! Settings (`components/settings/`): a dialog with two sections. "AI model":
 //! a card per provider, chosen like a radio button once connected, and that
 //! provider's models. The connect panel (`providers/ProviderAuthPanel.tsx`)
 //! opens beside it: choose a way to connect, then an API key, a Google
 //! sign-in in the browser, or the Ollama server address; and disconnect.
+//! "Appearance" (native app only): the theme, light, dark or the system's, or a
+//! custom one from a terminal colour scheme (`custom_theme`).
 
 use std::time::Duration;
 
+use gpui_kit::AnimationExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -19,15 +22,47 @@ use crate::api::{
 };
 use crate::app::CowriterApp;
 use crate::providers::{self, DEFAULT_OLLAMA_SERVER_URL};
-use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD};
+use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, ThemeChoice};
+use crate::ui::FocusRing as _;
 use crate::ui::{StatusTone, fade, icon, mix, r, status_glyph};
 
 /// OAuth sign-in is checked every 2 s, for up to 5 minutes.
 const OAUTH_POLL: Duration = Duration::from_secs(2);
 const OAUTH_ATTEMPTS: usize = 150;
 
+/// The dialog's sections, listed in its sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsSection {
+    #[default]
+    AiModel,
+    Appearance,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 2] = [SettingsSection::AiModel, SettingsSection::Appearance];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsSection::AiModel => "AI model",
+            SettingsSection::Appearance => "Appearance",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            SettingsSection::AiModel => "data",
+            SettingsSection::Appearance => "appearance",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsDialog {
+    pub section: SettingsSection,
+    /// The themes folder's files, read when Appearance opens.
+    themes: Option<Vec<crate::custom_theme::ThemeFile>>,
+    /// Why a custom theme couldn't be chosen or added.
+    theme_error: Option<String>,
     pub panel: Option<ProviderPanel>,
     /// The folded "can't use tools" models, opened or closed by the user.
     models_more_open: Option<bool>,
@@ -312,6 +347,293 @@ impl CowriterApp {
 
     // Rendering
 
+    /// The section list; the open section is highlighted.
+    fn settings_sidebar(&self, palette: &Palette, cx: &mut Context<Self>) -> Div {
+        let palette = *palette;
+        let current = self.settings.as_ref().map(|s| s.section).unwrap_or_default();
+        div()
+            .w(r(190.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(r(2.))
+            .py(r(24.))
+            .px(r(10.))
+            .border_r_1()
+            .border_color(palette.border_soft)
+            .bg(palette.sidebar)
+            .child(
+                div()
+                    .mx(r(10.))
+                    .mb(r(16.))
+                    .text_size(r(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text)
+                    .child("Settings"),
+            )
+            .children(SettingsSection::ALL.into_iter().map(|section| {
+                let active = section == current;
+                div()
+                    .id(SharedString::from(format!("settings-section-{}", section.label())))
+                    .min_h(r(34.))
+                    .flex()
+                    .items_center()
+                    .gap(r(9.))
+                    .px(r(10.))
+                    .rounded(r(RADIUS_CONTROL))
+                    .text_size(r(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .map(|this| {
+                        if active {
+                            this.bg(palette.active).text_color(palette.text)
+                        } else {
+                            this.text_color(palette.text_2).hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                        }
+                    })
+                    .focus_ring()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(settings) = &mut this.settings {
+                            settings.section = section;
+                            if section == SettingsSection::Appearance {
+                                settings.themes = Some(crate::custom_theme::list());
+                                settings.theme_error = None;
+                            }
+                            // The connect panel belongs to the AI model section.
+                            if section != SettingsSection::AiModel {
+                                settings.panel = None;
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon(section.icon()).size(16.))
+                    .child(section.label())
+            }))
+    }
+
+    fn choose_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let error = self.set_theme(choice, window, cx).err();
+        if let Some(settings) = &mut self.settings {
+            settings.theme_error = error;
+        }
+        cx.notify();
+    }
+
+    /// Picks a theme file, copies it into the themes folder and switches to it.
+    fn add_theme_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add theme".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                match crate::custom_theme::import(&path) {
+                    Ok(name) => this.choose_theme(ThemeChoice::Custom(name), window, cx),
+                    Err(error) => {
+                        if let Some(settings) = &mut this.settings {
+                            settings.theme_error = Some(format!("Couldn't add that theme. {error}"));
+                        }
+                    }
+                }
+                if let Some(settings) = &mut this.settings {
+                    settings.themes = Some(crate::custom_theme::list());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Settings → Appearance: the theme, as choices that work like radio buttons:
+    /// the built-in ones, then the custom themes in the themes folder.
+    fn render_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.palette();
+        let chosen = self.theme_choice().clone();
+        let dialog = self.settings.as_ref();
+        let themes = dialog.and_then(|d| d.themes.clone()).unwrap_or_default();
+        let error = dialog.and_then(|d| d.theme_error.clone());
+        let card = |id: SharedString, choice: Option<ThemeChoice>, title: String, text: String, swatch: Div| {
+            let selected = choice.as_ref() == Some(&chosen);
+            let usable = choice.is_some();
+            div()
+                .id(id)
+                .w(r(176.))
+                .flex()
+                .flex_col()
+                .gap(r(10.))
+                .p(r(12.))
+                .rounded(r(RADIUS_MD))
+                .border_1()
+                .border_color(if selected { palette.accent } else { palette.border })
+                .when(selected, |this| this.bg(fade(palette.accent, 0.08)))
+                .when(usable, |this| {
+                    this.cursor_pointer().when(!selected, |this| this.hover(move |s| s.bg(palette.hover))).focus_ring()
+                })
+                .when(!usable, |this| this.opacity(0.7))
+                .when_some(choice, |this, choice| {
+                    this.on_click(cx.listener(move |this, _, window, cx| this.choose_theme(choice.clone(), window, cx)))
+                })
+                .child(swatch)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(r(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(r(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text)
+                                .child(title),
+                        )
+                        .when(selected, |this| this.child(icon("check").size(14.).color(palette.accent))),
+                )
+                .child(div().text_size(r(12.5)).line_height(r(17.)).text_color(palette.text_2).child(text))
+        };
+        let built_in = ThemeChoice::BUILT_IN.map(|choice| {
+            let (title, text) = match choice {
+                ThemeChoice::Light => ("Light", "Dark text on a light background."),
+                ThemeChoice::Dark => ("Dark", "Light text on a dark background."),
+                _ => ("Match system", "Light or dark, following your computer's setting."),
+            };
+            let swatch = match choice {
+                ThemeChoice::Light => theme_swatch(&[Palette::light()]),
+                ThemeChoice::Dark => theme_swatch(&[Palette::dark()]),
+                _ => theme_swatch(&[Palette::light(), Palette::dark()]),
+            };
+            card(format!("theme-{title}").into(), Some(choice), title.into(), text.into(), swatch)
+        });
+        let custom: Vec<_> = themes
+            .iter()
+            .map(|theme| match &theme.palette {
+                Ok(colors) => card(
+                    format!("theme-custom-{}", theme.name).into(),
+                    Some(ThemeChoice::Custom(theme.name.clone())),
+                    theme.name.clone(),
+                    if colors.dark { "Custom, dark." } else { "Custom, light." }.into(),
+                    theme_swatch(&[*colors]),
+                ),
+                Err(problem) => card(
+                    format!("theme-custom-{}", theme.name).into(),
+                    None,
+                    theme.name.clone(),
+                    format!("Can't be used: {problem}"),
+                    div().h(r(64.)).rounded(r(6.)).border_1().border_dashed().border_color(palette.border),
+                ),
+            })
+            .collect();
+        // A chosen custom theme whose file is gone or broken: the system's look stands in.
+        let missing = match &chosen {
+            ThemeChoice::Custom(name) => match themes.iter().find(|t| &t.name == name) {
+                None => Some(format!(
+                    "The theme “{name}” isn't in the themes folder any more, so the system's look is used."
+                )),
+                Some(theme) if theme.palette.is_err() => {
+                    Some(format!("The theme “{name}” can't be read, so the system's look is used."))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let folder = crate::custom_theme::themes_dir();
+        let folder_label = folder
+            .as_ref()
+            .map_or("the themes folder".to_owned(), |dir| crate::format::display_path(&dir.to_string_lossy()));
+        let small = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(r(30.))
+                .px(r(12.))
+                .flex()
+                .items_center()
+                .rounded(r(RADIUS_CONTROL))
+                .border_1()
+                .border_color(palette.border)
+                .text_size(r(13.))
+                .text_color(palette.text_2)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(r(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text)
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .mt(r(6.))
+                    .text_size(r(13.5))
+                    .text_color(palette.text_2)
+                    .child("How Cowriter looks on this computer."),
+            )
+            .child(
+                div()
+                    .mt(r(26.))
+                    .child(legend("Theme", &palette))
+                    .child(div().flex().flex_wrap().gap(r(10.)).children(built_in)),
+            )
+            .child(
+                div()
+                    .mt(r(26.))
+                    .flex()
+                    .flex_col()
+                    .gap(r(10.))
+                    .child(legend("Custom themes", &palette).mb(r(0.)))
+                    .child(
+                        div()
+                            .text_size(r(13.))
+                            .line_height(r(19.))
+                            .text_color(palette.text_2)
+                            .child(format!(
+                                "Terminal colour schemes in Ghostty's format (lines like “background = #282a36” and “palette = 4=#bd93f9”). Add one here, or put the files in {folder_label}."
+                            )),
+                    )
+                    .children(missing.map(|text| callout_owned("Custom theme unavailable".into(), text.into(), None, &palette)))
+                    .children(error.map(|text| callout_owned("Theme not added".into(), text.into(), None, &palette)))
+                    .when(!custom.is_empty(), |this| this.child(div().flex().flex_wrap().gap(r(10.)).children(custom)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(r(8.))
+                            .child(
+                                small("theme-add", "Add theme file…")
+                                    .focus_ring()
+                                    .on_click(cx.listener(|this, _, window, cx| this.add_theme_file(window, cx))),
+                            )
+                            .when_some(folder, |this, folder| {
+                                this.child(small("theme-folder", "Open themes folder").focus_ring().on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        std::fs::create_dir_all(&folder).ok();
+                                        cx.open_with_system(&folder);
+                                    },
+                                )))
+                            })
+                            .child(small("theme-reload", "Reload").focus_ring().on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(settings) = &mut this.settings {
+                                    settings.themes = Some(crate::custom_theme::list());
+                                    settings.theme_error = None;
+                                }
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
         let viewport = window.viewport_size();
@@ -331,7 +653,7 @@ impl CowriterApp {
             .border_color(palette.dialog_border)
             .bg(palette.dialog)
             .map(|this| if panel_open { this.rounded_l(r(RADIUS_LG)) } else { this.rounded(r(RADIUS_LG)) })
-            .child(settings_sidebar(&palette))
+            .child(self.settings_sidebar(&palette, cx))
             .child(
                 div()
                     .id("settings-content")
@@ -342,13 +664,17 @@ impl CowriterApp {
                     .pt(r(28.))
                     .px(r(30.))
                     .pb(r(30.))
-                    .child(self.render_ai_settings(window, cx))
+                    .child(match self.settings.as_ref().map(|s| s.section).unwrap_or_default() {
+                        SettingsSection::AiModel => self.render_ai_settings(window, cx),
+                        SettingsSection::Appearance => self.render_appearance_settings(cx),
+                    })
                     .when(!panel_open, |this| {
                         this.child(
                             close_button("settings-close", &palette)
                                 .absolute()
                                 .top(r(14.))
                                 .right(r(14.))
+                                .focus_ring()
                                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
                         )
                     }),
@@ -523,6 +849,7 @@ impl CowriterApp {
                     false,
                     &palette,
                 )
+                .focus_ring()
                 .on_click(open_provider)
                 .into_any_element(),
                 None => small_button(
@@ -532,7 +859,7 @@ impl CowriterApp {
                     &palette,
                 )
                 .when(connecting, |this| this.opacity(0.6))
-                .when(!connecting, |this| this.on_click(open_provider))
+                .when(!connecting, |this| this.focus_ring().on_click(open_provider))
                 .into_any_element(),
             });
 
@@ -561,6 +888,7 @@ impl CowriterApp {
                         .flex_1()
                         .flex()
                         .cursor_pointer()
+                        .focus_ring()
                         .on_click(cx.listener(move |this, _, _, cx| this.select_connection(id, cx)))
                         .child(body),
                 )
@@ -661,6 +989,7 @@ impl CowriterApp {
                     .text_size(r(13.))
                     .cursor_pointer()
                     .hover(move |style| style.bg(palette.hover).text_color(palette.text_2))
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(settings) = &mut this.settings {
                             settings.models_more_open = Some(!open);
@@ -704,7 +1033,9 @@ impl CowriterApp {
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover))
             .when(refreshing, |this| this.opacity(0.6))
-            .when(!refreshing, |this| this.on_click(cx.listener(|this, _, _, cx| this.refresh_ai_settings(cx))))
+            .when(!refreshing, |this| {
+                this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.refresh_ai_settings(cx)))
+            })
             .child(icon("refresh").size(14.))
             .child(if refreshing { "Checking…" } else { "Try again" })
             .into_any_element()
@@ -735,6 +1066,7 @@ impl CowriterApp {
             .child(div().text_size(r(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(
                 close_button("provider-close", &palette)
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, _, cx| this.close_provider_panel(cx))),
             );
 
@@ -806,7 +1138,7 @@ impl CowriterApp {
                             .child(
                                 button("keep-it", "Keep it", ButtonKind::Secondary, panel.disconnecting, &palette)
                                     .when(!panel.disconnecting, |this| {
-                                        this.on_click(cx.listener(|this, _, _, cx| {
+                                        this.focus_ring().on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(panel) = this.panel_mut() {
                                                 panel.error = None;
                                                 panel.confirming_disconnect = false;
@@ -824,7 +1156,8 @@ impl CowriterApp {
                                     &palette,
                                 )
                                 .when(!panel.disconnecting, |this| {
-                                    this.on_click(cx.listener(move |this, _, _, cx| this.disconnect(id, cx)))
+                                    this.focus_ring()
+                                        .on_click(cx.listener(move |this, _, _, cx| this.disconnect(id, cx)))
                                 }),
                             ),
                     )
@@ -844,6 +1177,7 @@ impl CowriterApp {
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(move |style| style.bg(palette.hover))
+                        .focus_ring()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(panel) = this.panel_mut() {
                                 panel.error = None;
@@ -871,6 +1205,13 @@ impl CowriterApp {
             .children(error)
             .child(div().id("provider-step").flex_1().min_h_0().overflow_y_scroll().child(step))
             .children(disconnect)
+            // `provider-panel-in`: it slides out from behind the dialog.
+            .relative()
+            .with_animation(
+                SharedString::from(format!("provider-panel-{}", provider.id)),
+                crate::motion::EASE_OUT.animation(160),
+                |panel, t| panel.opacity(t).left(px(-18. * (1. - t))),
+            )
             .into_any_element()
     }
 
@@ -880,55 +1221,56 @@ impl CowriterApp {
             return div().into_any_element();
         };
         let selected = panel.method;
-        let options =
-            provider.auth_methods.iter().map(|method| {
-                let connectable = providers::connectable(method, &provider.id);
-                let checked = connectable.is_some() && connectable == selected;
-                div()
-                    .id(SharedString::from(format!("method-{method}")))
-                    .flex()
-                    .items_start()
-                    .gap(r(10.))
-                    .p(r(11.))
-                    .border_1()
-                    .rounded(r(RADIUS_MD))
-                    .map(|this| {
-                        if checked {
-                            this.border_color(palette.field_border).bg(palette.active)
-                        } else {
-                            this.border_color(palette.border).bg(palette.elevated)
+        let options = provider.auth_methods.iter().map(|method| {
+            let connectable = providers::connectable(method, &provider.id);
+            let checked = connectable.is_some() && connectable == selected;
+            div()
+                .id(SharedString::from(format!("method-{method}")))
+                .flex()
+                .items_start()
+                .gap(r(10.))
+                .p(r(11.))
+                .border_1()
+                .rounded(r(RADIUS_MD))
+                .map(|this| {
+                    if checked {
+                        this.border_color(palette.field_border).bg(palette.active)
+                    } else {
+                        this.border_color(palette.border).bg(palette.elevated)
+                    }
+                })
+                .map(|this| match connectable {
+                    Some(method) => this.cursor_pointer().focus_ring().on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(panel) = this.panel_mut() {
+                            panel.error = None;
+                            panel.method = Some(method);
                         }
-                    })
-                    .map(|this| match connectable {
-                        Some(method) => this.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(panel) = this.panel_mut() {
-                                panel.error = None;
-                                panel.method = Some(method);
-                            }
-                            cx.notify();
-                        })),
-                        None => this.opacity(0.5),
-                    })
-                    .child(radio(checked, &palette).mt(r(2.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(r(3.))
-                            .child(
-                                div()
-                                    .text_size(r(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(providers::auth_method_label(method)),
-                            )
-                            .child(div().text_color(palette.text_3).text_size(r(12.5)).line_height(r(18.)).child(
+                        cx.notify();
+                    })),
+                    None => this.opacity(0.5),
+                })
+                .child(radio(checked, &palette).mt(r(2.)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(r(3.))
+                        .child(
+                            div()
+                                .text_size(r(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(providers::auth_method_label(method)),
+                        )
+                        .child(
+                            div().text_color(palette.text_3).text_size(r(12.5)).line_height(r(18.)).child(
                                 connectable.map_or(
                                     "This flow is not available in the app.",
                                     providers::auth_method_description,
                                 ),
-                            )),
-                    )
-            });
+                            ),
+                        ),
+                )
+        });
         step_body()
             .child(step_heading(Some("Step 1 of 2"), "How do you want to connect?", None, &palette))
             .child(div().mt(r(20.)).flex().flex_col().gap(r(7.)).children(options))
@@ -936,13 +1278,14 @@ impl CowriterApp {
                 actions_row()
                     .child(
                         button("method-cancel", "Cancel", ButtonKind::Secondary, false, &palette)
+                            .focus_ring()
                             .on_click(cx.listener(|this, _, _, cx| this.close_provider_panel(cx))),
                     )
                     .child(
                         button("method-continue", "Continue", ButtonKind::Primary, selected.is_none(), &palette).when(
                             selected.is_some(),
                             |this| {
-                                this.on_click(cx.listener(|this, _, window, cx| {
+                                this.focus_ring().on_click(cx.listener(|this, _, window, cx| {
                                     let Some(panel) = this.panel_mut() else { return };
                                     panel.step = AuthStep::Credentials;
                                     match panel.method {
@@ -972,7 +1315,7 @@ impl CowriterApp {
         button(id, if only { "Cancel" } else { "Back" }, ButtonKind::Secondary, disabled, &palette).when(
             !disabled,
             |this| {
-                this.on_click(cx.listener(move |this, _, _, cx| {
+                this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
                     if only {
                         this.close_provider_panel(cx);
                     } else if let Some(panel) = this.panel_mut() {
@@ -1053,7 +1396,8 @@ impl CowriterApp {
                         &palette,
                     )
                     .when(!connecting && !empty, |this| {
-                        this.on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx)))
+                        this.focus_ring()
+                            .on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx)))
                     }),
                 ),
             )
@@ -1103,7 +1447,8 @@ impl CowriterApp {
                         &palette,
                     )
                     .when(!connecting && !empty, |this| {
-                        this.on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx)))
+                        this.focus_ring()
+                            .on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx)))
                     }),
                 ),
             )
@@ -1162,11 +1507,13 @@ impl CowriterApp {
                         .when_some(url, |this, url| {
                             this.child(
                                 button("oauth-reopen", "Open browser again", ButtonKind::Secondary, false, &palette)
+                                    .focus_ring()
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                             )
                         })
                         .child(
                             button("oauth-cancel", "Cancel", ButtonKind::Secondary, false, &palette)
+                                .focus_ring()
                                 .on_click(cx.listener(|this, _, _, cx| this.close_provider_panel(cx))),
                         ),
                 )
@@ -1203,7 +1550,8 @@ impl CowriterApp {
                         &palette,
                     )
                     .when(!connecting, |this| {
-                        this.on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx)))
+                        this.focus_ring()
+                            .on_click(cx.listener(|this, _, window, cx| this.submit_credentials(window, cx)))
                     }),
                 ),
             )
@@ -1215,42 +1563,36 @@ impl CowriterApp {
     }
 }
 
-fn settings_sidebar(palette: &Palette) -> Div {
+/// A small picture of a theme: a window in its colours, side by side for the system choice.
+fn theme_swatch(palettes: &[Palette]) -> Div {
+    let preview = |palette: Palette| {
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .bg(palette.bg)
+            .child(div().w(r(18.)).h_full().bg(palette.sidebar).border_r_1().border_color(palette.border_soft))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(r(5.))
+                    .p(r(8.))
+                    .child(div().w(r(34.)).h(r(5.)).rounded(r(3.)).bg(palette.text))
+                    .child(div().w(r(52.)).h(r(4.)).rounded(r(3.)).bg(palette.text_3))
+                    .child(div().w(r(44.)).h(r(4.)).rounded(r(3.)).bg(palette.text_3))
+                    .child(div().mt(r(3.)).w(r(22.)).h(r(7.)).rounded(r(4.)).bg(palette.accent)),
+            )
+    };
     div()
-        .w(r(190.))
-        .flex_none()
+        .h(r(64.))
         .flex()
-        .flex_col()
-        .py(r(24.))
-        .px(r(10.))
-        .border_r_1()
-        .border_color(palette.border_soft)
-        .bg(palette.sidebar)
-        .child(
-            div()
-                .mx(r(10.))
-                .mb(r(18.))
-                .text_size(r(18.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.text)
-                .child("Settings"),
-        )
-        // One section for now; new settings get their own entry here.
-        .child(
-            div()
-                .min_h(r(34.))
-                .flex()
-                .items_center()
-                .gap(r(9.))
-                .px(r(10.))
-                .rounded(r(RADIUS_CONTROL))
-                .bg(palette.active)
-                .text_color(palette.text)
-                .text_size(r(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .child(icon("data").size(16.))
-                .child("AI model"),
-        )
+        .overflow_hidden()
+        .rounded(r(6.))
+        .border_1()
+        .border_color(Palette::dark().border.opacity(0.5))
+        .children(palettes.iter().map(|palette| preview(*palette)))
 }
 
 fn legend(text: &'static str, palette: &Palette) -> Div {
@@ -1329,6 +1671,7 @@ fn model_row(
             }
         })
         .tooltip(tip.build())
+        .focus_ring()
         .on_click(cx.listener(move |this, _, _, cx| this.select_model(id.clone(), cx)))
         .child(div().min_w_0().flex_1().truncate().child(providers::display_model_name(model)))
         .when(!model.can_use_tools(), |this| {

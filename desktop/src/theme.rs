@@ -334,9 +334,44 @@ pub fn init(cx: &mut App) {
     cx.set_global(ActivePalette(Palette::dark()));
 }
 
-/// Applies the window's appearance to the palette and the Kit theme.
+/// The theme chosen in Settings → Appearance.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    /// Follow the system's light or dark setting.
+    #[default]
+    System,
+    Light,
+    Dark,
+    /// A theme file in the themes folder, by name (`custom_theme`).
+    Custom(String),
+}
+
+impl ThemeChoice {
+    pub const BUILT_IN: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+}
+
+/// What [`sync_appearance`] applies: the choice, and a custom theme's palette
+/// (`None` while a custom theme can't be read: the system's look stands in).
+#[derive(Clone, Default)]
+pub struct ChosenTheme {
+    pub choice: ThemeChoice,
+    pub custom: Option<Palette>,
+}
+
+impl Global for ChosenTheme {}
+
+/// Applies the chosen theme (or the window's appearance) to the palette and
+/// the Kit theme. `COWRITER_APPEARANCE=light` (or `dark`) overrides both.
 pub fn sync_appearance(window: &mut Window, cx: &mut App) {
-    let palette = Palette::for_appearance(window.appearance());
+    let chosen = cx.try_global::<ChosenTheme>().cloned().unwrap_or_default();
+    let palette = match (std::env::var("COWRITER_APPEARANCE").as_deref().map(str::trim), &chosen.choice) {
+        (Ok("light"), _) | (_, ThemeChoice::Light) => Palette::light(),
+        (Ok("dark"), _) | (_, ThemeChoice::Dark) => Palette::dark(),
+        (_, ThemeChoice::Custom(_)) if chosen.custom.is_some() => chosen.custom.unwrap_or_else(Palette::dark),
+        _ => Palette::for_appearance(window.appearance()),
+    };
+    crate::ui::FOCUS_COLOR.with(|c| c.set(palette.focus));
     let mode = if palette.dark { ThemeMode::Dark } else { ThemeMode::Light };
     cx.set_global(ActivePalette(palette));
     Theme::change(mode, Some(window), cx);

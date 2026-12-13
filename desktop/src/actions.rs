@@ -19,8 +19,24 @@ actions!(
         Dismiss,
         AddSources,
         SaveInstructions,
+        FocusNext,
+        FocusPrev,
+        MenuNext,
+        MenuPrev,
+        MenuFirst,
+        MenuLast,
+        MenuLeave,
+        ListNext,
+        ListPrev,
+        ListFirst,
+        ListLast,
     ]
 );
+
+/// The key context of an open menu: arrows, Home and End move between its items.
+pub const MENU_CONTEXT: &str = "Menu";
+/// The key context of the start screen's project list: arrows, Home and End move between projects.
+pub const LIST_CONTEXT: &str = "ProjectList";
 
 /// The key context of the root view; the bindings only apply inside it.
 pub const ROOT_CONTEXT: &str = "Cowriter";
@@ -51,5 +67,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, context),
         KeyBinding::new(m!("o"), AddSources, context),
         KeyBinding::new(m!("s"), SaveInstructions, context),
+        KeyBinding::new("tab", FocusNext, context),
+        KeyBinding::new("shift-tab", FocusPrev, context),
+        KeyBinding::new("down", MenuNext, Some(MENU_CONTEXT)),
+        KeyBinding::new("up", MenuPrev, Some(MENU_CONTEXT)),
+        KeyBinding::new("home", MenuFirst, Some(MENU_CONTEXT)),
+        KeyBinding::new("end", MenuLast, Some(MENU_CONTEXT)),
+        KeyBinding::new("down", ListNext, Some(LIST_CONTEXT)),
+        KeyBinding::new("up", ListPrev, Some(LIST_CONTEXT)),
+        KeyBinding::new("home", ListFirst, Some(LIST_CONTEXT)),
+        KeyBinding::new("end", ListLast, Some(LIST_CONTEXT)),
+        // Tab leaves a menu and closes it, as the web popovers do.
+        KeyBinding::new("tab", MenuLeave, Some(MENU_CONTEXT)),
+        KeyBinding::new("shift-tab", MenuLeave, Some(MENU_CONTEXT)),
     ]);
 }

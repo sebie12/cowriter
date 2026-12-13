@@ -12,6 +12,7 @@ use gpui_kit::{
 use crate::app::CowriterApp;
 use crate::format::{MOD_KEY, display_path};
 use crate::theme::{Palette, PaletteExt, RADIUS_MD, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH, WORDMARK_FONT};
+use crate::ui::FocusRing as _;
 use crate::ui::window_frame::on_drag_press;
 use crate::ui::{StatusTone, Tip, fade, icon, mix, r, shortcut, status_glyph};
 use crate::views::project_views::{ProjectView, TabTone};
@@ -49,6 +50,7 @@ impl CowriterApp {
                     .hover(move |style| style.bg(palette.hover))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .tooltip(Tip::text("All projects").build())
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, _, cx| this.show_all_projects(cx)))
                     .child(icon("quill-mark").size(if collapsed { 26. } else { 22. }).color(palette.accent))
                     .when(!collapsed, |this| {
@@ -75,6 +77,7 @@ impl CowriterApp {
             .text_color(if collapsed { palette.text_2 } else { palette.text_3 })
             .when(switcher_open, |this| this.bg(palette.hover).text_color(palette.text))
             .hover(move |style| style.bg(palette.hover).text_color(palette.text))
+            .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar.switcher_open = !this.sidebar.switcher_open;
                 this.sidebar.help_open = false;
@@ -170,10 +173,25 @@ impl CowriterApp {
 
         let foot = self.render_sidebar_foot(collapsed, icon_size, cx);
 
+        // The width eases between rail and full width (`transition: width 160ms`); the content switches at once.
+        let (from, to) =
+            if collapsed { (SIDEBAR_WIDTH, SIDEBAR_RAIL_WIDTH) } else { (SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH) };
+        let progress = self
+            .sidebar
+            .toggled
+            .filter(|_| !cx.reduce_motion())
+            .map(|at| at.elapsed().as_secs_f32() / 0.16)
+            .filter(|t| *t < 1.);
+        if progress.is_some() {
+            window.request_animation_frame();
+        }
+        let width = progress.map_or(to, |t| from + (to - from) * crate::motion::EASE_OUT_QUICK.at(t));
+
         div()
             .relative()
             .h_full()
-            .w(r(if collapsed { SIDEBAR_RAIL_WIDTH } else { SIDEBAR_WIDTH }))
+            .w(r(width))
+            .when(progress.is_some(), |this| this.overflow_hidden())
             .flex_none()
             .flex()
             .flex_col()
@@ -239,6 +257,7 @@ impl CowriterApp {
                 }
             })
             .tooltip(tip.build())
+            .focus_ring()
             .on_click(cx.listener(move |this, _, _, cx| this.select_view(view, cx)))
             .child(glyph)
             .when(!collapsed, |this| {
@@ -287,6 +306,7 @@ impl CowriterApp {
             .min_h(r(if collapsed { 38. } else { 44. }))
             .when(!collapsed, |this| this.w_full().py(r(4.)))
             .tooltip(model_tip.build())
+            .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
             .child(icon(glyph).size(icon_size).color(if warn { palette.status_warning } else { palette.text_2 }))
             .when(!collapsed, |this| {
@@ -324,11 +344,13 @@ impl CowriterApp {
             .when(!collapsed, |this| this.flex_1().min_w_0())
             .text_size(r(13.5))
             .tooltip(Tip::text("Settings").keys(&[MOD_KEY, ","]).build())
+            .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
             .child(icon("settings").size(icon_size))
             .when(!collapsed, |this| this.child("Settings"));
         let mut help = icon_button("sidebar-help", &palette)
             .when(help_open, |this| this.bg(palette.hover))
+            .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar.help_open = !this.sidebar.help_open;
                 this.sidebar.switcher_open = false;
@@ -343,6 +365,7 @@ impl CowriterApp {
             .tooltip(
                 Tip::text(if collapsed { "Expand sidebar" } else { "Collapse sidebar" }).keys(&[MOD_KEY, "\\"]).build(),
             )
+            .focus_ring()
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
             .child(icon("panel").size(icon_size));
 
@@ -381,7 +404,7 @@ impl CowriterApp {
             .map(|other| (other.id.clone(), other.title.clone()))
             .collect();
 
-        let mut panel = menu_panel(&palette).w(r(260.));
+        let mut panel = menu_panel(&palette, &self.menu_focus).w(r(260.));
         if project.path_missing {
             panel = panel.child(
                 div()
@@ -407,6 +430,7 @@ impl CowriterApp {
                     })
                     .child(
                         menu_item("locate-folder", &palette)
+                            .focus_ring()
                             .on_click(cx.listener(|this, _, _, cx| this.locate_folder(cx)))
                             .child(icon("folder").size(15.))
                             .child("Locate folder…"),
@@ -420,6 +444,7 @@ impl CowriterApp {
         for (id, title) in recent {
             panel = panel.child(
                 menu_item(SharedString::from(format!("switch-{id}")), &palette)
+                    .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.select_project(id.clone(), cx)))
                     .child(div().truncate().child(title)),
             );
@@ -428,12 +453,14 @@ impl CowriterApp {
             .child(div().h_px().my(r(4.)).bg(palette.border_soft))
             .child(
                 menu_item("all-projects", &palette)
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, _, cx| this.show_all_projects(cx)))
                     .child(icon("projects").size(15.))
                     .child("All projects"),
             )
             .child(
                 menu_item("new-project", &palette)
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
                     .child(icon("folder-plus").size(15.))
                     .child("New project"),
@@ -446,7 +473,11 @@ impl CowriterApp {
         // Below the switcher, or to the right of the rail.
         let anchor = div().absolute();
         let anchor = if collapsed { anchor.top_0().left(r(46.)) } else { anchor.top(r(52.)).left_0() };
-        anchor.child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel))).into_any_element()
+        anchor
+            .child(deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(crate::motion::pop_in("switcher-in", panel)),
+            ))
+            .into_any_element()
     }
 
     fn render_help(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -489,7 +520,7 @@ impl CowriterApp {
                 )
                 .child(shortcut(&[MOD_KEY, number.as_str()], &palette))
         });
-        let panel = menu_panel(&palette)
+        let panel = menu_panel(&palette, &self.menu_focus)
             .w(r(320.))
             .p(r(14.))
             .child(heading("Tabs"))
@@ -513,6 +544,7 @@ impl CowriterApp {
                     .border_color(palette.border)
                     .cursor_pointer()
                     .hover(move |style| style.bg(palette.hover))
+                    .focus_ring()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar.help_open = false;
                         cx.notify();
@@ -529,7 +561,10 @@ impl CowriterApp {
             .bottom_0()
             .left(r(46.))
             .child(deferred(
-                anchored().anchor(gpui_kit::Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(panel),
+                anchored()
+                    .anchor(gpui_kit::Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(crate::motion::pop_in("help-in", panel)),
             ))
             .into_any_element()
     }
@@ -577,9 +612,13 @@ fn status_dot(color: gpui_kit::Hsla, palette: &Palette) -> Div {
         .border_color(palette.sidebar)
 }
 
-pub fn menu_panel(palette: &Palette) -> Div {
+/// A floating menu. `focus` is the app's menu handle: the menu takes focus when it
+/// opens, so the arrow keys move between its items.
+pub fn menu_panel(palette: &Palette, focus: &gpui_kit::FocusHandle) -> Div {
     // Menus float over other controls: clicks on them must not reach what is underneath.
     div()
+        .track_focus(focus)
+        .key_context(crate::actions::MENU_CONTEXT)
         .occlude()
         .flex()
         .flex_col()

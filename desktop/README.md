@@ -27,6 +27,13 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   theme is generated from the same palette.
 - `src/assets.rs`: icons converted from `components/ui/Icons.tsx` (served as `cowriter/icons/*.svg`), images, and the
   bundled fonts (SN Pro static weights, Atkinson Hyperlegible, Miniver).
+- `src/motion.rs`: the CSS easing curves `styles.css` uses, `pop_in`/`slide_in` for popovers and panels, and the
+  system's reduce-motion setting (GNOME `enable-animations`, macOS `reduceMotion`; `COWRITER_REDUCE_MOTION=1`
+  overrides it), handed to GPUI so its animations show still frames.
+- `src/custom_theme.rs`: custom themes, terminal colour schemes in Ghostty's format (`background = #282a36`,
+  `palette = 4=#bd93f9`) kept in `~/.config/cowriter/themes/`, one file per theme. The app palette is derived
+  from them: blends of background and foreground for surfaces, borders and text, ANSI blue for the accent, and
+  the ANSI colours for statuses and proofreading issues, each checked for contrast. Unit-tested.
 - `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline.
 - `src/app.rs`: the root view and app state (projects with the server-down retry, the chat model, the open project
   and tab, the sidebar), the shortcuts from `src/actions.rs`, and zoom. `src/chat_model.rs` holds the connection and
@@ -63,7 +70,9 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   (shaped `WrappedLine`s, selection, caret, highlights) and takes typing through GPUI's input handler, so IME works;
   `mod.rs` holds the toolbar, model menu, review and feedback panel, and saves the draft 800 ms after the last edit,
   and right away on leaving the project or closing the window.
-- `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
+- `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame, and
+  keyboard focus: `FocusRing::focus_ring` makes a clickable element a Tab stop with a ring shown on keyboard
+  focus, and `step_focus` moves between the items of a menu or the start screen's project list). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
   whole UI scales.
 
@@ -79,8 +88,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 5 | Memories and Instructions | done |
 | 6 | New project modal and autofill, locate folder | done |
 | 7 | Work tab: rich-text draft editor and proofreading | done |
-| 8 | Motion, quill animation, light theme and keyboard polish | next |
-| 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | |
+| 8 | Motion, quill animation, light theme and keyboard polish; Appearance settings and custom themes | done |
+| 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | next |
 
 ## Decisions
 
@@ -109,6 +118,11 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   ProseMirror's document shape but stores it flat, a block per textblock with its container path, which makes
   positions, line layout and the review's offsets simple. Undo keeps whole-document snapshots (drafts are short),
   grouped by 500 ms the way Tiptap's history is.
+- **Appearance is a native-app setting.** The web app only follows the system; Settings → Appearance adds
+  light, dark, the system's, and custom themes from terminal colour schemes. `COWRITER_APPEARANCE=light|dark`
+  overrides the choice, for checking both themes.
+- **Focus rings are inset.** GPUI paints an outer box shadow under the whole element, which fills transparent
+  buttons, so the 2 px focus ring sits just inside the edge rather than 2 px outside it like the CSS outline.
 - **Chat scrolling follows content, not every frame.** Pinning to the end on each render undid wheel scrolling
   (one notch is less than the 96 px "near the end" margin), so the chat scrolls along only when the conversation
   grows, as the web app does.
