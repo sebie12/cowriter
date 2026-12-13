@@ -68,7 +68,7 @@ This starts the backend and the app (a release build, compiled the first time) t
 
 ```bash
 backend/.venv/bin/python backend/app.py                # Flask on 127.0.0.1:5000
-cargo run --manifest-path desktop/Cargo.toml           # the app
+(cd desktop && cargo run)                              # the app
 ```
 
 Then choose where the AI runs in Settings (`Ctrl/Cmd+,`): Ollama on this computer, or connect a cloud provider.
@@ -92,9 +92,9 @@ Custom themes go in `cowriter/themes/` in the system's config directory (`~/.con
 
 ```bash
 backend/.venv/bin/python -m unittest discover -s backend/tests      # backend tests (run from the repo root)
-cargo test --manifest-path desktop/Cargo.toml --lib                 # app unit tests
-cargo clippy --manifest-path desktop/Cargo.toml --all-targets       # lint, kept warning-free
-cargo fmt --manifest-path desktop/Cargo.toml
+(cd desktop && cargo test --lib)                                    # app unit tests
+(cd desktop && cargo clippy --all-targets)                          # lint, kept warning-free
+(cd desktop && cargo fmt)
 
 # After changing a database model: generate a migration, review it, apply it
 backend/.venv/bin/flask --app backend.app db migrate -m "describe the change"

@@ -9,10 +9,10 @@ remain in git history. The notes below still name the TS files each module was p
 
 ```bash
 backend/.venv/bin/python backend/app.py                    # Flask on 127.0.0.1:5000
-cargo run --manifest-path desktop/Cargo.toml               # the app (COWRITER_API_BASE_URL overrides the server URL)
-cargo test --manifest-path desktop/Cargo.toml --lib        # unit tests (API client, prefs, folder listing, theme, chat rules, math delimiters, source names and statuses)
-cargo clippy --manifest-path desktop/Cargo.toml --all-targets
-cargo fmt --manifest-path desktop/Cargo.toml
+(cd desktop && cargo run)                                  # the app (COWRITER_API_BASE_URL overrides the server URL)
+(cd desktop && cargo test --lib)                           # unit tests (API client, prefs, folder listing, theme, chat rules, math delimiters, source names and statuses)
+(cd desktop && cargo clippy --all-targets)
+(cd desktop && cargo fmt)
 ```
 
 `rust-toolchain.toml` pins Rust 1.100.1: GPUI needs a newer compiler than the machine default. rustup installs

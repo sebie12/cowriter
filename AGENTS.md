@@ -12,9 +12,9 @@
 
 - Install Python deps: `python -m venv backend/.venv` then `backend/.venv/bin/pip install -r backend/requirements.txt`.
 - Apply migrations: `backend/.venv/bin/flask --app backend.app db upgrade`. After model changes: `backend/.venv/bin/flask --app backend.app db migrate -m "..."`, review the file, then upgrade.
-- Start Flask: `backend/.venv/bin/python backend/app.py`. Start the app in another terminal: `cargo run --manifest-path desktop/Cargo.toml`. `python run.py` starts both.
+- Start Flask: `backend/.venv/bin/python backend/app.py`. Start the app in another terminal: `(cd desktop && cargo run)`. `python run.py` starts both.
 - Backend tests (run from repo root): `backend/.venv/bin/python -m unittest discover -s backend/tests`; single module: `backend/.venv/bin/python -m unittest backend.tests.test_chat_route`.
-- Desktop checks: `cargo test --manifest-path desktop/Cargo.toml --lib`, `cargo clippy --manifest-path desktop/Cargo.toml --all-targets` (warning-free), `cargo fmt --manifest-path desktop/Cargo.toml`.
+- Desktop checks: `(cd desktop && cargo test --lib)`, `(cd desktop && cargo clippy --all-targets)` (warning-free), `(cd desktop && cargo fmt)`.
 
 ## API And Runtime Gotchas
 

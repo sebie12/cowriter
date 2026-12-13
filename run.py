@@ -28,15 +28,15 @@ def cargo_command() -> str:
     return command
 
 
-def start_process(label: str, command: list[str]) -> subprocess.Popen[bytes]:
+def start_process(label: str, command: list[str], cwd: Path = ROOT) -> subprocess.Popen[bytes]:
     print(f"Starting {label}: {' '.join(command)}", flush=True)
     if os.name == "nt":
         return subprocess.Popen(
             command,
-            cwd=ROOT,
+            cwd=cwd,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
-    return subprocess.Popen(command, cwd=ROOT, start_new_session=True)
+    return subprocess.Popen(command, cwd=cwd, start_new_session=True)
 
 
 def stop_process(process: subprocess.Popen[bytes]) -> None:
@@ -84,10 +84,8 @@ def main() -> int:
         ))
         processes.append((
             "desktop app",
-            start_process(
-                "desktop app",
-                [cargo_command(), "run", "--release", "--manifest-path", str(ROOT / "desktop" / "Cargo.toml")],
-            ),
+            # From desktop/, so rustup uses the Rust version pinned in desktop/rust-toolchain.toml.
+            start_process("desktop app", [cargo_command(), "run", "--release"], cwd=ROOT / "desktop"),
         ))
         print("Closing the Cowriter window or pressing Ctrl+C stops both.", flush=True)
 

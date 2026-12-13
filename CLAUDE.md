@@ -31,11 +31,11 @@ backend/.venv/bin/flask --app backend.app db migrate -m "describe the change"   
 backend/.venv/bin/python backend/app.py   # Flask on 127.0.0.1:5000 (the app does NOT start it)
 python run.py                             # Flask + the desktop app (release build) together; closing the window stops both
 
-# Native GPUI app (desktop/; pinned Rust 1.100.1 via desktop/rust-toolchain.toml)
-cargo run --manifest-path desktop/Cargo.toml                        # needs Flask running; COWRITER_API_BASE_URL overrides the URL
-cargo test --manifest-path desktop/Cargo.toml --lib                 # unit tests
-cargo clippy --manifest-path desktop/Cargo.toml --all-targets       # lint (keep it warning-free)
-cargo fmt --manifest-path desktop/Cargo.toml                        # desktop/rustfmt.toml: 120 columns
+# Native GPUI app (desktop/). Run cargo from inside desktop/: rustup only applies its pinned Rust 1.100.1 (desktop/rust-toolchain.toml) there
+(cd desktop && cargo run)                                           # needs Flask running; COWRITER_API_BASE_URL overrides the URL
+(cd desktop && cargo test --lib)                                    # unit tests
+(cd desktop && cargo clippy --all-targets)                          # lint (keep it warning-free)
+(cd desktop && cargo fmt)                                           # desktop/rustfmt.toml: 120 columns
 
 # Backend tests (unittest; run from repo root so `backend.*` imports resolve)
 backend/.venv/bin/python -m unittest discover -s backend/tests
