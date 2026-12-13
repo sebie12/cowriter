@@ -14,7 +14,7 @@ use crate::views::landing::error_banner;
 use crate::views::project_views::ProjectView;
 
 impl CowriterApp {
-    pub fn render_workspace(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
         let title = self.selected_project().map(|project| project.title.clone()).unwrap_or_default();
         let header = div()
@@ -41,12 +41,15 @@ impl CowriterApp {
             .overflow_hidden()
             .bg(palette.bg)
             .child(header)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(self.render_tab_body(self.active_view, cx)))
+            .child(div().flex_1().min_h_0().flex().flex_col().child(self.render_tab_body(self.active_view, window, cx)))
             .children(self.error.clone().map(|error| error_banner(error, &palette)))
             .into_any_element()
     }
 
-    fn render_tab_body(&self, view: ProjectView, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab_body(&mut self, view: ProjectView, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if view == ProjectView::Chat {
+            return self.render_chat(window, cx);
+        }
         let palette = *cx.palette();
         let phase = match view {
             ProjectView::Work => 7,

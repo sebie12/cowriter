@@ -8,7 +8,7 @@ way. The Flask server still has to be started separately.
 ```bash
 backend/.venv/bin/python backend/app.py                    # Flask on 127.0.0.1:5000
 cargo run --manifest-path desktop/Cargo.toml               # the app (COWRITER_API_BASE_URL overrides the server URL)
-cargo test --manifest-path desktop/Cargo.toml --lib        # unit tests (API client, prefs, project folder listing, theme)
+cargo test --manifest-path desktop/Cargo.toml --lib        # unit tests (API client, prefs, folder listing, theme, chat rules, math delimiters)
 cargo clippy --manifest-path desktop/Cargo.toml --all-targets
 cargo fmt --manifest-path desktop/Cargo.toml
 ```
@@ -32,8 +32,15 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   and tab, the sidebar), the shortcuts from `src/actions.rs`, and zoom. `src/chat_model.rs` holds the connection and
   model choice rules, `src/providers.rs` Settings' provider rules and wording (Ollama address check, model
   folding), `src/format.rs` the path and time formatting, all unit-tested.
-- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings). Tabs and dialogs not
-  yet ported show a placeholder naming their phase.
+- `src/prepare_math.rs`: `prepareMath` from `MarkdownContent.tsx`, without regexes: `\(…\)`, `\\(…\\)`, `\[…\]` on its
+  own lines and bare-TeX table cells become `$$` math; code is left alone; single `$` is never math.
+- `src/conversation.rs`: the chat's rules without UI: grouping document tool calls under replies (`Conversation.tsx`),
+  source cards from tool results (`SourceCards.tsx`), tool activity phrases (`toolActivity.ts`), and the statistics
+  rows and number formats (`ChatStatsPanel.tsx`), all unit-tested.
+- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat). Tabs and
+  dialogs not yet ported show a placeholder naming their phase. `views/markdown.rs` renders markdown (parsed with
+  `markdown`, GFM plus `$$` math) as GPUI elements; `views/chat.rs` is the Chat tab, whose reply streams in on a
+  background thread that queues events for the UI to apply every frame.
 - `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
   whole UI scales.
@@ -45,8 +52,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 0 | Crate, theme, assets, window frame, API client, prefs, math spike | done |
 | 1 | Landing, sidebar, workspace tabs, shortcuts, zoom, server-down retry | done |
 | 2 | Settings and provider connections (API key, OAuth, Ollama) | done |
-| 3 | Chat: streaming, markdown and math, sources, stats | next |
-| 4 | Documents: list, upload, preview, semantic search | |
+| 3 | Chat: streaming, markdown and math, sources, stats | done |
+| 4 | Documents: list, upload, preview, semantic search | next |
 | 5 | Memories and Instructions | |
 | 6 | New project modal and autofill, locate folder | |
 | 7 | Work tab: rich-text draft editor and proofreading | |
@@ -62,11 +69,20 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   output, and one required dependency (`skrifa`). On the 61 display formulas extracted from the project's sources it
   rendered 60, at about 0.4 ms each. The one failure was an OCR artifact, `\operatorname*{m i n}`, which will show as
   TeX source the way KaTeX's `throwOnError: false` does. The SVG output is correctly bounded; the crate's own PNG
-  backend clips tall formulas, so it isn't used. Glyphs are black paths, so GPUI's `svg()` tints them with the text
-  color. This replaces the planned typst + mitex pipeline, which would pull in a document compiler to typeset
+  backend clips tall formulas, so it isn't used. Formulas are rendered in the text color and drawn with `img()`. GPUI
+  rasterizes an SVG at its own size, and latex-rust sizes it for a 1 pt font, so `views/markdown.rs` rewrites the root's
+  width and height to 64 px per em first. This replaces the planned typst + mitex pipeline, which would pull in a document compiler to typeset
   formulas. `src/math.rs` renders and caches formulas with their baseline for inline alignment.
 - **Shortcuts use `ctrl-`/`cmd-` chosen at compile time.** GPUI's `secondary-` modifier only parses when the
   keymap is loaded with an OS, which `KeyBinding::new` doesn't pass. Zoom binds both `=` and `+` so it works on
   layouts where `+` has its own key.
 - **HTTP: `ureq`, blocking and without TLS.** The client only talks to the loopback Flask server, and GPUI already
   has a background executor, so there is no async runtime and no TLS stack.
+- **Markdown: `markdown` (markdown-rs), rendered from its syntax tree.** It parses GFM and `$$` math (with
+  `math_text_single_dollar` off) into an mdast that maps one to one onto GPUI elements. A paragraph without math is
+  one `StyledText` with a run per mark (inline code switches the font); with inline math, words and formulas wrap
+  as separate pieces on a shared baseline, since GPUI text can't hold images. Tables are a GPUI grid with equal
+  columns, not the browser's auto-sized ones. Parsed trees and math images are cached by source.
+- **Chat scrolling follows content, not every frame.** Pinning to the end on each render undid wheel scrolling
+  (one notch is less than the 96 px "near the end" margin), so the chat scrolls along only when the conversation
+  grows, as the web app does.

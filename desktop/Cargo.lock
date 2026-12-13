@@ -1143,6 +1143,7 @@ dependencies = [
  "gpui-kit",
  "jiff 1.1.1",
  "latex-rust",
+ "markdown",
  "serde",
  "serde_json",
  "ureq",
