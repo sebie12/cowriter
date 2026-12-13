@@ -7,7 +7,7 @@ pub mod instructions;
 pub mod landing;
 pub mod markdown;
 pub mod memories;
-pub mod pending;
+pub mod project_modal;
 pub mod project_views;
 pub mod settings;
 pub mod sidebar;

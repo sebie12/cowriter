@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::api::Project;
-use crate::app::{CowriterApp, PendingScreen};
+use crate::app::CowriterApp;
 use crate::format::{MOD_KEY, display_path, project_time};
 use crate::theme::{PaletteExt, RADIUS_LG, RADIUS_MD, WORDMARK_FONT};
 use crate::ui::window_frame::on_drag_press;
@@ -263,7 +263,7 @@ impl CowriterApp {
                 .child(if retrying { "Checking…" } else { "Try again" })
             })
             .when(!retry, |this| {
-                this.on_click(cx.listener(|this, _, _, cx| this.open_screen(PendingScreen::NewProject, cx)))
+                this.on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
                     .child(icon("plus"))
                     .child("New project")
                     .child(div().ml(r(4.)).child(shortcut(&[MOD_KEY, "N"], &palette)))

@@ -58,12 +58,6 @@ pub struct ModelState {
     last_provider: Option<String>,
 }
 
-/// A screen that isn't in the native app yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PendingScreen {
-    NewProject,
-}
-
 #[derive(Default)]
 pub struct SidebarState {
     /// The user's choice while the window is narrow; reset when the width
@@ -83,7 +77,9 @@ pub struct CowriterApp {
     pub selected: Option<String>,
     pub active_view: ProjectView,
     pub sidebar: SidebarState,
-    pub pending_screen: Option<PendingScreen>,
+    pub new_project: Option<crate::views::project_modal::NewProjectDialog>,
+    /// A title the model suggested, put into the dialog's field at the next render.
+    pub pending_title: Option<(Entity<InputState>, String)>,
     pub settings: Option<SettingsDialog>,
     /// The error banner.
     pub error: Option<String>,
@@ -149,7 +145,8 @@ impl CowriterApp {
             selected: None,
             active_view: ProjectView::Work,
             sidebar: SidebarState::default(),
-            pending_screen: None,
+            new_project: None,
+            pending_title: None,
             settings: None,
             error: None,
             landing_filter,
@@ -243,7 +240,7 @@ impl CowriterApp {
         self.selected = Some(project_id.clone());
         // Each project opens on the Work view.
         self.active_view = ProjectView::Work;
-        self.pending_screen = None;
+        self.new_project = None;
         self.sidebar.switcher_open = false;
         self.sidebar.help_open = false;
         self.error = None;
@@ -536,14 +533,6 @@ impl CowriterApp {
         cx.notify();
     }
 
-    pub fn open_screen(&mut self, screen: PendingScreen, cx: &mut Context<Self>) {
-        self.pending_screen = Some(screen);
-        self.sidebar.switcher_open = false;
-        self.sidebar.help_open = false;
-        self.error = None;
-        cx.notify();
-    }
-
     fn zoom(&mut self, direction: i8, cx: &mut Context<Self>) {
         self.prefs.zoom = Prefs::zoom_step(self.prefs.zoom, direction);
         self.save_prefs();
@@ -565,8 +554,8 @@ impl CowriterApp {
         } else if self.sidebar.switcher_open || self.sidebar.help_open {
             self.sidebar.switcher_open = false;
             self.sidebar.help_open = false;
-        } else if self.pending_screen.is_some() {
-            self.pending_screen = None;
+        } else if self.dismiss_new_project(cx) {
+            return;
         } else if self.instructions.menu_open() {
             self.instructions.close_menu();
         } else if self.active_view == ProjectView::Memories && self.dismiss_memory_form(window, cx) {
@@ -584,16 +573,15 @@ impl CowriterApp {
     fn register_actions(&self, root: gpui_kit::Div, cx: &mut Context<Self>) -> gpui_kit::Div {
         // Shortcuts that open screens work on the start screen too, but not
         // while a dialog is open; tab shortcuts need an open project.
-        let in_project =
-            |this: &Self| this.selected.is_some() && this.pending_screen.is_none() && this.settings.is_none();
+        let in_project = |this: &Self| this.selected.is_some() && this.new_project.is_none() && this.settings.is_none();
         root.key_context(ROOT_CONTEXT)
-            .on_action(cx.listener(|this, _: &NewProject, _, cx| {
-                if this.pending_screen.is_none() && this.settings.is_none() {
-                    this.open_screen(PendingScreen::NewProject, cx);
+            .on_action(cx.listener(|this, _: &NewProject, window, cx| {
+                if this.confirm.is_none() {
+                    this.open_new_project(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                if this.pending_screen.is_none() {
+                if this.new_project.is_none() {
                     this.open_settings(cx);
                 }
             }))
@@ -694,7 +682,7 @@ impl Render for CowriterApp {
                     app.update(cx, |this, cx| this.request_close(window, cx)).ok();
                 }
             }))
-            .when_some(self.pending_screen, |this, screen| this.child(self.render_pending_screen(screen, cx)))
+            .when(self.new_project.is_some(), |this| this.child(self.render_new_project(window, cx)))
             .when(self.settings.is_some(), |this| this.child(self.render_settings(window, cx)))
             .children(self.render_confirm(cx));
         window_border().child(self.register_actions(root, cx))

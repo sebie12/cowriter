@@ -1210,7 +1210,7 @@ impl CowriterApp {
             .into_any_element()
     }
 
-    fn zoom_factor(&self) -> f32 {
+    pub fn zoom_factor(&self) -> f32 {
         self.zoom_level()
     }
 }

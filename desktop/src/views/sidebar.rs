@@ -9,7 +9,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::app::{CowriterApp, PendingScreen};
+use crate::app::CowriterApp;
 use crate::format::{MOD_KEY, display_path};
 use crate::theme::{Palette, PaletteExt, RADIUS_MD, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH, WORDMARK_FONT};
 use crate::ui::window_frame::on_drag_press;
@@ -434,7 +434,7 @@ impl CowriterApp {
             )
             .child(
                 menu_item("new-project", &palette)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_screen(PendingScreen::NewProject, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
                     .child(icon("folder-plus").size(15.))
                     .child("New project"),
             );
@@ -578,7 +578,9 @@ fn status_dot(color: gpui_kit::Hsla, palette: &Palette) -> Div {
 }
 
 pub fn menu_panel(palette: &Palette) -> Div {
+    // Menus float over other controls: clicks on them must not reach what is underneath.
     div()
+        .occlude()
         .flex()
         .flex_col()
         .gap(r(1.))

@@ -43,14 +43,16 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   hints, field limits and character counts, section summaries and tool phrases, which tools an edited section stops
   naming, and what a project's unsaved edits change and how they are saved, all unit-tested.
 - `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat, documents,
-  memories, instructions). Tabs and
-  dialogs not yet ported show a placeholder naming their phase. `views/markdown.rs` renders markdown (parsed with
+  memories, instructions, project_modal). Tabs not yet ported show a placeholder naming their phase. `views/markdown.rs` renders markdown (parsed with
   `markdown`, GFM plus `$$` math) as GPUI elements; `views/chat.rs` is the Chat tab, whose reply streams in on a
   background thread that queues events for the UI to apply every frame. `views/documents.rs` is the Documents tab;
   its list is loaded for the open project whatever the tab, so the sidebar and chat's source cards can use it.
   `views/instructions.rs` keeps each project's unsaved edits outside the fields (`InstructionsState::drafts`), so
   they survive switching tabs and projects, mark the sidebar tab, and make closing the window ask first; it also
-  draws the app's confirm dialogs. `views/controls.rs` holds the controls the tabs share.
+  draws the app's confirm dialogs, and its writing context fields serve both that tab and the New project dialog
+  (`views/project_modal.rs`: title, project folder, "Fill with AI" from the folder's essay and/or a description,
+  writing context; its error and buttons stay below the scrolling form). `views/controls.rs` holds the controls the
+  tabs share.
 - `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
   whole UI scales.
@@ -65,8 +67,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 3 | Chat: streaming, markdown and math, sources, stats | done |
 | 4 | Documents: list, upload, preview, semantic search | done |
 | 5 | Memories and Instructions | done |
-| 6 | New project modal and autofill, locate folder | next |
-| 7 | Work tab: rich-text draft editor and proofreading | |
+| 6 | New project modal and autofill, locate folder | done |
+| 7 | Work tab: rich-text draft editor and proofreading | next |
 | 8 | Motion, quill animation, light theme and keyboard polish | |
 | 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | |
 
