@@ -14,7 +14,6 @@ use serde_json::json;
 pub const UI_FONT: &str = "SN Pro";
 pub const PROSE_FONT: &str = "Atkinson Hyperlegible";
 pub const WORDMARK_FONT: &str = "Miniver";
-pub const MONO_FONT: &str = "monospace";
 
 /// Radii and fixed sizes in CSS pixels; views pass them through `ui::r`.
 pub const RADIUS_SM: f32 = 5.;
@@ -342,6 +341,13 @@ pub fn sync_appearance(window: &mut Window, cx: &mut App) {
     cx.set_global(ActivePalette(palette));
     Theme::change(mode, Some(window), cx);
     window.refresh();
+}
+
+/// The system's monospace family, as the kit resolved it (GPUI matches family
+/// names literally, so the generic name "monospace" finds nothing).
+pub fn mono_font(cx: &gpui_kit::App) -> gpui_kit::SharedString {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.theme().mono_font_family.clone()
 }
 
 #[cfg(test)]

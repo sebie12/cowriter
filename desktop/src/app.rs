@@ -93,6 +93,10 @@ pub struct CowriterApp {
     pub restore_focus: bool,
     pub chat: crate::views::chat::ChatState,
     pub docs: crate::views::documents::DocumentsState,
+    pub memories: crate::views::memories::MemoriesState,
+    pub instructions: crate::views::instructions::InstructionsState,
+    /// The confirm dialog that is open, if any.
+    pub confirm: Option<crate::views::instructions::ConfirmKind>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,6 +120,19 @@ impl CowriterApp {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // Closing from the window manager asks first too, when instructions are unsaved.
+        let app = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            app.update(cx, |this, cx| {
+                if this.unsaved_instruction_count() == 0 {
+                    return true;
+                }
+                this.confirm = Some(crate::views::instructions::ConfirmKind::CloseWindow);
+                cx.notify();
+                false
+            })
+            .unwrap_or(true)
+        });
         let mut app = Self {
             client: Client::from_env(),
             prefs,
@@ -140,6 +157,9 @@ impl CowriterApp {
             restore_focus: false,
             chat: crate::views::chat::ChatState::new(window, cx),
             docs: crate::views::documents::DocumentsState::new(window, cx),
+            memories: crate::views::memories::MemoriesState::new(window, cx),
+            instructions: crate::views::instructions::InstructionsState::new(window, cx),
+            confirm: None,
             _subscriptions: subscriptions,
         };
         app.load_projects(cx);
@@ -476,6 +496,10 @@ impl CowriterApp {
     }
 
     pub fn select_view(&mut self, view: ProjectView, cx: &mut Context<Self>) {
+        // Memories reload each time the tab opens, so ones the chat saved appear.
+        if view == ProjectView::Memories && self.active_view != view {
+            self.load_memories(cx);
+        }
         self.active_view = view;
         cx.notify();
     }
@@ -485,6 +509,7 @@ impl CowriterApp {
         match view {
             ProjectView::Chat => self.chat_tab_status(),
             ProjectView::Documents => self.documents_tab_status(),
+            ProjectView::Instructions => self.instructions_tab_status(),
             _ => None,
         }
     }
@@ -525,7 +550,10 @@ impl CowriterApp {
         cx.notify();
     }
 
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
+    fn dismiss(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.cancel_confirm(cx) {
+            return;
+        }
         if let Some(settings) = &mut self.settings {
             // The connect panel closes first, then Settings.
             if settings.panel.is_some() {
@@ -539,6 +567,10 @@ impl CowriterApp {
             self.sidebar.help_open = false;
         } else if self.pending_screen.is_some() {
             self.pending_screen = None;
+        } else if self.instructions.menu_open() {
+            self.instructions.close_menu();
+        } else if self.active_view == ProjectView::Memories && self.dismiss_memory_form(window, cx) {
+            return;
         } else if self.docs_menu_open() {
             self.close_docs_menu();
         } else if self.close_source(cx) {
@@ -595,6 +627,11 @@ impl CowriterApp {
                     this.select_view(ProjectView::Instructions, cx);
                 }
             }))
+            .on_action(cx.listener(move |this, _: &SaveInstructions, window, cx| {
+                if in_project(this) && this.confirm.is_none() && this.active_view == ProjectView::Instructions {
+                    this.request_save_instructions(window, cx);
+                }
+            }))
             .on_action(cx.listener(move |this, _: &AddSources, _, cx| {
                 if in_project(this) && this.active_view == ProjectView::Documents {
                     this.add_sources(cx);
@@ -618,7 +655,7 @@ impl CowriterApp {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(0, cx)))
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
     }
 }
 
@@ -651,9 +688,15 @@ impl Render for CowriterApp {
             .font_family(UI_FONT)
             .text_size(r(13.))
             .child(body)
-            .child(WindowControls::new())
+            .child(WindowControls::new().on_close({
+                let app = cx.entity().downgrade();
+                move |window, cx| {
+                    app.update(cx, |this, cx| this.request_close(window, cx)).ok();
+                }
+            }))
             .when_some(self.pending_screen, |this, screen| this.child(self.render_pending_screen(screen, cx)))
-            .when(self.settings.is_some(), |this| this.child(self.render_settings(window, cx)));
+            .when(self.settings.is_some(), |this| this.child(self.render_settings(window, cx)))
+            .children(self.render_confirm(cx));
         window_border().child(self.register_actions(root, cx))
     }
 }

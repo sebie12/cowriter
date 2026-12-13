@@ -1,9 +1,12 @@
 //! The screens. Each renders from `CowriterApp`'s state as an `impl` block.
 
 pub mod chat;
+pub mod controls;
 pub mod documents;
+pub mod instructions;
 pub mod landing;
 pub mod markdown;
+pub mod memories;
 pub mod pending;
 pub mod project_views;
 pub mod settings;

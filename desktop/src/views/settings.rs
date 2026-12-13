@@ -1414,7 +1414,7 @@ fn small_button(id: SharedString, label: &'static str, accent: bool, palette: &P
 }
 
 pub fn button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     kind: ButtonKind,
     disabled: bool,

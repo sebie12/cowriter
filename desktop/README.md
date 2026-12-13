@@ -39,11 +39,18 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   rows and number formats (`ChatStatsPanel.tsx`), all unit-tested.
 - `src/sources.rs`: the Documents tab's rules without UI: citations and row headings, reading status and queue
   position, failure help, sizes and time left (`sourceFormat.ts`), and the list's filter and sort, all unit-tested.
-- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat, documents). Tabs and
+- `src/instructions.rs`: the Instructions and Memories tabs' rules without UI: the writing settings' choices and
+  hints, field limits and character counts, section summaries and tool phrases, which tools an edited section stops
+  naming, and what a project's unsaved edits change and how they are saved, all unit-tested.
+- `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat, documents,
+  memories, instructions). Tabs and
   dialogs not yet ported show a placeholder naming their phase. `views/markdown.rs` renders markdown (parsed with
   `markdown`, GFM plus `$$` math) as GPUI elements; `views/chat.rs` is the Chat tab, whose reply streams in on a
   background thread that queues events for the UI to apply every frame. `views/documents.rs` is the Documents tab;
   its list is loaded for the open project whatever the tab, so the sidebar and chat's source cards can use it.
+  `views/instructions.rs` keeps each project's unsaved edits outside the fields (`InstructionsState::drafts`), so
+  they survive switching tabs and projects, mark the sidebar tab, and make closing the window ask first; it also
+  draws the app's confirm dialogs. `views/controls.rs` holds the controls the tabs share.
 - `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
   whole UI scales.
@@ -57,8 +64,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 2 | Settings and provider connections (API key, OAuth, Ollama) | done |
 | 3 | Chat: streaming, markdown and math, sources, stats | done |
 | 4 | Documents: list, upload, preview, semantic search | done |
-| 5 | Memories and Instructions | next |
-| 6 | New project modal and autofill, locate folder | |
+| 5 | Memories and Instructions | done |
+| 6 | New project modal and autofill, locate folder | next |
 | 7 | Work tab: rich-text draft editor and proofreading | |
 | 8 | Motion, quill animation, light theme and keyboard polish | |
 | 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | |
@@ -92,3 +99,6 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 - **Dropdowns are menus, not native selects.** GPUI has no select element, so sort, language and the embedding
   model open a menu anchored to a button. Uploads use the system file picker (`prompt_for_paths`) and GPUI's
   `ExternalPaths` drops; files are read and sent one at a time on the background executor.
+- **Closing asks about unsaved instructions both ways.** The title bar's close button and a close request from the
+  window manager (`on_window_should_close`) open the same confirm. Fonts are matched by exact family name, so code
+  and raw prompt text use the kit's resolved monospace family (`theme::mono_font`), not the CSS name `monospace`.

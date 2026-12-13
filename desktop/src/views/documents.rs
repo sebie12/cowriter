@@ -13,9 +13,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, ExternalPaths, Focusable as _, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, deferred, div, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, ExternalPaths, Focusable as _, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, anchored, deferred, div, px,
 };
 
 use crate::api::{
@@ -24,8 +24,9 @@ use crate::api::{
 };
 use crate::app::CowriterApp;
 use crate::sources::{self, SortKey, StatusFilter};
-use crate::theme::{Palette, PaletteExt, RADIUS_CARD, RADIUS_CONTROL};
+use crate::theme::{Palette, PaletteExt, RADIUS_CARD};
 use crate::ui::{StatusTone, Tip, fade, icon, r, status_glyph};
+use crate::views::controls::{callout, dropdown_button, labelled, link_button};
 use crate::views::markdown::{MarkdownStyle, render_markdown};
 use crate::views::project_views::{ProjectView, TabStatus, TabTone};
 use crate::views::settings::{ButtonKind, button};
@@ -259,6 +260,11 @@ impl DocumentsState {
         let hidden = self.removing.as_ref().map(|d| d.id);
         let shown = || self.documents.iter().filter(move |d| Some(d.id) != hidden);
         document_id.and_then(|id| shown().find(|d| d.id == id)).or_else(|| shown().find(|d| d.filename == filename))
+    }
+
+    /// Whether chat can search these sources by meaning (an embedding model is set).
+    pub fn has_semantic_search(&self) -> bool {
+        self.embedding.as_ref().is_some_and(|status| status.model.is_some())
     }
 
     pub fn project_id(&self) -> Option<&str> {
@@ -2256,7 +2262,7 @@ impl CowriterApp {
                 .py(r(6.))
                 .rounded(r(6.))
                 .bg(palette.sidebar)
-                .child(div().flex_1().min_w_0().font_family(crate::theme::MONO_FONT).text_size(r(11.5)).text_color(palette.text).child(command))
+                .child(div().flex_1().min_w_0().font_family(crate::theme::mono_font(cx)).text_size(r(11.5)).text_color(palette.text).child(command))
                 .child(
                     div()
                         .id("copy-ocr-command")
@@ -2298,70 +2304,4 @@ fn tone_color(tone: StatusTone, palette: &Palette) -> gpui_kit::Hsla {
         StatusTone::Warning => palette.status_warning,
         StatusTone::Failed => palette.status_failed,
     }
-}
-
-fn callout(title: &str, text: String, accent: gpui_kit::Hsla, palette: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(r(4.))
-        .px(r(12.))
-        .py(r(10.))
-        .rounded(r(10.))
-        .border_1()
-        .border_color(fade(accent, 0.45))
-        .bg(fade(accent, 0.08))
-        .text_size(r(12.5))
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.text).child(title.to_owned()))
-        .child(div().text_color(palette.text_2).child(text))
-}
-
-fn labelled(label: &'static str, control: impl IntoElement, palette: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(r(4.))
-        .child(div().text_size(r(11.5)).text_color(palette.text_3).child(label))
-        .child(control)
-}
-
-/// A select-like button that opens a menu.
-fn dropdown_button(id: &'static str, label: String, palette: &Palette) -> Stateful<Div> {
-    let palette = *palette;
-    div()
-        .id(id)
-        .h(r(30.))
-        .min_w(r(140.))
-        .px(r(10.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(r(8.))
-        .rounded(r(RADIUS_CONTROL))
-        .border_1()
-        .border_color(palette.field_border)
-        .bg(palette.field_bg)
-        .text_size(r(13.))
-        .text_color(palette.text)
-        .cursor_pointer()
-        .hover(move |s| s.border_color(palette.field_border_hover))
-        .child(div().truncate().child(label))
-        .child(icon("chevron-up-down").size(13.).color(palette.text_3))
-}
-
-fn link_button(id: ElementId, label: SharedString, palette: &Palette) -> Stateful<Div> {
-    let palette = *palette;
-    div()
-        .id(id)
-        .flex_none()
-        .self_start()
-        .px(r(8.))
-        .py(r(3.))
-        .rounded(r(RADIUS_CONTROL))
-        .text_size(r(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.accent)
-        .cursor_pointer()
-        .hover(move |s| s.bg(fade(palette.accent, 0.12)))
-        .child(label)
 }
