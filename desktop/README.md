@@ -31,7 +31,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   system's reduce-motion setting (GNOME `enable-animations`, macOS `reduceMotion`; `COWRITER_REDUCE_MOTION=1`
   overrides it), handed to GPUI so its animations show still frames.
 - `src/custom_theme.rs`: custom themes, terminal colour schemes in Ghostty's format (`background = #282a36`,
-  `palette = 4=#bd93f9`) kept in `~/.config/cowriter/themes/`, one file per theme. The app palette is derived
+  `palette = 4=#bd93f9`) kept in `cowriter/themes/` in the system's config directory (`~/.config` on Linux,
+  `~/Library/Application Support` on macOS, `%APPDATA%` on Windows), one file per theme. The app palette is derived
   from them: blends of background and foreground for surfaces, borders and text, ANSI blue for the accent, and
   the ANSI colours for statuses and proofreading issues, each checked for contrast. Unit-tested.
 - `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline.
