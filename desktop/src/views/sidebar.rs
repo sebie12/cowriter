@@ -618,7 +618,6 @@ pub fn menu_panel(palette: &Palette, focus: &gpui_kit::FocusHandle) -> Div {
     // Menus float over other controls: clicks on them must not reach what is underneath.
     div()
         .track_focus(focus)
-        .tab_group()
         .key_context(crate::actions::MENU_CONTEXT)
         .occlude()
         .flex()

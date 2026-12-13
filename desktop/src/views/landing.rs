@@ -152,7 +152,6 @@ impl CowriterApp {
                 div()
                     .id("landing-projects")
                     .track_focus(&self.list_focus)
-                    .tab_group()
                     .key_context(crate::actions::LIST_CONTEXT)
                     .on_action(cx.listener(|this, _: &ListNext, window, cx| {
                         step_focus(&this.list_focus, Step::Next, false, window, cx)

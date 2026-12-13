@@ -55,8 +55,8 @@ pub enum Step {
     Last,
 }
 
-/// Moves focus between the tab stops inside `container`, whose handle is a
-/// tab group that is not a stop itself. `wrap`: past either end goes round
+/// Moves focus between the tab stops inside `container`, whose handle is not
+/// a stop itself. `wrap`: past either end goes round
 /// (menus); otherwise focus stays at the end (the project list).
 pub fn step_focus(
     container: &gpui_kit::FocusHandle,

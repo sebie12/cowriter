@@ -88,8 +88,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 5 | Memories and Instructions | done |
 | 6 | New project modal and autofill, locate folder | done |
 | 7 | Work tab: rich-text draft editor and proofreading | done |
-| 8 | Motion, quill animation, light theme and keyboard polish; Appearance settings and custom themes | in progress |
-| 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | |
+| 8 | Motion, quill animation, light theme and keyboard polish; Appearance settings and custom themes | done |
+| 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | next |
 
 ## Decisions
 
