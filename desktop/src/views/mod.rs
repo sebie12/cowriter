@@ -11,4 +11,5 @@ pub mod project_modal;
 pub mod project_views;
 pub mod settings;
 pub mod sidebar;
+pub mod work;
 pub mod workspace;

@@ -7,9 +7,9 @@ use gpui_kit::{
 };
 
 use crate::app::CowriterApp;
-use crate::theme::{HEADER_HEIGHT, PaletteExt, RADIUS_LG};
+use crate::theme::{HEADER_HEIGHT, PaletteExt};
+use crate::ui::r;
 use crate::ui::window_frame::on_drag_press;
-use crate::ui::{icon, r};
 use crate::views::landing::error_banner;
 use crate::views::project_views::ProjectView;
 
@@ -47,54 +47,12 @@ impl CowriterApp {
     }
 
     fn render_tab_body(&mut self, view: ProjectView, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if view == ProjectView::Chat {
-            return self.render_chat(window, cx);
+        match view {
+            ProjectView::Work => self.render_work(window, cx),
+            ProjectView::Chat => self.render_chat(window, cx),
+            ProjectView::Documents => self.render_documents(window, cx),
+            ProjectView::Memories => self.render_memories(window, cx),
+            ProjectView::Instructions => self.render_instructions(window, cx),
         }
-        if view == ProjectView::Documents {
-            return self.render_documents(window, cx);
-        }
-        if view == ProjectView::Memories {
-            return self.render_memories(window, cx);
-        }
-        if view == ProjectView::Instructions {
-            return self.render_instructions(window, cx);
-        }
-        let palette = *cx.palette();
-        let phase = match view {
-            ProjectView::Work => 7,
-            ProjectView::Documents => 4,
-            ProjectView::Chat => 3,
-            ProjectView::Memories | ProjectView::Instructions => 5,
-        };
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(r(32.))
-            .child(
-                div()
-                    .max_w(r(420.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(r(10.))
-                    .p(r(28.))
-                    .rounded(r(RADIUS_LG))
-                    .border_1()
-                    .border_color(palette.border_soft)
-                    .bg(palette.elevated)
-                    .child(div().text_color(palette.accent).child(icon(view.icon()).size(24.)))
-                    .child(div().text_size(r(16.)).font_weight(FontWeight::SEMIBOLD).child(view.label()))
-                    .child(div().text_color(palette.text_2).text_size(r(13.5)).child(view.description()))
-                    .child(
-                        div()
-                            .mt(r(4.))
-                            .text_color(palette.text_3)
-                            .text_size(r(12.5))
-                            .child(format!("Not in the native app yet (phase {phase}). Use the web app for this tab.")),
-                    ),
-            )
-            .into_any_element()
     }
 }

@@ -7,6 +7,7 @@ pub mod app;
 pub mod assets;
 pub mod chat_model;
 pub mod conversation;
+pub mod draft;
 pub mod format;
 pub mod instructions;
 pub mod math;

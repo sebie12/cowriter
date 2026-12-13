@@ -188,7 +188,7 @@ impl CowriterApp {
     /// Why "Fill with AI" can't run yet, if it can't.
     fn fill_hint(&self, cx: &Context<Self>) -> Option<&'static str> {
         let dialog = self.new_project.as_ref()?;
-        if self.fill_target().is_none() {
+        if self.model_target().is_none() {
             Some("Select a model in Settings to fill this in with AI.")
         } else if dialog.brief.read(cx).value().trim().is_empty() && dialog.path.is_none() {
             Some("Pick a project folder or describe the project first.")
@@ -198,7 +198,7 @@ impl CowriterApp {
     }
 
     /// The chosen model, once its connection's models are loaded.
-    fn fill_target(&self) -> Option<(i64, String, String)> {
+    pub fn model_target(&self) -> Option<(i64, String, String)> {
         if self.model_loading() {
             return None;
         }
@@ -211,7 +211,7 @@ impl CowriterApp {
         if self.fill_hint(cx).is_some() {
             return;
         }
-        let Some((connection_id, provider, model)) = self.fill_target() else { return };
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
         let Some(dialog) = &mut self.new_project else { return };
         if dialog.busy() {
             return;

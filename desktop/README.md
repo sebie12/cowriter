@@ -42,8 +42,15 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 - `src/instructions.rs`: the Instructions and Memories tabs' rules without UI: the writing settings' choices and
   hints, field limits and character counts, section summaries and tool phrases, which tools an edited section stops
   naming, and what a project's unsaved edits change and how they are saved, all unit-tested.
+- `src/draft/`: the Work tab's draft without UI. `model.rs` holds it as a flat list of blocks (paragraph, heading,
+  rule, or an unknown node kept as is), each with the containers it sits in (quote, lists, list item) and its text
+  with mark spans; `json.rs` reads and writes the ProseMirror JSON Tiptap saves, so drafts round-trip with the web
+  app. `editor.rs` is the editing state: selection, StarterKit's commands, keymap and input rules, undo grouped like
+  Tiptap's history, and the review's highlights mapped through every edit and dropped once their text changes.
+  `text.rs` builds the text the review reads (`extractDraftText`) and maps its UTF-16 offsets back to positions.
+  All unit-tested.
 - `src/views/`: the screens, each an `impl CowriterApp` block (landing, sidebar, workspace, settings, chat, documents,
-  memories, instructions, project_modal). Tabs not yet ported show a placeholder naming their phase. `views/markdown.rs` renders markdown (parsed with
+  memories, instructions, project_modal, work). `views/markdown.rs` renders markdown (parsed with
   `markdown`, GFM plus `$$` math) as GPUI elements; `views/chat.rs` is the Chat tab, whose reply streams in on a
   background thread that queues events for the UI to apply every frame. `views/documents.rs` is the Documents tab;
   its list is loaded for the open project whatever the tab, so the sidebar and chat's source cards can use it.
@@ -52,7 +59,10 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   draws the app's confirm dialogs, and its writing context fields serve both that tab and the New project dialog
   (`views/project_modal.rs`: title, project folder, "Fill with AI" from the folder's essay and/or a description,
   writing context; its error and buttons stay below the scrolling form). `views/controls.rs` holds the controls the
-  tabs share.
+  tabs share. `views/work/` is the Work tab: `editor.rs` draws the draft with a custom element per text block
+  (shaped `WrappedLine`s, selection, caret, highlights) and takes typing through GPUI's input handler, so IME works;
+  `mod.rs` holds the toolbar, model menu, review and feedback panel, and saves the draft 800 ms after the last edit,
+  and right away on leaving the project or closing the window.
 - `src/ui/`: shared pieces (icons, status glyphs, tooltips, shortcut chips, the custom window frame). Sizes are
   written in CSS pixels through `ui::r`, which turns them into rems: zoom changes the window's rem size, so the
   whole UI scales.
@@ -68,8 +78,8 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
 | 4 | Documents: list, upload, preview, semantic search | done |
 | 5 | Memories and Instructions | done |
 | 6 | New project modal and autofill, locate folder | done |
-| 7 | Work tab: rich-text draft editor and proofreading | next |
-| 8 | Motion, quill animation, light theme and keyboard polish | |
+| 7 | Work tab: rich-text draft editor and proofreading | done |
+| 8 | Motion, quill animation, light theme and keyboard polish | next |
 | 9 | Remove `frontend/` and `src-tauri/` (after sign-off) | |
 
 ## Decisions
@@ -95,6 +105,10 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   one `StyledText` with a run per mark (inline code switches the font); with inline math, words and formulas wrap
   as separate pieces on a shared baseline, since GPUI text can't hold images. Tables are a GPUI grid with equal
   columns, not the browser's auto-sized ones. Parsed trees and math images are cached by source.
+- **The draft editor is written here, not taken from GPUI Kit.** Kit's text input is plain text. The draft keeps
+  ProseMirror's document shape but stores it flat, a block per textblock with its container path, which makes
+  positions, line layout and the review's offsets simple. Undo keeps whole-document snapshots (drafts are short),
+  grouped by 500 ms the way Tiptap's history is.
 - **Chat scrolling follows content, not every frame.** Pinning to the end on each render undid wheel scrolling
   (one notch is less than the 96 px "near the end" margin), so the chat scrolls along only when the conversation
   grows, as the web app does.
