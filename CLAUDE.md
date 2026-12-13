@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Cowriter is a desktop app for AI-assisted research and writing: React/Vite UI (`frontend/`), Tauri v2 shell (`src-tauri/`), and a Flask backend (`backend/`) that owns LLM providers, persistence, and MCP tool orchestration.
+Cowriter is a desktop app for AI-assisted research and writing: React/Vite UI (`frontend/`), Tauri v2 shell (`src-tauri/`), and a Flask backend (`backend/`) that owns LLM providers, persistence, and MCP tool orchestration. A native GPUI app (`desktop/`, see `desktop/README.md` for its phases and decisions) is replacing `frontend/` and `src-tauri/` screen by screen; until it matches them, both UIs stay working against the same backend.
 
 ## Development rules
 
@@ -39,6 +39,12 @@ python run.py                             # Flask + Vite together (browser only,
 # Build / typecheck
 npm run build --prefix frontend           # tsc + vite build (the only frontend check)
 npm run build                             # full Tauri production build
+
+# Native GPUI app (desktop/; pinned Rust 1.100.1 via desktop/rust-toolchain.toml)
+cargo run --manifest-path desktop/Cargo.toml                        # needs Flask running; COWRITER_API_BASE_URL overrides the URL
+cargo test --manifest-path desktop/Cargo.toml --lib                 # unit tests
+cargo clippy --manifest-path desktop/Cargo.toml --all-targets       # lint (keep it warning-free)
+cargo fmt --manifest-path desktop/Cargo.toml                        # desktop/rustfmt.toml: 120 columns
 
 # Backend tests (unittest; run from repo root so `backend.*` imports resolve)
 backend/.venv/bin/python -m unittest discover -s backend/tests
@@ -79,7 +85,7 @@ The runner copies the app DB into `backend/evals/runs/<run>/eval.db` (projects w
 - `runner retrieval` (`evals/retrieval.py`) scores document search without a chat model: each fixture's source file is extracted like an upload (cached per method in `runs/retrieval-cache/`; the first `layout-ocr` pass OCRs ~400 PDF pages, ~25 min, and needs the OCR model in Ollama), chunked and indexed, and every answerable `file_qa` question is searched with its own wording. It reports recall@1/5/10 and MRR@10 of the evidence quotes (matched on folded word 4-grams), plus `in_text` (did the evidence survive extraction), pooled over all fixtures and per document, sliced by language, source type and `tags` (`table`, `cross-language`: English questions about pt/es papers). Rankers: `bm25`, and with `--embed-model` (Ollama models, vectors cached in `runs/retrieval-cache/embeddings/`) `semantic` and `hybrid` (reciprocal rank fusion).
 Validated answers override generated ones in `datasets.load_dataset`, rejected examples are dropped, and unvalidated ones are still used.
 
-No linter, formatter, frontend tests, or CI are configured — don't invent commands. `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.
+No linter, formatter, frontend tests, or CI are configured for `frontend/` or `backend/` — don't invent commands (`desktop/` has the cargo commands above). `test_migrations.py` runs `flask db upgrade` + `db check` against a temp DB, so it fails if models and migrations drift.
 
 ## Runtime gotchas
 
