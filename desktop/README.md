@@ -27,6 +27,7 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   theme is generated from the same palette.
 - `src/assets.rs`: icons converted from `components/ui/Icons.tsx` (served as `cowriter/icons/*.svg`), images, and the
   bundled fonts (SN Pro static weights, Atkinson Hyperlegible, Miniver).
+- `src/math.rs`: TeX math to SVG (`latex-rust`), cached, with em sizes and the baseline.
 - `src/ui/`: shared pieces (icons, the custom window frame). `src/app.rs` is the root view.
 
 ## Port status
@@ -55,6 +56,6 @@ the pinned toolchain on its own the first time. On Linux, GPUI needs Vulkan, Way
   TeX source the way KaTeX's `throwOnError: false` does. The SVG output is correctly bounded; the crate's own PNG
   backend clips tall formulas, so it isn't used. Glyphs are black paths, so GPUI's `svg()` tints them with the text
   color. This replaces the planned typst + mitex pipeline, which would pull in a document compiler to typeset
-  formulas. Not added yet: it is a new dependency awaiting approval.
+  formulas. `src/math.rs` renders and caches formulas with their baseline for inline alignment.
 - **HTTP: `ureq`, blocking and without TLS.** The client only talks to the loopback Flask server, and GPUI already
   has a background executor, so there is no async runtime and no TLS stack.

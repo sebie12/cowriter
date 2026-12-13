@@ -4,6 +4,7 @@
 pub mod api;
 pub mod app;
 pub mod assets;
+pub mod math;
 pub mod prefs;
 pub mod project_fs;
 pub mod theme;
