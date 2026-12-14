@@ -2,8 +2,9 @@
 
 A document keeps its number once cited, and the next new source gets the highest number plus
 one. Numbers are never reassigned, since the draft's text holds them. Citations can also be
-imported from the project's LaTeX essay: each \\cite key is looked up in the essay's .bib files
-and matched to an uploaded source by its title (and authors and year).
+imported from the project's essay and matched to an uploaded source by title (and authors and
+year): a LaTeX essay's \\cite keys are looked up in its .bib files, and a Word essay's citations
+are read from its citation fields or its text and reference list (`docx_citations.py`).
 """
 
 import difflib
@@ -46,9 +47,11 @@ class BibEntry:
     title: str | None
     authors: list[str]
     year: int | None
+    # The whole reference as written, when the title couldn't be told apart (a Word essay's list).
+    text: str | None = None
 
 
-def _fold(text: str) -> str:
+def fold(text: str) -> str:
     """Lowercase words without accents, braces or TeX commands, single-spaced."""
     text = re.sub(r"\\[a-zA-Z]+\s*", " ", text)
     text = unicodedata.normalize("NFKD", text)
@@ -59,8 +62,8 @@ def _fold(text: str) -> str:
 def _surname(author: str) -> str:
     author = author.strip()
     if "," in author:
-        return _fold(author.split(",", 1)[0])
-    words = _fold(author).split()
+        return fold(author.split(",", 1)[0])
+    words = fold(author).split()
     return words[-1] if words else ""
 
 
@@ -200,19 +203,38 @@ def _bib_files(root: Path, essay_source: str, essay_file: Path) -> list[Path]:
     return named or _tex_files(root, "*.bib")[:MAX_BIB_FILES]
 
 
+def _document_titles(document: Document) -> list[str]:
+    """What a source is called: its title, else its filename when that reads like one."""
+    if document.title:
+        return [document.title]
+    stem = re.sub(r"[_-]+", " ", Path(document.filename).stem)
+    return [stem] if len(fold(stem).split()) >= 3 else []
+
+
+def _coverage(title: str, text: str) -> float:
+    """How much of a title's wording a whole reference contains (1.0: every word)."""
+    words = [word for word in fold(title).split() if len(word) >= 3]
+    if len(words) < 2:
+        folded = fold(title)
+        return 1.0 if folded and f" {folded} " in f" {fold(text)} " else 0.0
+    have = set(fold(text).split())
+    return sum(word in have for word in words) / len(words)
+
+
 def match_document(entry: BibEntry, documents: list[Document]) -> Document | None:
-    """The source this .bib entry describes: its title matches, authors and year break ties."""
-    if not entry.title:
+    """The source this reference describes: its title matches, authors and year break ties."""
+    if not entry.title and not entry.text:
         return None
-    title = _fold(entry.title)
+    title = fold(entry.title) if entry.title else None
     surnames = {_surname(author) for author in entry.authors}
     best: tuple[float, Document] | None = None
     for document in documents:
-        candidates = [document.title, Path(document.filename).stem.replace("_", " ")]
-        ratio = max(
-            (difflib.SequenceMatcher(None, title, _fold(candidate)).ratio() for candidate in candidates if candidate),
-            default=0.0,
-        )
+        ratio = 0.0
+        for candidate in _document_titles(document):
+            if title:
+                ratio = max(ratio, difflib.SequenceMatcher(None, title, fold(candidate)).ratio())
+            if entry.text:
+                ratio = max(ratio, _coverage(candidate, entry.text))
         if ratio < TITLE_MATCH:
             continue
         score = ratio
@@ -223,6 +245,18 @@ def match_document(entry: BibEntry, documents: list[Document]) -> Document | Non
         if best is None or score > best[0]:
             best = (score, document)
     return best[1] if best else None
+
+
+def latex_citations(root: Path, essay_file: Path) -> tuple[list[EssayCite], dict[str, BibEntry]]:
+    """A LaTeX essay's \\cite keys and its .bib entries."""
+    source = _inline_includes(root, essay_file)
+    entries: dict[str, BibEntry] = {}
+    for path in _bib_files(root, _COMMENT.sub("", source), essay_file):
+        try:
+            entries.update(parse_bib(path.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    return essay_cites(source), entries
 
 
 # ---------------------------------------------------------------------------- the service
@@ -321,22 +355,20 @@ class CitationService:
         return True
 
     def import_essay(self, project_id: int, project_path: str | None) -> dict[str, Any]:
-        """Add the essay's \\cite keys that match an uploaded source; report the rest."""
+        """Add the essay's citations of uploaded sources; report the ones that match none."""
         if not project_path:
             raise CitationError("This project has no folder, so there is no essay to read.", 409)
         root = Path(project_path).expanduser().resolve()
         essay_file = find_essay_file(root) if root.is_dir() else None
-        if essay_file is None or essay_file.suffix.lower() != ".tex":
-            raise CitationError("No LaTeX essay was found in the project folder.", 409)
-        source = _inline_includes(root, essay_file)
-        cites = essay_cites(source)
+        suffix = essay_file.suffix.lower() if essay_file else None
+        if suffix == ".tex":
+            cites, entries = latex_citations(root, essay_file)
+        elif suffix == ".docx":
+            from backend.services.docx_citations import docx_citations
 
-        entries: dict[str, BibEntry] = {}
-        for path in _bib_files(root, _COMMENT.sub("", source), essay_file):
-            try:
-                entries.update(parse_bib(path.read_text(encoding="utf-8", errors="replace")))
-            except OSError:
-                continue
+            cites, entries = docx_citations(essay_file)
+        else:
+            raise CitationError("No LaTeX or Word essay was found in the project folder.", 409)
 
         documents = Document.query.filter_by(project_id=project_id).all()
         known_keys = {
@@ -355,14 +387,14 @@ class CitationService:
             if document is None:
                 unmatched.append({
                     "key": cite.key,
-                    "title": entry.title if entry else None,
+                    "title": (entry.title or (entry.text or "")[:200] or None) if entry else None,
                     "reason": "not_uploaded" if entry else "not_in_bibliography",
                 })
                 continue
             imported.append(self.add(
                 project_id,
                 document_id=document.id,
-                claim=cite.sentence or f"\\cite{{{cite.key}}}",
+                claim=cite.sentence or cite.key,
                 origin="essay",
                 cite_key=cite.key,
                 commit=False,
