@@ -319,6 +319,74 @@ Response:
 
 The frontend builds `text` by joining text blocks with a blank line (`"\n\n"`), the same way as ProseMirror `textBetween`, and maps the offsets back to editor positions. The editor is read-only while a review runs.
 
+### Check a draft's claims against its sources
+
+```text
+POST /api/projects/:projectId/corroborate
+```
+
+Request: the same as proofreading, `{ "connection_id": 1, "provider": "ollama", "model": "qwen3:8b", "text": "<plain text of the draft>" }`.
+
+It works in three steps:
+1. The selected model lists the draft's factual claims as verbatim quotes, at most 12, under a JSON schema. Each quote is located like a proofreading quote, without its trailing punctuation. Claims already followed by a citation such as `[3]` or `[1, 2]` are skipped.
+2. Each claim is searched in the project's sources by meaning, returning the 4 best passages. Without an embedding model, or when the embedding model can't be reached, the search falls back to keywords and `note` says so.
+3. One more model call per claim judges whether one passage `supports` or `contradicts` the claim, or whether none of them does (`unrelated`). It sees the passages' full chunk text, up to 1,500 characters each. Unrelated claims and unreadable verdicts are dropped.
+
+Response:
+
+```json
+{
+  "claims_checked": 3,
+  "note": "Sources were searched by keywords (no embedding model is set), so reworded claims may be missed." | null,
+  "findings": [
+    {
+      "id": "source-…",
+      "verdict": "supports | contradicts",
+      "start": 0,
+      "end": 46,
+      "quote": "Rivers carry sediment to the sea during floods",
+      "explanation": "The survey reports the same.",
+      "document_id": 3,
+      "filename": "rivers.pdf",
+      "chunk_id": 41,
+      "page": 2,
+      "passage": "<the passage's text>",
+      "number": 2
+    }
+  ]
+}
+```
+
+`number` is the `[n]` a supported claim would be cited with. A source that is already cited keeps its number; sources not yet cited take the next free numbers in the order they appear in the draft. It is `null` for contradictions. Errors: the same as proofreading, plus `409` when the project has no source that is ready.
+
+### Citations
+
+```text
+GET    /api/projects/:projectId/citations
+POST   /api/projects/:projectId/citations
+DELETE /api/projects/:projectId/citations/:citationId
+POST   /api/projects/:projectId/citations/import-essay
+```
+
+A citation is a claim in the user's writing linked to one of the project's sources:
+
+```json
+{ "id": 1, "project_id": 7, "document_id": 3, "number": 2, "claim": "…", "passage": "…" | null, "chunk_id": 41 | null, "page": 2 | null, "origin": "draft | essay", "cite_key": "flores2021" | null, "created_at": "…" }
+```
+
+Every citation of one source shares that source's `number`. Numbers follow the order sources were first cited (IEEE style) and are never reassigned, because the draft's text holds them: deleting a citation leaves the others' numbers alone, and the next new source still takes the highest number plus one. Deleting a source deletes its citations.
+
+- `GET` returns `{ "citations": [...] }`, ordered by number.
+- `POST` takes `{ "document_id": 3, "claim": "…", "passage": "…" | null, "chunk_id": 41 | null, "page": 2 | null }` and returns `201` with the saved citation, including its final number. A `chunk_id` that is no longer the document's is dropped. It answers `404` for a source of another project.
+- `DELETE` returns `204`.
+- `import-essay` reads the project's LaTeX essay, found as for proofreading:
+  - It collects every `\cite`-style key (`\cite`, `\citep`, `\citet`, `\parencite`, `\autocite`, …) in order of first appearance, each with the sentence that first cites it.
+  - It reads the `.bib` files named by `\bibliography`/`\addbibresource`, or any `.bib` in the folder when those aren't found.
+  - It matches each entry's title against the sources' titles and filenames (fuzzy, with authors and year breaking ties).
+  - Matched keys are saved with `origin: "essay"`, and re-importing skips keys already saved.
+  - Response: `{ "essay_file": "main.tex", "imported": [citation, ...], "already_imported": 2, "unmatched": [{ "key": "…", "title": "…" | null, "reason": "not_uploaded | not_in_bibliography" }] }`.
+  - It answers `409` when the project has no folder or no `.tex` essay.
+
 ### Suggest a new project's settings
 
 ```text

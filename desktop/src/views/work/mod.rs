@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
-use crate::api::{IssueType, ProofreadIssue, ProofreadRequest, ProofreadTopic};
+use crate::api::{IssueType, NewCitation, ProofreadIssue, ProofreadRequest, ProofreadTopic, Verdict};
 use crate::app::CowriterApp;
 use crate::draft::json;
 use crate::draft::{ContainerKind, EditorState, Marks};
@@ -58,12 +58,21 @@ pub struct WorkState {
     /// The essay the draft was compared with, and whether it was cut short.
     essay: Option<(String, bool)>,
     topic: Option<ProofreadTopic>,
+    /// "Check sources": its own run beside the review's, and what it found.
+    sources_status: ReviewStatus,
+    sources_error: Option<String>,
+    sources_note: Option<String>,
+    claims_checked: usize,
+    /// The finding whose citation is being saved.
+    citing: Option<String>,
     model_menu: Option<ModelPane>,
     feedback_scroll: ScrollHandle,
     /// The draft waiting to be saved: project id and ProseMirror JSON.
     pending_save: Option<(String, Value)>,
     _save_timer: Option<Task<()>>,
     _review: Option<Task<()>>,
+    _sources: Option<Task<()>>,
+    _cite: Option<Task<()>>,
     _subscription: Option<Subscription>,
 }
 
@@ -79,11 +88,18 @@ impl Default for WorkState {
             filter: None,
             essay: None,
             topic: None,
+            sources_status: ReviewStatus::Idle,
+            sources_error: None,
+            sources_note: None,
+            claims_checked: 0,
+            citing: None,
             model_menu: None,
             feedback_scroll: ScrollHandle::new(),
             pending_save: None,
             _save_timer: None,
             _review: None,
+            _sources: None,
+            _cite: None,
             _subscription: None,
         }
     }
@@ -98,9 +114,19 @@ impl WorkState {
         self.model_menu = None;
     }
 
-    /// Issues still highlighted in the draft (edits clear stale ones).
+    /// Issues still highlighted in the draft (edits clear stale ones), in draft order.
     fn open_issues(&self, state: &EditorState) -> Vec<ProofreadIssue> {
-        self.issues.iter().filter(|issue| state.highlights.iter().any(|h| h.id == issue.id)).cloned().collect()
+        state.highlights.iter().filter_map(|h| self.issues.iter().find(|issue| issue.id == h.id)).cloned().collect()
+    }
+
+    /// A review or a source check is running: the draft is read-only until it returns.
+    fn busy(&self) -> bool {
+        self.status == ReviewStatus::Reviewing || self.sources_status == ReviewStatus::Reviewing
+    }
+
+    /// Ids of the source check's findings, which a review leaves in place (and the reverse).
+    fn source_ids(&self) -> std::collections::HashSet<String> {
+        self.issues.iter().filter(|i| i.source.is_some()).map(|i| i.id.clone()).collect()
     }
 }
 
@@ -111,6 +137,7 @@ fn issue_label(kind: IssueType) -> (&'static str, &'static str, &'static str) {
         IssueType::Grammar => ("Grammar", "Grammar", "G"),
         IssueType::Claim => ("Claim", "Claims", "!"),
         IssueType::Style => ("Style", "Style", "S"),
+        IssueType::Source => ("Source", "Sources", "[ ]"),
     }
 }
 
@@ -120,6 +147,7 @@ fn issue_legend(kind: IssueType) -> &'static str {
         IssueType::Grammar => "Grammatical errors",
         IssueType::Claim => "False or unsupported claims, or ones that contradict your essay",
         IssueType::Style => "Unclear or off-tone wording",
+        IssueType::Source => "Claims your sources back up, ready to cite (Check sources)",
     }
 }
 
@@ -272,7 +300,7 @@ impl CowriterApp {
     fn review_draft(&mut self, cx: &mut Context<Self>) {
         let Some((connection_id, provider, model)) = self.model_target() else { return };
         let (Some(editor), Some(project_id)) = (self.work.editor.clone(), self.work.project.clone()) else { return };
-        if self.work.status == ReviewStatus::Reviewing {
+        if self.work.busy() {
             return;
         }
         self.work.model_menu = None;
@@ -308,15 +336,19 @@ impl CowriterApp {
                                 Some((issue.id.clone(), issue.kind, from, to))
                             })
                             .collect();
-                        this.work.issues =
-                            result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)).collect();
+                        // The source check's findings stay; the last review's go.
+                        let sources = this.work.source_ids();
+                        this.work.issues.retain(|i| i.source.is_some());
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
                         this.work.essay = result.essay_file.map(|file| (file, result.essay_truncated));
                         this.work.topic = result.topic;
                         this.work.status = ReviewStatus::Reviewed;
                         editor.update(cx, |editor, cx| {
                             editor.update_state(cx, |state| {
                                 state.read_only = false;
-                                state.set_highlights(ranges);
+                                state.merge_highlights(|h| !sources.contains(&h.id), ranges);
                             })
                         });
                     }
@@ -327,6 +359,136 @@ impl CowriterApp {
                             Some(if text.is_empty() { "Could not review the draft.".into() } else { text });
                         editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
                     }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Whether the open project has a source ready to search.
+    fn has_ready_sources(&self) -> bool {
+        self.docs.project_id() == self.work.project.as_deref()
+            && self.docs.documents.iter().any(|d| d.index_status == crate::api::DocumentIndexStatus::Ready)
+    }
+
+    /// "Check sources": finds the draft's claims that the project's sources back up or contradict.
+    fn check_sources(&mut self, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let (Some(editor), Some(project_id)) = (self.work.editor.clone(), self.work.project.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        self.work.model_menu = None;
+        let draft = editor.read(cx).state.draft_text();
+        if draft.text.trim().is_empty() {
+            self.work.sources_status = ReviewStatus::Error;
+            self.work.sources_error = Some("Write something before checking it against your sources.".into());
+            cx.notify();
+            return;
+        }
+        self.work.sources_status = ReviewStatus::Reviewing;
+        self.work.sources_error = None;
+        self.work.active = None;
+        // Offsets refer to this exact text, so edits are paused until the check returns.
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: draft.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.corroborate(&request) });
+        self.work._sources = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.work.editor.as_ref() != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (from, to) = draft.range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, from, to))
+                            })
+                            .collect();
+                        // The review's issues stay; the last check's findings go.
+                        let previous = this.work.source_ids();
+                        this.work.issues.retain(|i| i.source.is_none());
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.sources_note = result.note;
+                        this.work.claims_checked = result.claims_checked;
+                        this.work.sources_status = ReviewStatus::Reviewed;
+                        this.renumber_source_issues();
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| previous.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.sources_status = ReviewStatus::Error;
+                        let text = error.to_string();
+                        this.work.sources_error = Some(if text.is_empty() {
+                            "Could not check the draft against your sources.".into()
+                        } else {
+                            text
+                        });
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Keeps the "Cite as [n]" of supported claims in step with the project's citations.
+    pub fn renumber_source_issues(&mut self) {
+        if self.citations.project_id() == self.work.project.as_deref() {
+            crate::citations::renumber(&mut self.work.issues, &self.citations.citations);
+        }
+    }
+
+    /// Saves a supported claim's citation, then puts its `[n]` after the claim in the draft.
+    fn cite_issue(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.work.citing.is_some() {
+            return;
+        }
+        let Some(project_id) = self.work.project.clone() else { return };
+        let Some(issue) = self.work.issues.iter().find(|i| i.id == id).cloned() else { return };
+        let Some(source) = issue.source.clone().filter(|s| s.verdict == Verdict::Supports) else { return };
+        self.work.citing = Some(id.clone());
+        let input = NewCitation {
+            document_id: source.document_id,
+            claim: issue.quote.clone(),
+            passage: Some(source.passage.clone()).filter(|p| !p.is_empty()),
+            chunk_id: source.chunk_id,
+            page: source.page,
+        };
+        let client = self.client.clone();
+        let pid = project_id.clone();
+        let task = cx.background_executor().spawn(async move { client.create_citation(&pid, &input) });
+        self.work._cite = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.work.citing = None;
+                match result {
+                    Ok(citation) => {
+                        // The server's number is the one that counts.
+                        let (back, mark) = crate::citations::citation_insertion(&issue.quote, citation.number);
+                        if this.work.project.as_deref() == Some(project_id.as_str()) {
+                            this.with_editor(cx, |editor, cx| {
+                                editor.command(cx, |state| state.insert_after_highlight(&id, back, &mark))
+                            });
+                        }
+                        this.citation_added(&project_id, citation);
+                    }
+                    Err(error) => this.error = Some(format!("Could not save the citation: {error}")),
                 }
                 cx.notify();
             })
@@ -405,11 +567,50 @@ impl CowriterApp {
                     .child(glyph)
             }));
         let reviewing = self.work.status == ReviewStatus::Reviewing;
+        let checking = self.work.sources_status == ReviewStatus::Reviewing;
+        let busy = self.work.busy();
         let target = self.model_target();
         let model_label = target.as_ref().map(|(_, _, model)| {
             self.models.models.iter().find(|m| &m.id == model).and_then(|m| m.name.clone()).unwrap_or(model.clone())
         });
-        let can_review = target.is_some() && !reviewing;
+        let can_review = target.is_some() && !busy;
+        let has_sources = self.has_ready_sources();
+        let can_check = target.is_some() && has_sources && !busy;
+        let check_tip = match &model_label {
+            None => "Connect a provider and select a model first".to_owned(),
+            Some(_) if !has_sources => "Add sources in the Documents tab first".to_owned(),
+            Some(label) => format!("Find the claims your sources back up, with {label}"),
+        };
+        let check_button = div()
+            .id("check-sources")
+            .h(r(30.))
+            .px(r(12.))
+            .flex()
+            .items_center()
+            .gap(r(6.))
+            .rounded_full()
+            .border_1()
+            .border_color(palette.border)
+            .text_color(palette.text)
+            .text_size(r(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .tooltip(Tip::text(check_tip).build())
+            .map(
+                |this| {
+                    if can_check {
+                        this.cursor_pointer().hover(move |s| s.bg(palette.hover))
+                    } else {
+                        this.opacity(0.5)
+                    }
+                },
+            )
+            .when(can_check, |this| this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.check_sources(cx))))
+            .child(if checking {
+                status_glyph(StatusTone::Running, 12., palette.text_2)
+            } else {
+                icon("cite").size(13.).color(palette.text_2).into_any_element()
+            })
+            .child(if checking { "Checking…" } else { "Check sources" });
         let review_tip = match &model_label {
             Some(label) => format!("Review with {label}"),
             None => "Connect a provider and select a model first".into(),
@@ -454,7 +655,8 @@ impl CowriterApp {
                     .flex()
                     .items_center()
                     .gap(r(8.))
-                    .child(self.render_model_selector(reviewing, &palette, cx))
+                    .child(self.render_model_selector(busy, &palette, cx))
+                    .child(check_button)
                     .child(review_button),
             )
             .into_any_element()
@@ -674,6 +876,8 @@ impl CowriterApp {
         let work = &self.work;
         let issues = work.open_issues(&editor.read(cx).state);
         let status = work.status;
+        let sources_status = work.sources_status;
+        let reviewed = status == ReviewStatus::Reviewed || sources_status == ReviewStatus::Reviewed;
         let filter = work.filter;
         let count = |kind: IssueType| issues.iter().filter(|i| i.kind == kind).count();
         let colors = |kind: IssueType| match kind {
@@ -681,6 +885,7 @@ impl CowriterApp {
             IssueType::Grammar => palette.grammar,
             IssueType::Claim => palette.claim,
             IssueType::Style => palette.style,
+            IssueType::Source => palette.source,
         };
 
         let chip = |id: String, label: String, number: usize, active: bool, swatch: Option<gpui_kit::Hsla>| {
@@ -794,6 +999,18 @@ impl CowriterApp {
             }
         }
 
+        if sources_status == ReviewStatus::Reviewed {
+            let checked = match work.claims_checked {
+                0 => "No claims to check against your sources were found.".to_owned(),
+                1 => "Checked 1 claim against your sources.".to_owned(),
+                n => format!("Checked {n} claims against your sources."),
+            };
+            context.push(context_line(checked.into_any_element()).into_any_element());
+            if let Some(note) = &work.sources_note {
+                context.push(context_line(note.clone().into_any_element()).into_any_element());
+            }
+        }
+
         let empty = |content: Vec<AnyElement>| {
             div()
                 .flex()
@@ -810,63 +1027,73 @@ impl CowriterApp {
                 .into_any_element()
         };
         let mut list: Vec<AnyElement> = Vec::new();
-        match status {
-            ReviewStatus::Idle => {
-                let legend = IssueType::ALL.into_iter().map(|kind| {
-                    let c = colors(kind);
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_start()
-                        .gap(r(8.))
-                        .text_left()
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(r(3.))
-                                .bg(c.background)
-                                .border_b_2()
-                                .border_color(c.ink)
-                                .text_color(palette.text)
-                                .child(issue_label(kind).0.to_lowercase()),
-                        )
-                        .child(div().flex_1().min_w_0().child(issue_legend(kind)))
-                });
-                list.push(empty(vec![
-                    div()
-                        .flex()
-                        .gap(r(4.))
-                        .child("Select")
-                        .child(div().font_weight(FontWeight::BOLD).text_color(palette.text_2).child("Review draft"))
-                        .child("to proofread your writing.")
-                        .into_any_element(),
-                    div().w_full().mt(r(6.)).flex().flex_col().gap(r(8.)).children(legend).into_any_element(),
-                ]));
-            }
-            ReviewStatus::Reviewing => list.push(empty(vec![
-                status_glyph(StatusTone::Running, 14., palette.text_3),
-                "Reviewing your draft…".into_any_element(),
-            ])),
-            ReviewStatus::Error => list.push(
+        let error_box = |text: String| {
+            div()
+                .mb(r(8.))
+                .px(r(12.))
+                .py(r(9.))
+                .rounded(r(RADIUS_MD))
+                .border_1()
+                .border_color(fade(palette.danger, 0.45))
+                .bg(fade(palette.danger, 0.1))
+                .text_size(r(12.))
+                .text_color(palette.danger)
+                .child(text)
+                .into_any_element()
+        };
+        if status == ReviewStatus::Error {
+            list.push(error_box(work.error.clone().unwrap_or_default()));
+        }
+        if sources_status == ReviewStatus::Error {
+            list.push(error_box(work.sources_error.clone().unwrap_or_default()));
+        }
+        if status == ReviewStatus::Reviewing || sources_status == ReviewStatus::Reviewing {
+            let message = if status == ReviewStatus::Reviewing {
+                "Reviewing your draft…"
+            } else {
+                "Checking your claims against your sources…"
+            };
+            list.push(empty(vec![status_glyph(StatusTone::Running, 14., palette.text_3), message.into_any_element()]));
+        } else if !reviewed && list.is_empty() {
+            let legend = IssueType::ALL.into_iter().map(|kind| {
+                let c = colors(kind);
                 div()
-                    .px(r(12.))
-                    .py(r(9.))
-                    .rounded(r(RADIUS_MD))
-                    .border_1()
-                    .border_color(fade(palette.danger, 0.45))
-                    .bg(fade(palette.danger, 0.1))
-                    .text_size(r(12.))
-                    .text_color(palette.danger)
-                    .child(work.error.clone().unwrap_or_default())
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(r(8.))
+                    .text_left()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(r(3.))
+                            .bg(c.background)
+                            .border_b_2()
+                            .border_color(c.ink)
+                            .text_color(palette.text)
+                            .child(issue_label(kind).0.to_lowercase()),
+                    )
+                    .child(div().flex_1().min_w_0().child(issue_legend(kind)))
+            });
+            list.push(empty(vec![
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(r(4.))
+                    .child("Select")
+                    .child(div().font_weight(FontWeight::BOLD).text_color(palette.text_2).child("Review draft"))
+                    .child("to proofread your writing, or")
+                    .child(div().font_weight(FontWeight::BOLD).text_color(palette.text_2).child("Check sources"))
+                    .child("to find the claims your sources back up.")
                     .into_any_element(),
-            ),
-            ReviewStatus::Reviewed if issues.is_empty() => {
-                list.push(empty(vec!["No open issues. Edit and review again any time.".into_any_element()]));
-            }
-            ReviewStatus::Reviewed => {}
+                div().w_full().mt(r(6.)).flex().flex_col().gap(r(8.)).children(legend).into_any_element(),
+            ]));
+        } else if reviewed && issues.is_empty() {
+            list.push(empty(vec!["No open issues. Edit and check again any time.".into_any_element()]));
         }
         let visible: Vec<&ProofreadIssue> = issues.iter().filter(|i| filter.is_none_or(|f| f == i.kind)).collect();
-        if status == ReviewStatus::Reviewed && !issues.is_empty() && visible.is_empty() {
+        if reviewed && !issues.is_empty() && visible.is_empty() {
             list.push(empty(vec!["No issues of this type.".into_any_element()]));
         }
         let cards: Vec<AnyElement> =
@@ -896,7 +1123,7 @@ impl CowriterApp {
                             .text_color(palette.text)
                             .child("Feedback"),
                     )
-                    .when(status == ReviewStatus::Reviewed, |this| {
+                    .when(reviewed, |this| {
                         this.child(
                             div().text_size(r(11.)).text_color(palette.text_3).child(format!("{} open", issues.len())),
                         )
@@ -931,7 +1158,7 @@ impl CowriterApp {
         let active = self.work.active.as_deref() == Some(issue.id.as_str());
         let (label, _, mark) = issue_label(issue.kind);
         let id = issue.id.clone();
-        let small_button = |key: &str, text: &'static str, primary: bool| {
+        let small_button = |key: &str, text: SharedString, primary: bool| {
             div()
                 .id(SharedString::from(format!("{key}-{id}")))
                 .h(r(24.))
@@ -954,6 +1181,21 @@ impl CowriterApp {
                 .child(text)
         };
         let suggestion = issue.suggestion.clone();
+        let source = issue.source.clone();
+        let citing = self.work.citing.as_deref() == Some(id.as_str());
+        let source_name = source.as_ref().map(|source| {
+            let name = self
+                .docs
+                .documents
+                .iter()
+                .find(|d| d.id == source.document_id)
+                .map(crate::sources::source_citation)
+                .unwrap_or_else(|| source.filename.clone());
+            match source.page {
+                Some(page) => format!("{name}, page {page}"),
+                None => name,
+            }
+        });
         let card = div()
             .id(SharedString::from(format!("issue-{id}")))
             .relative()
@@ -1021,6 +1263,30 @@ impl CowriterApp {
                     .child(issue.explanation.clone()),
             )
         })
+        .when_some(source.clone().zip(source_name), |this, (source, name)| {
+            let heading = match source.verdict {
+                Verdict::Supports => "SUPPORTED BY",
+                Verdict::Contradicts => "CONTRADICTED BY",
+            };
+            this.child(
+                div()
+                    .mb(r(6.))
+                    .px(r(8.))
+                    .py(r(6.))
+                    .rounded(r(6.))
+                    .bg(palette.bg)
+                    .flex()
+                    .flex_col()
+                    .gap(r(3.))
+                    .text_size(r(12.))
+                    .line_height(r(17.))
+                    .child(div().text_size(r(10.)).text_color(palette.text_3).child(heading))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.text).child(name))
+                    .when(!source.passage.is_empty(), |this| {
+                        this.child(div().text_color(palette.text_2).child(truncate(&source.passage, 280)))
+                    }),
+            )
+        })
         .when_some(suggestion.clone(), |this, suggestion| {
             this.child(
                 div()
@@ -1048,9 +1314,35 @@ impl CowriterApp {
                 .flex()
                 .justify_end()
                 .gap(r(6.))
+                .when_some(source, |this, source| {
+                    let document_id = source.document_id;
+                    let page = source.page.and_then(|page| u32::try_from(page).ok());
+                    this.child(small_button("open-source", "Open source".into(), false).focus_ring().on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_source(document_id, page, window, cx);
+                        }),
+                    ))
+                    .when_some(
+                        source.number.filter(|_| source.verdict == Verdict::Supports),
+                        |this, number| {
+                            let id = id.clone();
+                            let label = if citing { "Citing…".to_owned() } else { format!("Cite as [{number}]") };
+                            this.child(
+                                small_button("cite", label.into(), true)
+                                    .when(citing, |this| this.opacity(0.6))
+                                    .focus_ring()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.cite_issue(id.clone(), cx);
+                                    })),
+                            )
+                        },
+                    )
+                })
                 .when_some(suggestion, |this, suggestion| {
                     let id = id.clone();
-                    this.child(small_button("apply", "Apply", true).focus_ring().on_click(cx.listener(
+                    this.child(small_button("apply", "Apply".into(), true).focus_ring().on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             let id = id.clone();
@@ -1061,7 +1353,7 @@ impl CowriterApp {
                         },
                     )))
                 })
-                .child(small_button("dismiss", "Dismiss", false).focus_ring().on_click(cx.listener({
+                .child(small_button("dismiss", "Dismiss".into(), false).focus_ring().on_click(cx.listener({
                     let id = id.clone();
                     move |this, _, _, cx| {
                         cx.stop_propagation();

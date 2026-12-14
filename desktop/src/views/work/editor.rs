@@ -812,6 +812,7 @@ fn issue_colors(palette: &Palette, kind: IssueType) -> crate::theme::IssueColors
         IssueType::Grammar => palette.grammar,
         IssueType::Claim => palette.claim,
         IssueType::Style => palette.style,
+        IssueType::Source => palette.source,
     }
 }
 

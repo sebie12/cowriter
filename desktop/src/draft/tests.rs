@@ -281,3 +281,37 @@ fn utf16_positions_for_the_ime() {
     assert_eq!(state.utf16_to_pos(4), Pos::new(1, 0));
     assert_eq!(state.utf16_text(1..4), "😀\n");
 }
+
+#[test]
+fn citation_goes_after_a_claim_keeping_its_formatting() {
+    let mut state = editor(vec![json!({"type": "paragraph", "content": [
+        {"type": "text", "text": "Rivers "},
+        {"type": "text", "text": "carry", "marks": [{"type": "bold"}]},
+        {"type": "text", "text": " silt. Next."},
+    ]})]);
+    let draft = state.draft_text();
+    let claim = draft.range(0, 18).unwrap();
+    state.set_highlights(vec![("claim".into(), IssueType::Source, claim.0, claim.1)]);
+    // The claim's text is "Rivers carry silt." here: the mark goes before the period.
+    assert!(state.insert_after_highlight("claim", 1, " [1]"));
+    assert_eq!(texts(&state)[0], "Rivers carry silt [1]. Next.");
+    assert!(state.highlights.is_empty());
+    let saved = save(&state.doc);
+    let runs = &saved["content"][0]["content"];
+    assert_eq!(runs[1]["text"], "carry");
+    assert!(runs[2].get("marks").is_none());
+    assert!(!state.insert_after_highlight("claim", 0, " [2]"));
+}
+
+#[test]
+fn merging_highlights_keeps_the_other_kind() {
+    let mut state = editor(vec![p("The cat sat on teh mat")]);
+    let draft = state.draft_text();
+    let cat = draft.range(4, 7).unwrap();
+    let teh = draft.range(15, 18).unwrap();
+    let mat = draft.range(19, 22).unwrap();
+    state.set_highlights(vec![("teh".into(), IssueType::Spelling, teh.0, teh.1)]);
+    state.merge_highlights(|h| h.kind == IssueType::Source, vec![("mat".into(), IssueType::Source, mat.0, mat.1)]);
+    state.merge_highlights(|h| h.kind == IssueType::Source, vec![("cat".into(), IssueType::Source, cat.0, cat.1)]);
+    assert_eq!(state.highlights.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), vec!["cat", "teh"]);
+}

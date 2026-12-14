@@ -1,6 +1,7 @@
 //! The screens. Each renders from `CowriterApp`'s state as an `impl` block.
 
 pub mod chat;
+pub mod citations;
 pub mod controls;
 pub mod documents;
 pub mod instructions;

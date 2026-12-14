@@ -290,3 +290,56 @@ fn unreachable_server() {
     assert!(error.is_unreachable());
     assert_eq!(error.to_string(), SERVER_UNREACHABLE_MESSAGE);
 }
+
+#[test]
+fn source_check_findings_become_issues() {
+    let result = normalize::corroboration_result(&json!({
+        "findings": [
+            {"id": "source-a", "verdict": "supports", "start": 0, "end": 12, "quote": "Rivers carry",
+             "explanation": "Same.", "document_id": 3, "filename": "rivers.pdf", "chunk_id": 9, "page": 4,
+             "passage": "Rivers carry sediment.", "number": 2},
+            {"id": "source-b", "verdict": "contradicts", "start": 20, "end": 30, "quote": "Floods rare",
+             "explanation": "Says common.", "document_id": 3, "filename": "rivers.pdf", "chunk_id": null,
+             "page": null, "passage": "", "number": null},
+            // A supported claim without a number can't be cited: dropped, the rest kept.
+            {"id": "source-c", "verdict": "supports", "start": 0, "end": 3, "quote": "x", "document_id": 1},
+            {"id": "source-d", "verdict": "unrelated", "start": 0, "end": 3, "quote": "x", "document_id": 1}
+        ],
+        "claims_checked": 4,
+        "note": "Sources were searched by keywords."
+    }))
+    .unwrap();
+    assert_eq!(result.issues.len(), 2);
+    assert_eq!(result.claims_checked, 4);
+    let supported = &result.issues[0];
+    assert_eq!(supported.kind, IssueType::Source);
+    let source = supported.source.as_ref().unwrap();
+    assert_eq!((source.document_id, source.chunk_id, source.page, source.number), (3, Some(9), Some(4), Some(2)));
+    assert_eq!(result.issues[1].kind, IssueType::Claim);
+    assert_eq!(result.issues[1].source.as_ref().unwrap().verdict, Verdict::Contradicts);
+    assert!(normalize::corroboration_result(&json!({})).is_err());
+}
+
+#[test]
+fn citations_and_essay_imports() {
+    let list = normalize::citations(&json!({"citations": [
+        {"id": 1, "document_id": 3, "number": 1, "claim": "A claim.", "passage": " ", "page": 2,
+         "origin": "essay", "cite_key": "flores2021"},
+        {"id": 2, "document_id": 3, "number": 0, "claim": "bad number"}
+    ]}))
+    .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].origin, CitationOrigin::Essay);
+    assert_eq!(list[0].passage, None);
+    let import = normalize::citation_import(&json!({
+        "essay_file": "main.tex",
+        "imported": [{"id": 1}],
+        "already_imported": 2,
+        "unmatched": [{"key": "ghost", "title": null, "reason": "not_in_bibliography"},
+                      {"key": "missing", "title": "A paper", "reason": "not_uploaded"}]
+    }))
+    .unwrap();
+    assert_eq!((import.imported, import.already_imported), (1, 2));
+    assert!(!import.unmatched[0].in_bibliography);
+    assert!(import.unmatched[1].in_bibliography);
+}

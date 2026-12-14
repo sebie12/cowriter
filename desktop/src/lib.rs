@@ -6,6 +6,7 @@ pub mod api;
 pub mod app;
 pub mod assets;
 pub mod chat_model;
+pub mod citations;
 pub mod conversation;
 pub mod custom_theme;
 pub mod draft;

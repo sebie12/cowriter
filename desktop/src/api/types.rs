@@ -283,10 +283,12 @@ pub enum IssueType {
     Grammar,
     Claim,
     Style,
+    /// A claim one of the project's sources backs up ("Check sources").
+    Source,
 }
 
 impl IssueType {
-    pub const ALL: [IssueType; 4] = [Self::Spelling, Self::Grammar, Self::Claim, Self::Style];
+    pub const ALL: [IssueType; 5] = [Self::Spelling, Self::Grammar, Self::Claim, Self::Style, Self::Source];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +302,80 @@ pub struct ProofreadIssue {
     pub explanation: String,
     /// `None`: no fix offered. `Some("")`: remove the quoted text.
     pub suggestion: Option<String>,
+    /// For "Check sources" findings: the passage that supports or contradicts the claim.
+    pub source: Option<IssueSource>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Supports,
+    Contradicts,
+}
+
+/// Where a claim's source passage is, and the number it would be cited with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueSource {
+    pub verdict: Verdict,
+    pub document_id: i64,
+    pub filename: String,
+    pub chunk_id: Option<i64>,
+    pub page: Option<i64>,
+    pub passage: String,
+    /// `[number]` for a supported claim: the source's number, or the next free one.
+    pub number: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorroborationResult {
+    /// As issues: `Source` for supported claims, `Claim` for contradicted ones.
+    pub issues: Vec<ProofreadIssue>,
+    pub claims_checked: usize,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CitationOrigin {
+    Draft,
+    Essay,
+}
+
+/// A claim backed by one of the project's sources, cited as `[number]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Citation {
+    pub id: i64,
+    pub document_id: i64,
+    pub number: i64,
+    pub claim: String,
+    pub passage: Option<String>,
+    pub page: Option<i64>,
+    pub origin: CitationOrigin,
+    pub cite_key: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewCitation {
+    pub document_id: i64,
+    pub claim: String,
+    pub passage: Option<String>,
+    pub chunk_id: Option<i64>,
+    pub page: Option<i64>,
+}
+
+/// A `\cite` key from the essay with no uploaded source to link it to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmatchedCite {
+    pub key: String,
+    pub title: Option<String>,
+    /// The key has a `.bib` entry, but no uploaded source matches it.
+    pub in_bibliography: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CitationImport {
+    pub essay_file: String,
+    pub imported: usize,
+    pub already_imported: usize,
+    pub unmatched: Vec<UnmatchedCite>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

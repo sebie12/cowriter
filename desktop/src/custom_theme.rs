@@ -169,6 +169,7 @@ impl TerminalTheme {
             grammar: issue(readable(&[5, 13], base.grammar.ink), 0.14),
             claim: issue(readable(&[3, 11], base.claim.ink), 0.18),
             style: issue(ansi(8, base.style.ink), 0.12),
+            source: issue(readable(&[2, 10], base.source.ink), 0.14),
             ..base
         }
     }
