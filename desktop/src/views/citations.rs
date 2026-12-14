@@ -412,7 +412,8 @@ impl CowriterApp {
         let origin = match citation.origin {
             CitationOrigin::Draft => "From your draft".to_owned(),
             CitationOrigin::Essay => match &citation.cite_key {
-                Some(key) => format!("From your essay (\\cite{{{key}}})"),
+                // A LaTeX \cite key, or how a Word essay cites it ("[3]", "boylan2024").
+                Some(key) => format!("From your essay · {key}"),
                 None => "From your essay".to_owned(),
             },
         };

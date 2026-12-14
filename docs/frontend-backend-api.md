@@ -379,13 +379,17 @@ Every citation of one source shares that source's `number`. Numbers follow the o
 - `GET` returns `{ "citations": [...] }`, ordered by number.
 - `POST` takes `{ "document_id": 3, "claim": "…", "passage": "…" | null, "chunk_id": 41 | null, "page": 2 | null }` and returns `201` with the saved citation, including its final number. A `chunk_id` that is no longer the document's is dropped. It answers `404` for a source of another project.
 - `DELETE` returns `204`.
-- `import-essay` reads the project's LaTeX essay, found as for proofreading:
+- `import-essay` reads the project's essay, found as for proofreading. For a LaTeX essay:
   - It collects every `\cite`-style key (`\cite`, `\citep`, `\citet`, `\parencite`, `\autocite`, …) in order of first appearance, each with the sentence that first cites it.
   - It reads the `.bib` files named by `\bibliography`/`\addbibresource`, or any `.bib` in the folder when those aren't found.
   - It matches each entry's title against the sources' titles and filenames (fuzzy, with authors and year breaking ties).
   - Matched keys are saved with `origin: "essay"`, and re-importing skips keys already saved.
   - Response: `{ "essay_file": "main.tex", "imported": [citation, ...], "already_imported": 2, "unmatched": [{ "key": "…", "title": "…" | null, "reason": "not_uploaded | not_in_bibliography" }] }`.
-  - It answers `409` when the project has no folder or no `.tex` essay.
+  - For a Word (`.docx`) essay, used when the folder has no `.tex`:
+    - Citation fields come first. Zotero and Mendeley fields (`ADDIN … CSL_CITATION {json}`) carry each work's title, authors and year. Word's own `CITATION tag` fields are looked up in the bibliography Word keeps in `customXml`. The key is the item's id or Word's tag.
+    - Without fields, the citations are read from the text, as numeric (`[1]`, `[2, 5]`, `[2–4]`) or author-year (`(Smith 2020)`, `(Smith et al., 2020; Lee 2019)`, `Smith and Lee (2020)`). They are matched to the reference list, found under a heading (References, Bibliography, Referências, Bibliografia, Referencias, …), or without one as the reference-like paragraphs that end the document. Numeric citations are only read for a numbered list, or when the essay has no author-year citations, so intervals like `[0, 1]` aren't taken for citations.
+    - The key is `[n]` for a numbered entry, else the first author's first word and the year (`boylan2024`, `google2024a`). Each entry is matched to a source by how much of the source's title its full text contains. A filename only counts when it has at least three words.
+  - It answers `409` when the project has no folder, or neither a `.tex` nor a `.docx` essay.
 
 ### Suggest a new project's settings
 
