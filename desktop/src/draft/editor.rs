@@ -935,6 +935,39 @@ impl EditorState {
         })
     }
 
+    /// Inserts `text` in plain style `back` bytes before the end of an
+    /// issue's text, leaving that text and its formatting as they are (a
+    /// citation after a claim), and clears the issue.
+    pub fn insert_after_highlight(&mut self, id: &str, back: usize, text: &str) -> bool {
+        let Some((_, to)) = self.highlight_range(id) else { return false };
+        let offset = to.offset.saturating_sub(back);
+        let block = &self.doc.blocks[to.block];
+        if !block.kind.is_text() || !block.text.is_char_boundary(offset) {
+            return false;
+        }
+        let id = id.to_owned();
+        self.edit(EditKind::Other, |this| {
+            this.remove_highlight(&id);
+            this.set_cursor(Pos { block: to.block, offset });
+            this.stored_marks = Some(Marks::NONE);
+            this.insert(text);
+        })
+    }
+
+    /// Replaces the highlights `replace` picks with `issues`, keeping the rest:
+    /// a source check and a review each update only their own findings.
+    pub fn merge_highlights(
+        &mut self,
+        replace: impl Fn(&Highlight) -> bool,
+        issues: Vec<(String, IssueType, Pos, Pos)>,
+    ) {
+        let mut kept: Vec<Highlight> = self.highlights.drain(..).filter(|h| !replace(h)).collect();
+        self.set_highlights(issues);
+        kept.append(&mut self.highlights);
+        kept.sort_by_key(|h| (h.start, h.end));
+        self.highlights = kept;
+    }
+
     // The IME sees the draft as linear text in UTF-16 units.
 
     pub fn utf16_len(&self) -> usize {

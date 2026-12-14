@@ -22,6 +22,7 @@ static FILES: &[(&str, &[u8])] = embedded![
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/chevron-up-down.svg",
+    "icons/cite.svg",
     "icons/close.svg",
     "icons/cloud.svg",
     "icons/copy.svg",

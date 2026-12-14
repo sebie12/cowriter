@@ -233,6 +233,49 @@ impl Client {
         normalize::proofread_result(&self.json(Method::POST, &path, Body::Json(body))?)
     }
 
+    /// Checks the draft's claims against the project's sources (same request as a review).
+    pub fn corroborate(&self, input: &ProofreadRequest) -> Result<CorroborationResult> {
+        let body = json!({
+            "connection_id": input.connection_id,
+            "provider": input.provider,
+            "model": input.model,
+            "text": input.text,
+        });
+        let path = format!("{}/corroborate", Self::project_path(&input.project_id));
+        normalize::corroboration_result(&self.json(Method::POST, &path, Body::Json(body))?)
+    }
+
+    // Citations
+
+    pub fn list_citations(&self, project_id: &str) -> Result<Vec<Citation>> {
+        normalize::citations(&self.get(&format!("{}/citations", Self::project_path(project_id)))?)
+    }
+
+    pub fn create_citation(&self, project_id: &str, input: &NewCitation) -> Result<Citation> {
+        let body = json!({
+            "document_id": input.document_id,
+            "claim": input.claim,
+            "passage": input.passage,
+            "chunk_id": input.chunk_id,
+            "page": input.page,
+        });
+        let path = format!("{}/citations", Self::project_path(project_id));
+        normalize::citation(&self.json(Method::POST, &path, Body::Json(body))?)
+    }
+
+    pub fn delete_citation(&self, project_id: &str, citation_id: i64) -> Result<()> {
+        self.discard(
+            Method::DELETE,
+            &format!("{}/citations/{citation_id}", Self::project_path(project_id)),
+            Body::Empty,
+        )
+    }
+
+    pub fn import_essay_citations(&self, project_id: &str) -> Result<CitationImport> {
+        let path = format!("{}/citations/import-essay", Self::project_path(project_id));
+        normalize::citation_import(&self.json(Method::POST, &path, Body::Empty)?)
+    }
+
     // Conversation
 
     pub fn delete_chat(&self, project_id: &str) -> Result<()> {

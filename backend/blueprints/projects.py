@@ -10,6 +10,8 @@ from backend.database import Conversation, Document, Message, Project, db
 from backend.services.document_store import DocumentError
 from backend.services.file_opener import OpenError, open_with_system
 from backend.services.chat_history import ChatHistoryService
+from backend.services.citation_service import CitationError
+from backend.services.corroboration_service import has_ready_documents
 from backend.services.memory_service import MemoryConflict, MemoryService
 from backend.services.project_service import ProjectService
 from backend.services.project_settings import (
@@ -618,6 +620,93 @@ def proofread(project_id):
     except LLMError as error:
         return jsonify({"error": error.message}), error.status_code
     return jsonify(review)
+
+
+@projects_bp.post("/<int:project_id>/corroborate")
+def corroborate(project_id):
+    """Find the draft's claims that the project's sources support or contradict."""
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
+        return jsonify({"error": "Project not found."}), 404
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    connection_id = payload.get("connection_id")
+    provider = payload.get("provider")
+    model = payload.get("model")
+    text = payload.get("text")
+    if isinstance(connection_id, bool) or not isinstance(connection_id, int) or connection_id < 1:
+        return jsonify({"error": "connection_id is required."}), 400
+    if not isinstance(provider, str) or not provider.strip():
+        return jsonify({"error": "provider is required."}), 400
+    if not isinstance(model, str) or not model.strip():
+        return jsonify({"error": "model is required."}), 400
+    if not isinstance(text, str):
+        return jsonify({"error": "text is required."}), 400
+    if not has_ready_documents(project_id):
+        return jsonify({"error": "Add sources in the Documents tab first; none are ready yet."}), 409
+
+    try:
+        result = current_app.extensions["corroboration_service"].check(
+            project_id=project_id,
+            connection_id=connection_id,
+            provider=provider.strip(),
+            model=model.strip(),
+            text=text,
+        )
+    except LLMError as error:
+        return jsonify({"error": error.message}), error.status_code
+    return jsonify(result)
+
+
+@projects_bp.get("/<int:project_id>/citations")
+def list_citations(project_id):
+    if not ProjectService().get_project_by_id(project_id):
+        return jsonify({"error": "Project not found."}), 404
+    return jsonify({"citations": current_app.extensions["citation_service"].list(project_id)})
+
+
+@projects_bp.post("/<int:project_id>/citations")
+def create_citation(project_id):
+    if not ProjectService().get_project_by_id(project_id):
+        return jsonify({"error": "Project not found."}), 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    try:
+        citation = current_app.extensions["citation_service"].add(
+            project_id,
+            document_id=payload.get("document_id"),
+            claim=payload.get("claim"),
+            passage=payload.get("passage"),
+            chunk_id=payload.get("chunk_id"),
+            page=payload.get("page"),
+        )
+    except CitationError as error:
+        return jsonify({"error": error.message}), error.status_code
+    return jsonify(citation.to_dict()), 201
+
+
+@projects_bp.delete("/<int:project_id>/citations/<int:citation_id>")
+def delete_citation(project_id, citation_id):
+    if not current_app.extensions["citation_service"].delete(project_id, citation_id):
+        return jsonify({"error": "Citation not found."}), 404
+    return ("", 204)
+
+
+@projects_bp.post("/<int:project_id>/citations/import-essay")
+def import_essay_citations(project_id):
+    """Add the citations the project's LaTeX essay already makes, matched to uploaded sources."""
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
+        return jsonify({"error": "Project not found."}), 404
+    project_path = project.path.strip() if isinstance(project.path, str) and project.path.strip() else None
+    try:
+        result = current_app.extensions["citation_service"].import_essay(project_id, project_path)
+    except CitationError as error:
+        return jsonify({"error": error.message}), error.status_code
+    return jsonify(result)
 
 
 @projects_bp.post("/suggest-settings")

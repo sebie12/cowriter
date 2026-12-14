@@ -492,6 +492,102 @@ fn proofread_issue(value: &Value) -> Result<ProofreadIssue> {
         quote: string(record.get("quote")).ok_or_else(err)?.to_owned(),
         explanation: any_string(record.get("explanation")).unwrap_or_default(),
         suggestion: any_string(record.get("suggestion")),
+        source: None,
+    })
+}
+
+/// A "Check sources" finding, as an issue the Work tab shows beside proofreading's.
+fn source_finding(value: &Value) -> Result<ProofreadIssue> {
+    let err = || invalid("an invalid source check finding");
+    let record = record(value).ok_or_else(err)?;
+    let (kind, verdict) = match string(record.get("verdict")) {
+        Some("supports") => (IssueType::Source, Verdict::Supports),
+        Some("contradicts") => (IssueType::Claim, Verdict::Contradicts),
+        _ => return Err(err()),
+    };
+    let start = optional_integer(record.get("start")).filter(|n| *n >= 0).ok_or_else(err)?;
+    let end = optional_integer(record.get("end")).filter(|n| *n > start).ok_or_else(err)?;
+    let number = optional_integer(record.get("number")).filter(|n| *n > 0);
+    Ok(ProofreadIssue {
+        id: string(record.get("id")).ok_or_else(err)?.to_owned(),
+        kind,
+        start: start as usize,
+        end: end as usize,
+        quote: string(record.get("quote")).ok_or_else(err)?.to_owned(),
+        explanation: any_string(record.get("explanation")).unwrap_or_default(),
+        suggestion: None,
+        source: Some(IssueSource {
+            verdict,
+            document_id: optional_integer(record.get("document_id")).ok_or_else(err)?,
+            filename: any_string(record.get("filename")).unwrap_or_default(),
+            chunk_id: optional_integer(record.get("chunk_id")),
+            page: optional_integer(record.get("page")).filter(|n| *n > 0),
+            passage: any_string(record.get("passage")).unwrap_or_default(),
+            // A supported claim without a number can't be cited.
+            number: if verdict == Verdict::Supports { Some(number.ok_or_else(err)?) } else { None },
+        }),
+    })
+}
+
+pub fn corroboration_result(value: &Value) -> Result<CorroborationResult> {
+    let findings = value.get("findings").and_then(Value::as_array).ok_or_else(|| invalid("an invalid source check"))?;
+    Ok(CorroborationResult {
+        // One bad finding doesn't hide the others.
+        issues: findings.iter().filter_map(|finding| source_finding(finding).ok()).collect(),
+        claims_checked: optional_integer(value.get("claims_checked")).unwrap_or(0).max(0) as usize,
+        note: optional_string(value.get("note")),
+    })
+}
+
+pub fn citation(value: &Value) -> Result<Citation> {
+    let err = || invalid("an invalid citation");
+    let record = record(value).ok_or_else(err)?;
+    Ok(Citation {
+        id: optional_integer(record.get("id")).ok_or_else(err)?,
+        document_id: optional_integer(record.get("document_id")).ok_or_else(err)?,
+        number: optional_integer(record.get("number")).filter(|n| *n > 0).ok_or_else(err)?,
+        claim: any_string(record.get("claim")).unwrap_or_default(),
+        passage: optional_string(record.get("passage")),
+        page: optional_integer(record.get("page")).filter(|n| *n > 0),
+        origin: if string(record.get("origin")) == Some("essay") {
+            CitationOrigin::Essay
+        } else {
+            CitationOrigin::Draft
+        },
+        cite_key: optional_string(record.get("cite_key")),
+    })
+}
+
+pub fn citations(value: &Value) -> Result<Vec<Citation>> {
+    let items = value.get("citations").and_then(Value::as_array).ok_or_else(|| invalid("an invalid citation list"))?;
+    // Skip what can't be read, as the source list does.
+    Ok(items.iter().filter_map(|item| citation(item).ok()).collect())
+}
+
+pub fn citation_import(value: &Value) -> Result<CitationImport> {
+    let err = || invalid("an invalid essay import");
+    let record = record(value).ok_or_else(err)?;
+    let unmatched = record
+        .get("unmatched")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some(UnmatchedCite {
+                        key: optional_string(item.get("key"))?,
+                        title: optional_string(item.get("title")),
+                        in_bibliography: string(item.get("reason")) == Some("not_uploaded"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CitationImport {
+        essay_file: any_string(record.get("essay_file")).unwrap_or_default(),
+        imported: record.get("imported").and_then(Value::as_array).map_or(0, Vec::len),
+        already_imported: optional_integer(record.get("already_imported")).unwrap_or(0).max(0) as usize,
+        unmatched,
     })
 }
 

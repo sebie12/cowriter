@@ -24,6 +24,7 @@ from backend.database import admin, db, migrate
 from backend.database.catalog import ensure_provider_catalog
 from backend.database.models import (
     AuthMethod,
+    Citation,
     Conversation,
     Document,
     Message,
@@ -45,6 +46,8 @@ from backend.documents.embeddings import Embedder, EmbeddingIndexer, SemanticSea
 from backend.documents.indexer import DocumentIndexer
 from backend.documents.search import KeywordSearch
 from backend.services.project_suggestions import ProjectSuggestionService
+from backend.services.citation_service import CitationService
+from backend.services.corroboration_service import CorroborationService
 from backend.prompts import SystemPrompts
 from backend.services.chat_service import FollowUp
 from backend.services.memory_service import SAVE_MEMORY_TOOL, MemoryService, save_memory_tool
@@ -100,6 +103,13 @@ app.extensions["documents_lookup"] = has_documents
 app.extensions["semantic_search_lookup"] = has_semantic_search
 app.extensions["proofread_service"] = ProofreadService(app.extensions["chat_service"])
 app.extensions["project_suggestions"] = ProjectSuggestionService(app.extensions["chat_service"])
+app.extensions["citation_service"] = CitationService()
+app.extensions["corroboration_service"] = CorroborationService(
+    app.extensions["chat_service"],
+    app.extensions["semantic_search"],
+    app.extensions["keyword_search"],
+    app.extensions["citation_service"],
+)
 app.extensions["document_store"] = DocumentStore(
     os.environ.get("COWRITER_DOCUMENTS_DIR") or default_database_path.parent / "documents"
 )
@@ -153,6 +163,7 @@ admin.add_view(ModelView(Conversation, db))
 admin.add_view(ModelView(Message, db))
 admin.add_view(ModelView(ToolCall, db))
 admin.add_view(ModelView(Document, db))
+admin.add_view(ModelView(Citation, db))
 
 if __name__ == "__main__":
     with app.app_context():

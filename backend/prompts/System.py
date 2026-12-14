@@ -183,6 +183,50 @@ class SystemPrompts:
         )
 
     @staticmethod
+    def corroboration_claims(max_claims: int) -> str:
+        """System prompt for picking the draft's claims that a source could back up."""
+        return (
+            "You help an academic writer cite their sources. Find the factual claims in the draft "
+            "the user sends: statements of fact, findings, numbers, definitions or attributions "
+            "that a published source could support or contradict. Leave out opinions, questions, "
+            "plans, transitions and sentences that only describe the essay itself.\n\n"
+            f"Report at most {max_claims} claims, the most important first. Each quote must be "
+            "copied character for character from the draft and cover one claim: usually one "
+            "sentence, or the clause that makes the claim.\n\n"
+            "Respond with JSON only, no prose and no Markdown, in exactly this shape:\n"
+            '{"claims": [{"quote": "<exact text copied from the draft>"}]}\n'
+            'If the draft makes no such claims, respond with {"claims": []}.'
+        )
+
+    @staticmethod
+    def corroboration_claims_message(text: str) -> str:
+        return f"Draft:\n<<<\n{text}\n>>>"
+
+    @staticmethod
+    def corroboration_judge() -> str:
+        """System prompt for deciding whether source passages back up one claim."""
+        return (
+            "You check a writer's claim against passages from their sources. Decide whether one "
+            "passage supports the claim, contradicts it, or whether none of them addresses it.\n\n"
+            "- supports: a passage states the same fact or finding, in any words or language. A "
+            "passage that only discusses the same topic does not support the claim, and neither does "
+            "a reference-list entry, a bibliography item or the title of another work.\n"
+            "- contradicts: a passage gives a different number, result, cause or conclusion for "
+            "the same thing.\n"
+            "- unrelated: no passage supports or contradicts the claim.\n\n"
+            "Respond with JSON only, no prose and no Markdown, in exactly this shape:\n"
+            '{"verdict": "supports|contradicts|unrelated", "passage": <the passage number, or '
+            'null when unrelated>, "explanation": "<one sentence on what the passage says>"}'
+        )
+
+    @staticmethod
+    def corroboration_judge_message(claim: str, passages: list[str]) -> str:
+        listed = "\n\n".join(
+            f"[{index}]\n<<<\n{passage}\n>>>" for index, passage in enumerate(passages, start=1)
+        )
+        return f"Claim:\n<<<\n{claim}\n>>>\n\nPassages:\n\n{listed}"
+
+    @staticmethod
     def project_suggestion(options: dict[str, tuple[str, ...]]):
         """System prompt for filling a new project's title and writing settings."""
         lines = "\n".join(

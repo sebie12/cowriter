@@ -93,6 +93,7 @@ pub struct CowriterApp {
     pub chat: crate::views::chat::ChatState,
     pub docs: crate::views::documents::DocumentsState,
     pub memories: crate::views::memories::MemoriesState,
+    pub citations: crate::views::citations::CitationsState,
     pub instructions: crate::views::instructions::InstructionsState,
     pub work: crate::views::work::WorkState,
     /// When the start screen last opened: its quill draws itself from then.
@@ -176,6 +177,7 @@ impl CowriterApp {
             chat: crate::views::chat::ChatState::new(window, cx),
             docs: crate::views::documents::DocumentsState::new(window, cx),
             memories: crate::views::memories::MemoriesState::new(window, cx),
+            citations: crate::views::citations::CitationsState::default(),
             instructions: crate::views::instructions::InstructionsState::new(window, cx),
             work: crate::views::work::WorkState::default(),
             landing_opened: None,
@@ -526,6 +528,10 @@ impl CowriterApp {
         if view == ProjectView::Memories && self.active_view != view {
             self.load_memories(cx);
         }
+        // So are citations: the Work tab and an essay import add them.
+        if view == ProjectView::Citations && self.active_view != view {
+            self.load_citations(cx);
+        }
         self.active_view = view;
         cx.notify();
     }
@@ -712,6 +718,11 @@ impl CowriterApp {
                     this.select_view(ProjectView::Instructions, cx);
                 }
             }))
+            .on_action(cx.listener(move |this, _: &ShowCitations, _, cx| {
+                if in_project(this) {
+                    this.select_view(ProjectView::Citations, cx);
+                }
+            }))
             .on_action(cx.listener(move |this, _: &SaveInstructions, window, cx| {
                 if in_project(this) && this.confirm.is_none() && this.active_view == ProjectView::Instructions {
                     this.request_save_instructions(window, cx);
@@ -780,6 +791,10 @@ impl Render for CowriterApp {
         // The open project's sources load whatever the tab: the sidebar and chat cards use them.
         if self.docs.project_id() != self.selected.as_deref() {
             self.load_documents(window, cx);
+        }
+        // So do its citations: the Work tab numbers new ones after them.
+        if self.citations.project_id() != self.selected.as_deref() {
+            self.load_citations(cx);
         }
         let palette = *cx.palette();
         let body = if self.selected_project().is_some() {

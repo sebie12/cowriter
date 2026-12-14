@@ -1,4 +1,4 @@
-//! The project's tabs, in sidebar order; Ctrl+1…5 follow this order too
+//! The project's tabs, in sidebar order; Ctrl+1…6 follow this order too
 //! (`components/projectViews.ts`).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -8,10 +8,12 @@ pub enum ProjectView {
     Chat,
     Memories,
     Instructions,
+    Citations,
 }
 
 impl ProjectView {
-    pub const ALL: [ProjectView; 5] = [Self::Work, Self::Documents, Self::Chat, Self::Memories, Self::Instructions];
+    pub const ALL: [ProjectView; 6] =
+        [Self::Work, Self::Documents, Self::Chat, Self::Memories, Self::Instructions, Self::Citations];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -20,6 +22,7 @@ impl ProjectView {
             Self::Chat => "Chat",
             Self::Memories => "Memories",
             Self::Instructions => "Instructions",
+            Self::Citations => "Citations",
         }
     }
 
@@ -30,6 +33,7 @@ impl ProjectView {
             Self::Chat => "Ask about your sources and draft",
             Self::Memories => "What the assistant remembers about this project",
             Self::Instructions => "How the chat and proofreader should write",
+            Self::Citations => "Claims in your writing and the sources that back them",
         }
     }
 
@@ -40,6 +44,7 @@ impl ProjectView {
             Self::Chat => "chat",
             Self::Memories => "notebook",
             Self::Instructions => "brief",
+            Self::Citations => "cite",
         }
     }
 

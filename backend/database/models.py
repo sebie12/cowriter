@@ -539,3 +539,65 @@ class Memory(db.Model):
             "created_at": _isoformat(self.created_at),
             "updated_at": _isoformat(self.updated_at),
         }
+
+
+class Citation(db.Model):
+    """A claim in the user's writing backed by one of the project's sources, cited as [number].
+
+    Every citation of one document in a project shares its number, given in the order sources
+    were first cited (IEEE style). Numbers are never reassigned: the draft's text holds them.
+    """
+
+    __tablename__ = "citations"
+    __table_args__ = (
+        db.Index("ix_citations_project_number", "project_id", "number"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    document_id = db.Column(
+        db.Integer,
+        db.ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    document = db.relationship("Document")
+    number = db.Column(db.Integer, nullable=False)
+    claim = db.Column(db.Text, nullable=False)
+    # The source passage that supports the claim, and where it is.
+    passage = db.Column(db.Text, nullable=True)
+    chunk_id = db.Column(
+        db.Integer,
+        db.ForeignKey("document_chunks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    page = db.Column(db.Integer, nullable=True)
+    # "draft": cited from the Work tab; "essay": imported from the project's LaTeX essay.
+    origin = db.Column(db.String(10), nullable=False, default="draft", server_default="draft")
+    # The essay's \cite key, for imported citations.
+    cite_key = db.Column(db.String(200), nullable=True)
+
+    created_at = db.Column(
+        db.DateTime,
+        default=db.func.current_timestamp()
+    )
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "project_id": self.project_id,
+            "document_id": self.document_id,
+            "number": self.number,
+            "claim": self.claim,
+            "passage": self.passage,
+            "chunk_id": self.chunk_id,
+            "page": self.page,
+            "origin": self.origin,
+            "cite_key": self.cite_key,
+            "created_at": _isoformat(self.created_at),
+        }

@@ -87,6 +87,8 @@ pub struct Palette {
     pub grammar: IssueColors,
     pub claim: IssueColors,
     pub style: IssueColors,
+    /// Claims a source backs up ("Check sources").
+    pub source: IssueColors,
 }
 
 fn hex(value: u32) -> Hsla {
@@ -138,6 +140,7 @@ impl Palette {
             grammar: IssueColors { ink: hex(0xc7a2ff), background: alpha(0xc7a2ff, 14) },
             claim: IssueColors { ink: hex(0xf2c94c), background: alpha(0xf2c94c, 18) },
             style: IssueColors { ink: hex(0xa0a0aa), background: alpha(0xa0a0aa, 10) },
+            source: IssueColors { ink: hex(0x91d5a4), background: alpha(0x91d5a4, 14) },
         }
     }
 
@@ -180,6 +183,7 @@ impl Palette {
             grammar: IssueColors { ink: hex(0x7a45cf), background: alpha(0x7a45cf, 10) },
             claim: IssueColors { ink: hex(0xa87400), background: alpha(0xffc400, 30) },
             style: IssueColors { ink: hex(0x66666f), background: alpha(0x66666f, 8) },
+            source: IssueColors { ink: hex(0x1f6b3b), background: alpha(0x2e9e57, 14) },
         }
     }
 

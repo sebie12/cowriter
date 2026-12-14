@@ -53,6 +53,7 @@ impl CowriterApp {
             ProjectView::Documents => self.render_documents(window, cx),
             ProjectView::Memories => self.render_memories(window, cx),
             ProjectView::Instructions => self.render_instructions(window, cx),
+            ProjectView::Citations => self.render_citations(window, cx),
         }
     }
 }
