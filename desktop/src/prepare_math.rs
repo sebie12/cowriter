@@ -7,8 +7,10 @@
 //!   OCR'd table cells store them.
 //! - `\[ … \]` becomes display math only when it fills its own lines: LaTeX
 //!   converted by pandoc also has escaped brackets that are not math.
-//! - Single `$` is never math (the parser is set up that way), so prices stay
-//!   as written.
+//! - Single `$ … $` (many models) becomes inline math under Pandoc's rule: the
+//!   opening `$` is followed by a non-space, the closing one follows a
+//!   non-space and is not followed by a digit, both on one line. So prices
+//!   (`$150/hour`, `$5 and $10`) stay as written; `\$` is never a delimiter.
 //! - Pandoc writes subscripts as `r_(g)`; those underscores are escaped so two
 //!   of them don't turn the text between into emphasis.
 //! - A table cell that is only bare TeX (`94 \\pm 2`) becomes math.
@@ -237,6 +239,54 @@ fn inline_parens(text: &str) -> String {
     out
 }
 
+/// Single-dollar inline math becomes `$$…$$`; existing `$$` pairs are copied
+/// as they are.
+fn single_dollars(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'$' if bytes.get(i + 1) == Some(&b'$') => {
+                i = text[i + 2..].find("$$").map_or(bytes.len(), |at| i + 2 + at + 2);
+            }
+            b'$' => {
+                let open = i;
+                let mut close = None;
+                if bytes.get(open + 1).is_some_and(|b| !b.is_ascii_whitespace()) {
+                    let mut j = open + 1;
+                    while j < bytes.len() && bytes[j] != b'\n' {
+                        match bytes[j] {
+                            b'\\' => j += 2,
+                            b'$' if !bytes[j - 1].is_ascii_whitespace()
+                                && !bytes.get(j + 1).is_some_and(u8::is_ascii_digit) =>
+                            {
+                                close = Some(j);
+                                break;
+                            }
+                            _ => j += 1,
+                        }
+                    }
+                }
+                match close {
+                    Some(end) => {
+                        out.push_str(&text[copied..open]);
+                        out.push_str(&format!("$${}$$", &text[open + 1..end]));
+                        i = end + 1;
+                        copied = i;
+                    }
+                    None => i += 1,
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 pub fn prepare_math(content: &str) -> String {
     split_code(content)
         .into_iter()
@@ -246,7 +296,7 @@ pub fn prepare_math(content: &str) -> String {
             }
             let text = display_brackets(&escape_pandoc_subscripts(part));
             let text = text.split('\n').map(table_row_math).collect::<Vec<_>>().join("\n");
-            inline_parens(&text)
+            inline_parens(&single_dollars(&text))
         })
         .collect()
 }
@@ -260,6 +310,25 @@ mod tests {
         assert_eq!(prepare_math(r"Energy \(E = mc^2\) holds."), "Energy $$E = mc^2$$ holds.");
         assert_eq!(prepare_math(r"cell \\(x \\pm 1\\) end"), r"cell $$x \pm 1$$ end");
         assert_eq!(prepare_math("costs $150/hour"), "costs $150/hour");
+    }
+
+    #[test]
+    fn single_dollar_math() {
+        assert_eq!(
+            prepare_math(r"the pool $P_t(\boldsymbol{s})$ under QLE"),
+            r"the pool $$P_t(\boldsymbol{s})$$ under QLE"
+        );
+        assert_eq!(prepare_math("$x$ and $y^2$."), "$$x$$ and $$y^2$$.");
+        // Prices: a space after the opening `$` or before the closing one, or a digit after it.
+        assert_eq!(prepare_math("$5 and $10"), "$5 and $10");
+        assert_eq!(prepare_math("from $5 to $10 today"), "from $5 to $10 today");
+        assert_eq!(prepare_math("costs $5$10"), "costs $5$10");
+        assert_eq!(prepare_math("a $ b $ c"), "a $ b $ c");
+        // Not across lines, not escaped, and display math is left as it is.
+        assert_eq!(prepare_math("$a\nb$"), "$a\nb$");
+        assert_eq!(prepare_math(r"\$x\$"), r"\$x\$");
+        assert_eq!(prepare_math("$$\na$b\n$$ then $c$"), "$$\na$b\n$$ then $$c$$");
+        assert_eq!(prepare_math("`$x$` and $y$"), "`$x$` and $$y$$");
     }
 
     #[test]
