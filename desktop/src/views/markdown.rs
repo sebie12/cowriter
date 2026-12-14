@@ -1,6 +1,7 @@
 //! Markdown to GPUI elements (`MarkdownContent.tsx`): GFM tables,
 //! strikethrough and `$$` math, parsed by `markdown` (markdown-rs) after
-//! `prepare_math`, with math drawn by `crate::math`. Single `$` is never math.
+//! `prepare_math`, with math drawn by `crate::math`. Single `$` becomes math
+//! only under Pandoc's rules (see `prepare_math`), so prices stay text.
 
 use std::collections::HashMap;
 use std::rc::Rc;
