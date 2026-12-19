@@ -304,6 +304,17 @@ fn citation_goes_after_a_claim_keeping_its_formatting() {
 }
 
 #[test]
+fn citation_for_highlight_appends_at_sentence_end() {
+    let mut state = editor(vec![p("Rivers carry silt during floods. Next.")]);
+    let draft = state.draft_text();
+    let claim = draft.range(0, 17).unwrap();
+    state.set_highlights(vec![("claim".into(), IssueType::Source, claim.0, claim.1)]);
+    assert!(state.insert_citation_for_highlight("claim", 1));
+    assert_eq!(texts(&state)[0], "Rivers carry silt during floods [1]. Next.");
+    assert!(state.highlights.is_empty());
+}
+
+#[test]
 fn merging_highlights_keeps_the_other_kind() {
     let mut state = editor(vec![p("The cat sat on teh mat")]);
     let draft = state.draft_text();

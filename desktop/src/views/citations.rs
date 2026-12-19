@@ -165,6 +165,8 @@ impl CowriterApp {
         let palette = *cx.palette();
         let state = &self.citations;
         let has_folder = self.selected_project().is_some_and(|p| p.path.is_some());
+        let is_latex = self.sidebar.is_latex_project;
+        let bib_file = if is_latex { self.active_latex_bib_file() } else { None };
         let importing = state.importing;
 
         let toolbar = div()
@@ -177,6 +179,33 @@ impl CowriterApp {
             .border_b_1()
             .border_color(palette.border_soft)
             .child(div().text_size(r(12.)).text_color(palette.text_3).child(summary(&state.citations)))
+            .when_some(bib_file.clone(), |this, bib_path| {
+                let open_path = bib_path.clone();
+                this.child(
+                    div()
+                        .id("citations-bib-file")
+                        .px(r(9.))
+                        .py(r(3.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.border_soft)
+                        .bg(palette.hover)
+                        .flex()
+                        .items_center()
+                        .gap(r(5.))
+                        .text_size(r(11.5))
+                        .text_color(palette.text_2)
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(palette.border).text_color(palette.text))
+                        .focus_ring()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.active_view = crate::views::project_views::ProjectView::Work;
+                            this.open_latex_file(open_path.clone(), window, cx);
+                        }))
+                        .child("References:")
+                        .child(div().font_family(mono_font(cx)).child(bib_path)),
+                )
+            })
             .child(div().flex_1())
             .when(has_folder, |this| {
                 this.child(
@@ -229,8 +258,11 @@ impl CowriterApp {
                 .gap(r(12.))
                 .children(groups.iter().map(|group| self.render_cited_source(group, &palette, cx)))
                 .child(div().pt(r(4.)).text_size(r(11.5)).line_height(r(17.)).text_color(palette.text_3).child(
-                    "Removing a citation here doesn't change the [n] already in your draft, and numbers are \
-                             never reused.",
+                    if is_latex {
+                        "Removing a citation here doesn't remove \\cite{...} from your .tex files or entries from the .bib file, and numbers are never reused."
+                    } else {
+                        "Removing a citation here doesn't change the [n] already in your draft, and numbers are never reused."
+                    },
                 ))
                 .into_any_element()
         };

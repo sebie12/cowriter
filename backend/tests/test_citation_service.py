@@ -6,9 +6,11 @@ from backend.services.citation_service import (
     BibEntry,
     CitationError,
     CitationService,
+    ensure_bib_entry,
     essay_cites,
     match_document,
     parse_bib,
+    resolve_bib_file,
 )
 from backend.tests.test_document_index import IndexTestCase
 
@@ -145,3 +147,106 @@ class ImportEssayTests(IndexTestCase):
         (self.root / "main.tex").unlink()
         with self.assertRaises(CitationError):
             self.service.import_essay(self.project.id, str(self.root))
+
+
+class LatexAutoBibTests(IndexTestCase):
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.service = CitationService()
+
+    def test_resolve_bib_file_prefers_declared_then_existing_then_creates_references_bib(self):
+        main = self.root / "main.tex"
+        main.write_text("\\begin{document}\n\\bibliography{bibliografia}\n\\end{document}\n", encoding="utf-8")
+        (self.root / "bibliografia.bib").write_text("", encoding="utf-8")
+        (self.root / "other.bib").write_text("", encoding="utf-8")
+        path, created = resolve_bib_file(self.root, main, create_if_missing=True)
+        self.assertEqual(path.resolve(), (self.root / "bibliografia.bib").resolve())
+        self.assertFalse(created)
+
+        (self.root / "bibliografia.bib").unlink()
+        main.write_text("\\begin{document}\nNo bibliography command.\n\\end{document}\n", encoding="utf-8")
+        path, created = resolve_bib_file(self.root, main, create_if_missing=True)
+        self.assertEqual(path.resolve(), (self.root / "other.bib").resolve())
+        self.assertFalse(created)
+
+        (self.root / "other.bib").unlink()
+        path, created = resolve_bib_file(self.root, main, create_if_missing=True)
+        self.assertEqual(path.resolve(), (self.root / "references.bib").resolve())
+        self.assertTrue(created)
+        self.assertTrue((self.root / "references.bib").is_file())
+
+    def test_ensure_bib_entry_fetches_existing_without_duplicating(self):
+        (self.root / "main.tex").write_text(ESSAY, encoding="utf-8")
+        (self.root / "refs.bib").write_text(BIB, encoding="utf-8")
+        flores = self.add_document(self.project, "flores", "Remote teaching.")
+        flores.title = "Remote teaching during the pandemic"
+        flores.authors = ["Maria Flores"]
+        flores.year = 2021
+        db.session.commit()
+
+        key, bib_rel, registered = ensure_bib_entry(str(self.root), flores)
+        self.assertEqual((key, bib_rel, registered), ("flores2021", "refs.bib", False))
+        self.assertEqual((self.root / "refs.bib").read_text(encoding="utf-8"), BIB)
+
+        key2, bib_rel2, registered2 = ensure_bib_entry(str(self.root), flores, preferred_key="FLORES2021")
+        self.assertEqual((key2, bib_rel2, registered2), ("flores2021", "refs.bib", False))
+
+    def test_ensure_bib_entry_registers_escaped_entry_and_handles_collisions(self):
+        (self.root / "main.tex").write_text("\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
+        doc1 = self.add_document(self.project, "doc1", "Body one.")
+        doc1.title = "Cost & Energy_Use: 100% #1 $test"
+        doc1.authors = ["John Smith"]
+        doc1.year = 2020
+        doc2 = self.add_document(self.project, "doc2", "Body two.")
+        doc2.title = "Second Paper on Another Topic"
+        doc2.authors = ["Jane Smith"]
+        doc2.year = 2020
+        doc3 = self.add_document(self.project, "doc3", "Body three.")
+        doc3.title = "Third Distinct Study"
+        doc3.authors = ["Alex Smith"]
+        doc3.year = 2020
+        db.session.commit()
+
+        k1, rel1, reg1 = ensure_bib_entry(str(self.root), doc1)
+        k2, rel2, reg2 = ensure_bib_entry(str(self.root), doc2)
+        k3, rel3, reg3 = ensure_bib_entry(str(self.root), doc3)
+        self.assertEqual((k1, k2, k3), ("smith2020", "smith2020a", "smith2020b"))
+        self.assertEqual((rel1, rel2, rel3), ("references.bib", "references.bib", "references.bib"))
+        self.assertEqual((reg1, reg2, reg3), (True, True, True))
+        content = (self.root / "references.bib").read_text(encoding="utf-8")
+        self.assertIn(r"title = {{Cost \& Energy\_Use: 100\% \#1 \$test}}", content)
+        parsed = parse_bib(content)
+        self.assertEqual(set(parsed), {"smith2020", "smith2020a", "smith2020b"})
+
+    def test_add_registers_bib_entry_and_reuses_key_on_second_citation(self):
+        (self.root / "main.tex").write_text("\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
+        doc = self.add_document(self.project, "paper", "Rivers carry sediment.")
+        doc.title = "Sediment Transport Analysis"
+        doc.authors = ["Ada Lovelace"]
+        doc.year = 2024
+        db.session.commit()
+
+        first = self.service.add(
+            self.project.id,
+            document_id=doc.id,
+            claim="Rivers carry sediment.",
+            project_path=str(self.root),
+        )
+        self.assertEqual(first.cite_key, "lovelace2024")
+        self.assertEqual(first._bib_file, "references.bib")
+        self.assertTrue(first._bib_registered)
+
+        second = self.service.add(
+            self.project.id,
+            document_id=doc.id,
+            claim="Sediment moves downstream.",
+            project_path=str(self.root),
+        )
+        self.assertEqual(second.cite_key, "lovelace2024")
+        self.assertEqual(second._bib_file, "references.bib")
+        self.assertFalse(second._bib_registered)
+        content = (self.root / "references.bib").read_text(encoding="utf-8")
+        self.assertEqual(content.count("@misc{lovelace2024,"), 1)

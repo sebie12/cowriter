@@ -81,6 +81,11 @@ mod tests {
         assert!(std::str::from_utf8(&display.svg).unwrap().contains("<svg"));
         assert!(display.height_em > inline.height_em);
         assert!(inline.baseline_em > 0. && inline.baseline_em < inline.height_em);
+
+        let sum = render(r"\frac{1}{P} \sum_{k=1}^{P} s_{k,j}", false).unwrap();
+        let sum_svg = std::str::from_utf8(&sum.svg).unwrap();
+        assert!(sum_svg.contains("<svg") && sum_svg.contains("<path"));
+        assert!(sum.width_em > 0. && sum.height_em > 0. && sum.baseline_em > 0.);
     }
 
     #[test]

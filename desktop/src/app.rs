@@ -9,8 +9,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::window_border;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
-    Render, Styled, Subscription, Task, Window, div, px,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ModifiersChangedEvent,
+    ParentElement, PathPromptOptions, Render, Styled, Subscription, Task, Window, div, px,
 };
 
 use crate::actions::*;
@@ -59,6 +59,20 @@ pub struct ModelState {
     last_provider: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarMode {
+    #[default]
+    Tabs,
+    Files,
+}
+
+pub struct SidebarCreate {
+    pub kind: crate::project_fs::EntryKind,
+    pub parent: String,
+    pub input: Entity<InputState>,
+    pub _sub: Subscription,
+}
+
 #[derive(Default)]
 pub struct SidebarState {
     /// The user's choice while the window is narrow; reset when the width
@@ -69,6 +83,13 @@ pub struct SidebarState {
     pub help_open: bool,
     /// When the sidebar was last collapsed or expanded: its width follows for 160 ms.
     pub toggled: Option<std::time::Instant>,
+    pub mode: SidebarMode,
+    pub is_latex_project: bool,
+    pub tree_key: Option<(String, Option<String>)>,
+    pub file_tree: Vec<crate::project_fs::FileTreeNode>,
+    pub file_tree_error: Option<String>,
+    pub expanded_dirs: std::collections::HashSet<String>,
+    pub creating: Option<SidebarCreate>,
 }
 
 pub struct CowriterApp {
@@ -120,6 +141,7 @@ impl CowriterApp {
             _ => None,
         };
         cx.set_global(theme::ChosenTheme { choice: prefs.theme.clone(), custom });
+        cx.set_global(theme::ChosenEditorTheme(prefs.editor_theme));
         theme::sync_appearance(window, cx);
         let landing_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![
@@ -143,6 +165,7 @@ impl CowriterApp {
             app.update(cx, |this, cx| {
                 if this.unsaved_instruction_count() == 0 {
                     this.flush_draft_save_now();
+                    this.flush_latex_save_now();
                     return true;
                 }
                 this.confirm = Some(crate::views::instructions::ConfirmKind::CloseWindow);
@@ -267,12 +290,17 @@ impl CowriterApp {
     }
 
     pub fn select_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.flush_draft_save(cx);
+        self.flush_latex_save(cx);
         self.selected = Some(project_id.clone());
         // Each project opens on the Work view.
         self.active_view = ProjectView::Work;
         self.new_project = None;
         self.sidebar.switcher_open = false;
         self.sidebar.help_open = false;
+        self.sidebar.mode = SidebarMode::Tabs;
+        self.sidebar.tree_key = None;
+        self.sidebar.creating = None;
         self.error = None;
         self.chat.reset_view();
         if self.prefs.chat_stats_open {
@@ -294,9 +322,144 @@ impl CowriterApp {
     }
 
     pub fn show_all_projects(&mut self, cx: &mut Context<Self>) {
+        self.flush_draft_save(cx);
+        self.flush_latex_save(cx);
         self.selected = None;
         self.sidebar.switcher_open = false;
+        self.sidebar.creating = None;
         self.error = None;
+        cx.notify();
+    }
+
+    pub fn sync_project_files(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project() else {
+            self.sidebar.tree_key = None;
+            self.sidebar.is_latex_project = false;
+            self.sidebar.file_tree.clear();
+            self.sidebar.file_tree_error = None;
+            self.sidebar.mode = SidebarMode::Tabs;
+            return;
+        };
+        let key = (project.id.clone(), project.path.clone());
+        if self.sidebar.tree_key.as_ref() == Some(&key) {
+            return;
+        }
+        let path = project.path.clone();
+        self.sidebar.tree_key = Some(key);
+        self.sidebar.expanded_dirs.clear();
+        self.sidebar.creating = None;
+        self.load_project_tree(path, cx);
+    }
+
+    pub fn refresh_project_files(&mut self, cx: &mut Context<Self>) {
+        let path = self.selected_project().and_then(|p| p.path.clone());
+        self.load_project_tree(path, cx);
+    }
+
+    fn load_project_tree(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        let Some(root) = path.filter(|p| !p.trim().is_empty()) else {
+            self.sidebar.is_latex_project = false;
+            self.sidebar.file_tree.clear();
+            self.sidebar.file_tree_error = None;
+            self.sidebar.mode = SidebarMode::Tabs;
+            return;
+        };
+        match crate::project_fs::list_project_tree(&root) {
+            Ok(tree) => {
+                let is_latex = crate::project_fs::is_latex_project(&root);
+                self.sidebar.is_latex_project = is_latex;
+                self.sidebar.file_tree = tree;
+                self.sidebar.file_tree_error = None;
+                if !is_latex {
+                    self.sidebar.mode = SidebarMode::Tabs;
+                }
+            }
+            Err(error) => {
+                self.sidebar.is_latex_project = false;
+                self.sidebar.file_tree.clear();
+                self.sidebar.file_tree_error = Some(error);
+                self.sidebar.mode = SidebarMode::Tabs;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn start_sidebar_create(
+        &mut self,
+        kind: crate::project_fs::EntryKind,
+        parent: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = match kind {
+            crate::project_fs::EntryKind::File => "section.tex",
+            crate::project_fs::EntryKind::Directory => "chapters",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.submit_sidebar_create(window, cx);
+            }
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.sidebar.creating = Some(SidebarCreate { kind, parent, input, _sub: sub });
+        cx.notify();
+    }
+
+    pub fn cancel_sidebar_create(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.creating.take().is_some() {
+            self.restore_focus = true;
+            cx.notify();
+        }
+    }
+
+    pub fn submit_sidebar_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(creating) = self.sidebar.creating.take() else { return };
+        let name = creating.input.read(cx).value().trim().to_owned();
+        self.restore_focus = true;
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.selected_project().and_then(|p| p.path.clone()) else {
+            cx.notify();
+            return;
+        };
+        let rel = if creating.parent.is_empty() { name } else { format!("{}/{name}", creating.parent) };
+        let result = match creating.kind {
+            crate::project_fs::EntryKind::File => crate::project_fs::create_project_file(&root, &rel),
+            crate::project_fs::EntryKind::Directory => crate::project_fs::create_project_dir(&root, &rel),
+        };
+        match result {
+            Ok(()) => {
+                if !creating.parent.is_empty() {
+                    self.sidebar.expanded_dirs.insert(creating.parent);
+                }
+                self.refresh_project_files(cx);
+                if creating.kind == crate::project_fs::EntryKind::File {
+                    self.open_latex_file(rel, window, cx);
+                } else {
+                    self.sidebar.expanded_dirs.insert(rel);
+                }
+            }
+            Err(error) => {
+                self.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn delete_project_entry_now(&mut self, relative_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.selected_project().and_then(|p| p.path.clone()) else { return };
+        match crate::project_fs::delete_project_entry(&root, relative_path) {
+            Ok(()) => {
+                self.refresh_project_files(cx);
+                self.handle_latex_entry_deleted(relative_path, window, cx);
+            }
+            Err(error) => {
+                self.error = Some(error);
+            }
+        }
         cx.notify();
     }
 
@@ -324,7 +487,11 @@ impl CowriterApp {
             let update = ProjectUpdate { path: Some(folder.to_string_lossy().into_owned()), ..Default::default() };
             let result = cx.background_spawn(async move { client.update_project(&project_id, &update) }).await;
             this.update(cx, |this, cx| match result {
-                Ok(project) => this.replace_project(project, cx),
+                Ok(project) => {
+                    this.replace_project(project, cx);
+                    this.sidebar.tree_key = None;
+                    this.sync_project_files(cx);
+                }
                 Err(error) => {
                     this.error = Some(format!("Could not change the project's folder: {error}"));
                     cx.notify();
@@ -539,6 +706,7 @@ impl CowriterApp {
     /// Live work behind each tab. Filled in as the tabs are ported.
     pub fn tab_status(&self, view: ProjectView) -> Option<TabStatus> {
         match view {
+            ProjectView::Work => self.latex_tab_status(),
             ProjectView::Chat => self.chat_tab_status(),
             ProjectView::Documents => self.documents_tab_status(),
             ProjectView::Instructions => self.instructions_tab_status(),
@@ -570,6 +738,18 @@ impl CowriterApp {
 
     pub fn theme_choice(&self) -> &theme::ThemeChoice {
         &self.prefs.theme
+    }
+
+    pub fn editor_theme_choice(&self) -> theme::EditorThemeChoice {
+        self.prefs.editor_theme
+    }
+
+    pub fn set_editor_theme(&mut self, choice: theme::EditorThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.editor_theme = choice;
+        self.save_prefs();
+        cx.set_global(theme::ChosenEditorTheme(choice));
+        theme::sync_appearance(window, cx);
+        cx.notify();
     }
 
     /// Switches the theme and remembers it. A custom theme is read first: one
@@ -610,6 +790,9 @@ impl CowriterApp {
                 self.settings = None;
             }
             self.restore_focus = true;
+        } else if self.sidebar.creating.is_some() {
+            self.cancel_sidebar_create(cx);
+            return;
         } else if self.sidebar.switcher_open || self.sidebar.help_open {
             self.sidebar.switcher_open = false;
             self.sidebar.help_open = false;
@@ -619,6 +802,9 @@ impl CowriterApp {
             self.instructions.close_menu();
         } else if self.work.menu_open() {
             self.work.close_menu();
+        } else if self.work_has_selection_menu() {
+            self.close_selection_menu(cx);
+            return;
         } else if self.active_view == ProjectView::Memories && self.dismiss_memory_form(window, cx) {
             return;
         } else if self.docs_menu_open() {
@@ -724,8 +910,12 @@ impl CowriterApp {
                 }
             }))
             .on_action(cx.listener(move |this, _: &SaveInstructions, window, cx| {
-                if in_project(this) && this.confirm.is_none() && this.active_view == ProjectView::Instructions {
-                    this.request_save_instructions(window, cx);
+                if in_project(this) && this.confirm.is_none() {
+                    if this.active_view == ProjectView::Instructions {
+                        this.request_save_instructions(window, cx);
+                    } else if this.active_view == ProjectView::Work && this.sidebar.is_latex_project {
+                        this.flush_latex_save(cx);
+                    }
                 }
             }))
             .on_action(cx.listener(move |this, _: &AddSources, _, cx| {
@@ -796,6 +986,7 @@ impl Render for CowriterApp {
         if self.citations.project_id() != self.selected.as_deref() {
             self.load_citations(cx);
         }
+        self.sync_project_files(cx);
         let palette = *cx.palette();
         let body = if self.selected_project().is_some() {
             self.landing_opened = None;
@@ -824,6 +1015,11 @@ impl Render for CowriterApp {
             .when(self.new_project.is_some(), |this| this.child(self.render_new_project(window, cx)))
             .when(self.settings.is_some(), |this| this.child(self.render_settings(window, cx)))
             .children(self.render_confirm(cx));
-        window_border().child(self.register_actions(root, cx))
+        div()
+            .size_full()
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                this.with_latex_editor(cx, |ed, cx| ed.sync_modifiers(event.modifiers, window, cx));
+            }))
+            .child(window_border().child(self.register_actions(root, cx)))
     }
 }

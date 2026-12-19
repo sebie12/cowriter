@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Global, Hsla, Pixels, Rgba, Window, WindowAppearance, px, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, Window, WindowAppearance, px, rgb, rgba};
 use serde_json::json;
 
 pub const UI_FONT: &str = "SN Pro";
@@ -194,6 +194,61 @@ impl Palette {
         }
     }
 
+    pub fn editor_white() -> Self {
+        Self {
+            dark: false,
+            bg: hex(0xffffff),
+            sidebar: hex(0xf6f6f8),
+            elevated: hex(0xffffff),
+            hover: hex(0xededf1),
+            active: hex(0xe2e2e8),
+            border: hex(0xd4d4dc),
+            border_soft: hex(0xe8e8ee),
+            text: hex(0x1a1a1e),
+            text_2: hex(0x45454e),
+            text_3: hex(0x70707c),
+            focus: hex(0x2563eb),
+            accent: hex(0x1d4ed8),
+            accent_ink: hex(0xffffff),
+            status_running: hex(0x2563eb),
+            status_completed: hex(0x15803d),
+            status_warning: hex(0xb45309),
+            ..Self::light()
+        }
+    }
+
+    pub fn editor_sepia() -> Self {
+        Self {
+            dark: false,
+            bg: hex(0xfaf6ee),
+            sidebar: hex(0xf2ece0),
+            elevated: hex(0xfffdf9),
+            hover: hex(0xeae2d2),
+            active: hex(0xdfd5c1),
+            border: hex(0xd5cab6),
+            border_soft: hex(0xe6dece),
+            text: hex(0x29231b),
+            text_2: hex(0x554b3e),
+            text_3: hex(0x807362),
+            focus: hex(0x9a5b13),
+            accent: hex(0x8c4f0f),
+            accent_ink: hex(0xffffff),
+            status_running: hex(0x8c4f0f),
+            status_completed: hex(0x2f6b3c),
+            status_warning: hex(0xa15c07),
+            ..Self::light()
+        }
+    }
+
+    pub fn for_editor(choice: EditorThemeChoice, app_palette: Palette) -> Self {
+        match choice {
+            EditorThemeChoice::White => Self::editor_white(),
+            EditorThemeChoice::Sepia => Self::editor_sepia(),
+            EditorThemeChoice::Dark => Self::dark(),
+            EditorThemeChoice::MatchApp => app_palette,
+        }
+    }
+
     /// The GPUI Kit theme for this palette, as a `ThemeConfig` JSON object.
     fn kit_theme(&self, name: &str) -> serde_json::Value {
         let c = |color: Hsla| css(color);
@@ -296,18 +351,89 @@ fn css(color: Hsla) -> String {
 const DARK_THEME: &str = "Cowriter Dark";
 const LIGHT_THEME: &str = "Cowriter Light";
 
-/// The active palette, following the window's light or dark appearance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorThemeChoice {
+    #[default]
+    White,
+    Sepia,
+    Dark,
+    MatchApp,
+}
+
+impl EditorThemeChoice {
+    pub const ALL: [EditorThemeChoice; 4] = [Self::White, Self::Sepia, Self::Dark, Self::MatchApp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::White => "White",
+            Self::Sepia => "Warm paper",
+            Self::Dark => "Dark",
+            Self::MatchApp => "Match app",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::White => "White",
+            Self::Sepia => "Warm",
+            Self::Dark => "Dark",
+            Self::MatchApp => "App",
+        }
+    }
+}
+
+pub struct ChosenEditorTheme(pub EditorThemeChoice);
+
+impl Global for ChosenEditorTheme {}
+
+pub struct ActiveEditorPalette(pub Palette);
+
+impl Global for ActiveEditorPalette {}
+
+struct VisualSerifFont(SharedString);
+
+impl Global for VisualSerifFont {}
+
+pub fn resolve_serif_family(available: &[String]) -> String {
+    let candidates = [
+        "Times New Roman",
+        "Times",
+        "Liberation Serif",
+        "Nimbus Roman",
+        "TeX Gyre Termes",
+        "Noto Serif",
+        "DejaVu Serif",
+        "Georgia",
+    ];
+    for candidate in candidates {
+        if let Some(found) = available.iter().find(|name| name.eq_ignore_ascii_case(candidate)) {
+            return found.clone();
+        }
+    }
+    PROSE_FONT.to_owned()
+}
+
+pub fn visual_serif_font(cx: &App) -> SharedString {
+    cx.try_global::<VisualSerifFont>().map_or_else(|| SharedString::from(PROSE_FONT), |f| f.0.clone())
+}
+
 pub struct ActivePalette(pub Palette);
 
 impl Global for ActivePalette {}
 
 pub trait PaletteExt {
     fn palette(&self) -> &Palette;
+    fn editor_palette(&self) -> &Palette;
 }
 
 impl PaletteExt for App {
     fn palette(&self) -> &Palette {
         &self.global::<ActivePalette>().0
+    }
+
+    fn editor_palette(&self) -> &Palette {
+        &self.global::<ActiveEditorPalette>().0
     }
 }
 
@@ -335,7 +461,11 @@ pub fn init(cx: &mut App) {
             theme.light_theme = light;
         }
     });
+    let available = cx.text_system().all_font_names();
+    cx.set_global(VisualSerifFont(SharedString::from(resolve_serif_family(&available))));
     cx.set_global(ActivePalette(Palette::dark()));
+    cx.set_global(ChosenEditorTheme(EditorThemeChoice::White));
+    cx.set_global(ActiveEditorPalette(Palette::editor_white()));
 }
 
 /// The theme chosen in Settings → Appearance.
@@ -375,9 +505,11 @@ pub fn sync_appearance(window: &mut Window, cx: &mut App) {
         (_, ThemeChoice::Custom(_)) if chosen.custom.is_some() => chosen.custom.unwrap_or_else(Palette::dark),
         _ => Palette::for_appearance(window.appearance()),
     };
+    let editor_choice = cx.try_global::<ChosenEditorTheme>().map(|c| c.0).unwrap_or_default();
     crate::ui::FOCUS_COLOR.with(|c| c.set(palette.focus));
     let mode = if palette.dark { ThemeMode::Dark } else { ThemeMode::Light };
     cx.set_global(ActivePalette(palette));
+    cx.set_global(ActiveEditorPalette(Palette::for_editor(editor_choice, palette)));
     Theme::change(mode, Some(window), cx);
     window.refresh();
 }
@@ -404,5 +536,28 @@ mod tests {
         assert_eq!(ease_out_quint(0.), 0.);
         assert_eq!(ease_out_quint(1.), 1.);
         assert_eq!(ease_out_expo(1.), 1.);
+    }
+
+    #[test]
+    fn resolves_serif_family_with_fallbacks() {
+        let with_tnr = vec!["SN Pro".into(), "Liberation Serif".into(), "times new roman".into()];
+        assert_eq!(resolve_serif_family(&with_tnr), "times new roman");
+
+        let linux_only = vec!["SN Pro".into(), "Liberation Serif".into(), "DejaVu Serif".into()];
+        assert_eq!(resolve_serif_family(&linux_only), "Liberation Serif");
+
+        let none = vec!["SN Pro".into(), "Atkinson Hyperlegible".into()];
+        assert_eq!(resolve_serif_family(&none), PROSE_FONT);
+    }
+
+    #[test]
+    fn editor_palette_defaults_to_white_and_can_match_app() {
+        let app_dark = Palette::dark();
+        let white = Palette::for_editor(EditorThemeChoice::White, app_dark);
+        assert_eq!(css(white.bg), "#ffffffff");
+        assert!(!white.dark);
+        let matched = Palette::for_editor(EditorThemeChoice::MatchApp, app_dark);
+        assert_eq!(css(matched.bg), css(app_dark.bg));
+        assert!(matched.dark);
     }
 }

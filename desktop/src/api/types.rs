@@ -323,6 +323,7 @@ pub struct IssueSource {
     pub passage: String,
     /// `[number]` for a supported claim: the source's number, or the next free one.
     pub number: Option<i64>,
+    pub cite_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,6 +351,8 @@ pub struct Citation {
     pub page: Option<i64>,
     pub origin: CitationOrigin,
     pub cite_key: Option<String>,
+    pub bib_file: Option<String>,
+    pub bib_registered: bool,
 }
 
 #[derive(Clone, Debug)]

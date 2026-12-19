@@ -22,7 +22,7 @@ use crate::api::{
 };
 use crate::app::CowriterApp;
 use crate::providers::{self, DEFAULT_OLLAMA_SERVER_URL};
-use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, ThemeChoice};
+use crate::theme::{EditorThemeChoice, Palette, PaletteExt, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, ThemeChoice};
 use crate::ui::FocusRing as _;
 use crate::ui::{StatusTone, fade, icon, mix, r, status_glyph};
 
@@ -563,6 +563,52 @@ impl CowriterApp {
                 .hover(move |s| s.bg(palette.hover).text_color(palette.text))
                 .child(label)
         };
+        let app_palette = palette;
+        let editor_chosen = self.editor_theme_choice();
+        let editor_choices = EditorThemeChoice::ALL.map(|choice| {
+            let selected = choice == editor_chosen;
+            let text = match choice {
+                EditorThemeChoice::White => "Pure white page with dark serif ink.",
+                EditorThemeChoice::Sepia => "Soft warm paper for long reading.",
+                EditorThemeChoice::Dark => "Low-glare dark editing canvas.",
+                EditorThemeChoice::MatchApp => "Follows the main app theme.",
+            };
+            let swatch = theme_swatch(&[Palette::for_editor(choice, app_palette)]);
+            div()
+                .id(SharedString::from(format!("editor-theme-{}", choice.short_label())))
+                .w(r(176.))
+                .flex()
+                .flex_col()
+                .gap(r(10.))
+                .p(r(12.))
+                .rounded(r(RADIUS_MD))
+                .border_1()
+                .border_color(if selected { palette.accent } else { palette.border })
+                .when(selected, |this| this.bg(fade(palette.accent, 0.08)))
+                .cursor_pointer()
+                .when(!selected, |this| this.hover(move |s| s.bg(palette.hover)))
+                .focus_ring()
+                .on_click(cx.listener(move |this, _, window, cx| this.set_editor_theme(choice, window, cx)))
+                .child(swatch)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(r(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(r(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text)
+                                .child(choice.label()),
+                        )
+                        .when(selected, |this| this.child(icon("check").size(14.).color(palette.accent))),
+                )
+                .child(div().text_size(r(12.5)).line_height(r(17.)).text_color(palette.text_2).child(text))
+        });
         div()
             .flex()
             .flex_col()
@@ -585,6 +631,12 @@ impl CowriterApp {
                     .mt(r(26.))
                     .child(legend("Theme", &palette))
                     .child(div().flex().flex_wrap().gap(r(10.)).children(built_in)),
+            )
+            .child(
+                div()
+                    .mt(r(26.))
+                    .child(legend("Editor colour scheme", &palette))
+                    .child(div().flex().flex_wrap().gap(r(10.)).children(editor_choices)),
             )
             .child(
                 div()

@@ -12,6 +12,7 @@ pub mod custom_theme;
 pub mod draft;
 pub mod format;
 pub mod instructions;
+pub mod latex;
 pub mod math;
 pub mod motion;
 pub mod prefs;

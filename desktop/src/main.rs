@@ -11,6 +11,7 @@ fn main() {
         cowriter_desktop::motion::init(cx);
         cowriter_desktop::actions::bind_keys(cx);
         cowriter_desktop::views::work::editor::bind_keys(cx);
+        cowriter_desktop::views::work::latex_editor::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

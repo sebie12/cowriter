@@ -10,6 +10,7 @@ are read from its citation fields or its text and reference list (`docx_citation
 import difflib
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -247,6 +248,180 @@ def match_document(entry: BibEntry, documents: list[Document]) -> Document | Non
     return best[1] if best else None
 
 
+def resolve_bib_file(root: Path, essay_file: Path, *, create_if_missing: bool = False) -> tuple[Path, bool]:
+    root_resolved = root.resolve()
+    source = _COMMENT.sub("", _inline_includes(root, essay_file))
+    first_declared: Path | None = None
+    for match in _BIBLIOGRAPHY.finditer(source):
+        for name in match.group(1).split(","):
+            name = name.strip()
+            if not name:
+                continue
+            rel = Path(name)
+            if rel.suffix.lower() != ".bib":
+                rel = rel.with_name(rel.name + ".bib")
+            for base in (essay_file.parent, root):
+                candidate = base / rel
+                if not _inside(root_resolved, candidate):
+                    continue
+                if first_declared is None:
+                    first_declared = candidate
+                if candidate.is_file():
+                    return candidate, False
+    existing_bibs = _tex_files(root, "*.bib")
+    if existing_bibs:
+        preferred_names = {"references.bib", "bibliografia.bib", "refs.bib"}
+        best = min(
+            existing_bibs,
+            key=lambda p: (
+                0 if p.name.lower() in preferred_names else 1,
+                len(p.relative_to(root).parts),
+                str(p).lower(),
+            ),
+        )
+        return best, False
+    target = first_declared if first_declared is not None else essay_file.parent / "references.bib"
+    if not _inside(root_resolved, target):
+        target = root / "references.bib"
+    if create_if_missing and not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+        return target, True
+    return target, False
+
+
+def _escape_bibtex(text: str) -> str:
+    collapsed = re.sub(r"\s+", " ", text).strip()
+    replacements = (
+        ("\\", r"\textbackslash{}"),
+        ("&", r"\&"),
+        ("%", r"\%"),
+        ("#", r"\#"),
+        ("_", r"\_"),
+        ("$", r"\$"),
+    )
+    cleaned = collapsed.replace("{", "").replace("}", "")
+    for old, new in replacements:
+        cleaned = cleaned.replace(old, new)
+    return cleaned
+
+
+def generate_bib_key(document: Document, existing_keys: set[str]) -> str:
+    stem = ""
+    authors = [a for a in (document.authors or []) if isinstance(a, str) and a.strip()]
+    if authors:
+        stem = re.sub(r"[^a-z0-9]", "", _surname(authors[0]).lower())
+    if not stem and document.title:
+        words = fold(document.title).split()
+        chosen = next((w for w in words if len(w) >= 3), words[0] if words else "")
+        stem = re.sub(r"[^a-z0-9]", "", chosen.lower())
+    if not stem:
+        stem = re.sub(r"[^a-z0-9]", "", fold(Path(document.filename).stem).lower())[:20]
+    if not stem:
+        stem = "ref"
+    if document.year:
+        base = f"{stem}{document.year}"
+    elif stem == "ref":
+        base = f"{stem}{document.id}"
+    else:
+        base = stem
+    lower_existing = {key.lower() for key in existing_keys}
+    if base.lower() not in lower_existing:
+        return base
+    for ch in "abcdefghijklmnopqrstuvwxyz":
+        candidate = f"{base}{ch}"
+        if candidate.lower() not in lower_existing:
+            return candidate
+    suffix = 2
+    while f"{base}{suffix}".lower() in lower_existing:
+        suffix += 1
+    return f"{base}{suffix}"
+
+
+def format_bib_entry(key: str, document: Document) -> str:
+    fields: list[str] = []
+    authors = [_escape_bibtex(a) for a in (document.authors or []) if isinstance(a, str) and a.strip()]
+    if authors:
+        fields.append(f"  author = {{{' and '.join(authors)}}}")
+    raw_title = (document.title or "").strip()
+    if not raw_title:
+        raw_title = re.sub(r"[_-]+", " ", Path(document.filename).stem).strip() or document.filename
+    fields.append(f"  title = {{{{{_escape_bibtex(raw_title)}}}}}")
+    if document.year:
+        fields.append(f"  year = {{{document.year}}}")
+    body = ",\n".join(fields)
+    return f"@misc{{{key},\n{body}\n}}\n"
+
+
+def _project_bib_entries(root: Path, essay_file: Path) -> tuple[dict[str, BibEntry], Path]:
+    primary_bib, _ = resolve_bib_file(root, essay_file, create_if_missing=False)
+    source = _COMMENT.sub("", _inline_includes(root, essay_file))
+    candidates = list(_bib_files(root, source, essay_file))
+    if primary_bib.is_file():
+        candidates.append(primary_bib)
+    entries: dict[str, BibEntry] = {}
+    seen: set[Path] = set()
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            entries.update(parse_bib(path.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    return entries, primary_bib
+
+
+def _match_existing_bib_key(
+    entries: dict[str, BibEntry],
+    document: Document,
+    preferred_key: str | None = None,
+) -> str | None:
+    lower_to_key = {key.lower(): key for key in entries}
+    if preferred_key and preferred_key.lower() in lower_to_key:
+        return lower_to_key[preferred_key.lower()]
+    for key, entry in entries.items():
+        if match_document(entry, [document]) is not None:
+            return key
+    stem = Path(document.filename).stem.lower()
+    if stem in lower_to_key:
+        return lower_to_key[stem]
+    return None
+
+
+def ensure_bib_entry(
+    project_path: str,
+    document: Document,
+    *,
+    preferred_key: str | None = None,
+) -> tuple[str, str, bool]:
+    root = Path(project_path).expanduser().resolve()
+    essay_file = find_essay_file(root) if root.is_dir() else None
+    if essay_file is None or essay_file.suffix.lower() != ".tex":
+        raise CitationError("No LaTeX essay was found in the project folder.", 409)
+    primary_bib, created = resolve_bib_file(root, essay_file, create_if_missing=True)
+    entries, _ = _project_bib_entries(root, essay_file)
+    bib_rel = primary_bib.relative_to(root).as_posix()
+    existing_key = _match_existing_bib_key(entries, document, preferred_key)
+    if existing_key is not None:
+        return existing_key, bib_rel, created
+    key = generate_bib_key(document, set(entries.keys()))
+    entry_text = format_bib_entry(key, document)
+    existing_text = primary_bib.read_text(encoding="utf-8", errors="replace") if primary_bib.is_file() else ""
+    if existing_text:
+        if existing_text.endswith("\n\n"):
+            separator = ""
+        elif existing_text.endswith("\n"):
+            separator = "\n"
+        else:
+            separator = "\n\n"
+    else:
+        separator = ""
+    primary_bib.write_text(f"{existing_text}{separator}{entry_text}", encoding="utf-8")
+    return key, bib_rel, True
+
+
 def latex_citations(root: Path, essay_file: Path) -> tuple[list[EssayCite], dict[str, BibEntry]]:
     """A LaTeX essay's \\cite keys and its .bib entries."""
     source = _inline_includes(root, essay_file)
@@ -291,6 +466,44 @@ class CitationService:
             .all()
         )
 
+    def cite_keys(self, project_id: int) -> dict[int, str]:
+        rows = (
+            db.session.query(Citation.document_id, Citation.cite_key)
+            .filter(Citation.project_id == project_id, Citation.cite_key.isnot(None))
+            .order_by(Citation.id)
+            .all()
+        )
+        mapping: dict[int, str] = {}
+        for document_id, key in rows:
+            if key and document_id not in mapping:
+                mapping[document_id] = key
+        return mapping
+
+    def lookup_bib_keys(
+        self,
+        project_path: str | None,
+        documents: Sequence[Document],
+        existing_keys: dict[int, str] | None = None,
+    ) -> dict[int, str]:
+        if not project_path:
+            return {}
+        root = Path(project_path).expanduser().resolve()
+        if not root.is_dir():
+            return {}
+        essay_file = find_essay_file(root)
+        if essay_file is None or essay_file.suffix.lower() != ".tex":
+            return {}
+        entries, _ = _project_bib_entries(root, essay_file)
+        if not entries:
+            return {}
+        result: dict[int, str] = {}
+        known = existing_keys or {}
+        for document in documents:
+            matched = _match_existing_bib_key(entries, document, known.get(document.id))
+            if matched is not None:
+                result[document.id] = matched
+        return result
+
     @staticmethod
     def _next_number(project_id: int) -> int:
         highest = db.session.query(func.max(Citation.number)).filter_by(project_id=project_id).scalar()
@@ -307,6 +520,7 @@ class CitationService:
         page: Any = None,
         origin: str = "draft",
         cite_key: str | None = None,
+        project_path: str | None = None,
         commit: bool = True,
     ) -> Citation:
         if isinstance(document_id, bool) or not isinstance(document_id, int):
@@ -328,6 +542,28 @@ class CitationService:
         if page is not None and (isinstance(page, bool) or not isinstance(page, int) or page < 1):
             raise CitationError("page must be a positive integer or null.")
 
+        bib_file: str | None = None
+        bib_registered = False
+        if origin == "draft" and cite_key is None and project_path:
+            root = Path(project_path).expanduser().resolve()
+            essay_file = find_essay_file(root) if root.is_dir() else None
+            if essay_file is not None and essay_file.suffix.lower() == ".tex":
+                prior_key = (
+                    db.session.query(Citation.cite_key)
+                    .filter(
+                        Citation.project_id == project_id,
+                        Citation.document_id == document_id,
+                        Citation.cite_key.isnot(None),
+                    )
+                    .order_by(Citation.id)
+                    .first()
+                )
+                cite_key, bib_file, bib_registered = ensure_bib_entry(
+                    str(root),
+                    document,
+                    preferred_key=prior_key[0] if prior_key else None,
+                )
+
         citation = Citation(
             project_id=project_id,
             document_id=document_id,
@@ -339,6 +575,9 @@ class CitationService:
             origin=origin,
             cite_key=cite_key,
         )
+        if bib_file is not None:
+            citation._bib_file = bib_file
+            citation._bib_registered = bib_registered
         db.session.add(citation)
         if commit:
             db.session.commit()

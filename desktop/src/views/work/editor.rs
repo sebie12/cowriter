@@ -9,9 +9,9 @@ use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    StrikethroughStyle, Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, font, point, px, quad, relative, size,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, actions, div, fill, font, point, px, quad, relative, size,
 };
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use crate::api::IssueType;
 use crate::draft::model::{Block, shared_depth};
 use crate::draft::{BlockKind, ContainerKind, EditorState, Marks, Pos};
-use crate::theme::{PROSE_FONT, Palette, PaletteExt};
+use crate::theme::{PROSE_FONT, Palette, PaletteExt, RADIUS_CONTROL};
 use crate::ui::{fade, r};
 
 actions!(
@@ -156,6 +156,7 @@ pub enum DraftEvent {
     HighlightsChanged,
     /// A highlighted issue was clicked in the draft.
     IssueClicked(String),
+    SelectionMenuChanged(Option<Point<Pixels>>),
 }
 
 /// Where a scroll should bring the draft.
@@ -267,6 +268,8 @@ pub struct DraftEditor {
     /// Where Up and Down aim, kept across consecutive vertical moves.
     goal_x: Option<Pixels>,
     reveal: Option<Reveal>,
+    selection_menu_open: bool,
+    scroll_corners: (f32, f32),
 }
 
 impl EventEmitter<DraftEvent> for DraftEditor {}
@@ -288,6 +291,8 @@ impl DraftEditor {
             selecting: false,
             goal_x: None,
             reveal: None,
+            selection_menu_open: false,
+            scroll_corners: (RADIUS_CONTROL, 0.0),
         }
     }
 
@@ -304,8 +309,45 @@ impl DraftEditor {
         self.marked = None;
         self.goal_x = None;
         self.reveal = Some(Reveal::Cursor);
+        self.clear_selection_menu(cx);
         self.report(version, highlights, active, cx);
         cx.notify();
+    }
+
+    pub fn clear_selection_menu(&mut self, cx: &mut Context<Self>) {
+        if self.selection_menu_open {
+            self.selection_menu_open = false;
+            cx.emit(DraftEvent::SelectionMenuChanged(None));
+        }
+    }
+
+    fn selection_anchor_point(&self) -> Option<Point<Pixels>> {
+        if self.state.is_collapsed() {
+            return None;
+        }
+        let (start, end) = self.state.selection();
+        for (index, layout) in self.layouts.iter().enumerate() {
+            let Some(layout) = layout else { continue };
+            if index < start.block || index > end.block {
+                continue;
+            }
+            let from = if index == start.block { start.offset } else { 0 };
+            let to = if index == end.block { end.offset } else { self.state.doc.blocks[index].len() };
+            if let Some(rect) = layout.rects(from..to, end.block > index).into_iter().next() {
+                return Some(point(rect.origin.x, rect.origin.y));
+            }
+        }
+        None
+    }
+
+    fn emit_selection_menu_if_needed(&mut self, fallback: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.state.is_collapsed() {
+            self.clear_selection_menu(cx);
+            return;
+        }
+        let anchor = self.selection_anchor_point().unwrap_or(fallback);
+        self.selection_menu_open = true;
+        cx.emit(DraftEvent::SelectionMenuChanged(Some(anchor)));
     }
 
     fn highlight_ids(&self) -> Vec<String> {
@@ -433,6 +475,7 @@ impl DraftEditor {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window, cx);
+        self.clear_selection_menu(cx);
         let Some(pos) = self.pos_for_point(event.position) else { return };
         self.selecting = true;
         self.goal_x = None;
@@ -441,10 +484,14 @@ impl DraftEditor {
             2 => {
                 let (start, end) = self.state.word_at(pos);
                 self.state.set_selection(start, end);
+                self.selecting = false;
+                self.emit_selection_menu_if_needed(event.position, cx);
             }
             count if count >= 3 => {
                 let length = self.state.doc.blocks[pos.block].len();
                 self.state.set_selection(Pos::new(pos.block, 0), Pos::new(pos.block, length));
+                self.selecting = false;
+                self.emit_selection_menu_if_needed(event.position, cx);
             }
             _ => {
                 self.state.move_head(pos, event.modifiers.shift);
@@ -724,6 +771,7 @@ impl EntityInputHandler for DraftEditor {
         }
         self.goal_x = None;
         self.reveal = Some(Reveal::Cursor);
+        self.clear_selection_menu(cx);
         self.report(version, highlights, active, cx);
         cx.notify();
     }
@@ -890,7 +938,7 @@ fn block_runs(
 
 impl Render for DraftEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = *cx.palette();
+        let palette = *cx.editor_palette();
         let rem = window.rem_size();
         let scale = rem / px(16.);
         let entity = cx.entity();
@@ -953,7 +1001,9 @@ impl Render for DraftEditor {
         }
 
         let read_only = self.state.read_only;
-        div()
+        let (round_tr, round_br) = super::scroll_handle_corner_radii(&self.scroll);
+        self.scroll_corners = (round_tr, round_br);
+        let scroll_view = div()
             .id("draft-scroll")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -962,11 +1012,34 @@ impl Render for DraftEditor {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                    if this.selecting {
+                        this.selecting = false;
+                        if !this.state.is_collapsed() {
+                            this.emit_selection_menu_if_needed(e.position, cx);
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                    if this.selecting {
+                        this.selecting = false;
+                        if !this.state.is_collapsed() {
+                            this.emit_selection_menu_if_needed(e.position, cx);
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::backspace_word))
             .on_action(cx.listener(Self::delete))
@@ -1024,7 +1097,18 @@ impl Render for DraftEditor {
                         .when(read_only, |this| this.opacity(0.75))
                         .children(rows),
                 ),
-            )
+            );
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(palette.bg)
+            .when(round_tr > 0.05, |this| this.rounded_tr(r(round_tr)))
+            .when(round_br > 0.05, |this| this.rounded_br(r(round_br)))
+            .overflow_hidden()
+            .child(scroll_view)
     }
 }
 
@@ -1301,9 +1385,14 @@ impl Element for BlockText {
         let segments = std::mem::take(&mut prepainted.segments);
         let index = self.index;
         let line_height = self.line_height;
-        self.editor.update(cx, |editor, _| {
+        self.editor.update(cx, |editor, cx| {
             if let Some(slot) = editor.layouts.get_mut(index) {
                 *slot = Some(BlockLayout { bounds, line_height, segments, lines });
+            }
+            let corners = super::scroll_handle_corner_radii(&editor.scroll);
+            if super::corner_radii_differ(corners, editor.scroll_corners) {
+                editor.scroll_corners = corners;
+                cx.notify();
             }
         });
     }

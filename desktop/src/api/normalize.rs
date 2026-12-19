@@ -525,6 +525,7 @@ fn source_finding(value: &Value) -> Result<ProofreadIssue> {
             passage: any_string(record.get("passage")).unwrap_or_default(),
             // A supported claim without a number can't be cited.
             number: if verdict == Verdict::Supports { Some(number.ok_or_else(err)?) } else { None },
+            cite_key: optional_string(record.get("cite_key")),
         }),
     })
 }
@@ -555,6 +556,8 @@ pub fn citation(value: &Value) -> Result<Citation> {
             CitationOrigin::Draft
         },
         cite_key: optional_string(record.get("cite_key")),
+        bib_file: optional_string(record.get("bib_file")),
+        bib_registered: record.get("bib_registered").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 

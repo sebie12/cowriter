@@ -21,8 +21,8 @@ pub struct Prefs {
     /// Only applies to wide windows; narrow ones collapse automatically.
     pub sidebar_collapsed: bool,
     pub zoom: f32,
-    /// Light, dark, or following the system (Settings → Appearance).
     pub theme: crate::theme::ThemeChoice,
+    pub editor_theme: crate::theme::EditorThemeChoice,
 }
 
 impl Default for Prefs {
@@ -34,6 +34,7 @@ impl Default for Prefs {
             sidebar_collapsed: false,
             zoom: 1.0,
             theme: crate::theme::ThemeChoice::System,
+            editor_theme: crate::theme::EditorThemeChoice::White,
         }
     }
 }

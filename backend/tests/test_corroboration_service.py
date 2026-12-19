@@ -66,6 +66,28 @@ class LocateClaimsTests(unittest.TestCase):
         ])
         self.assertEqual([DRAFT[start:end] for start, end in spans], ["Rivers carry sediment to the sea during floods"])
 
+    def test_skips_claims_already_cited_in_latex(self):
+        text = "Claim one~\\cite{smith2020}. Claim two \\citep[p.~4]{jones2021}. Claim three is uncited."
+        spans = locate_claims(text, [
+            {"quote": "Claim one"},
+            {"quote": "Claim two"},
+            {"quote": "Claim three is uncited."},
+        ])
+        self.assertEqual([text[start:end] for start, end in spans], ["Claim three is uncited"])
+
+    def test_skips_mid_sentence_claims_when_sentence_ends_with_citation(self):
+        text = (
+            "Rivers carry sediment during severe floods~\\cite{smith2020}. "
+            "Markets roll futures contracts before delivery [2]. "
+            "Glaciers melt faster in warm summers."
+        )
+        spans = locate_claims(text, [
+            {"quote": "Rivers carry sediment"},
+            {"quote": "Markets roll futures"},
+            {"quote": "Glaciers melt faster"},
+        ])
+        self.assertEqual([text[start:end] for start, end in spans], ["Glaciers melt faster"])
+
 
 class CorroborationTests(IndexTestCase):
     def setUp(self):
@@ -152,6 +174,33 @@ class CorroborationTests(IndexTestCase):
         self.assertEqual(self.check(self.service(provider), "  ")["findings"], [])
         self.assertEqual(provider.requests, [])
 
+    def test_supported_finding_includes_existing_bib_key_for_latex_project(self):
+        import tempfile
+        from pathlib import Path
+
+        from backend.database import db
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "main.tex").write_text("\\begin{document}\n\\bibliography{refs}\n\\end{document}\n", encoding="utf-8")
+        (root / "refs.bib").write_text(
+            "@article{rivers2022,\n  author = {Ada Rivers},\n  title = {Sediment Transport Survey},\n  year = {2022}\n}\n",
+            encoding="utf-8",
+        )
+        self.project.path = str(root)
+        self.rivers.title = "Sediment Transport Survey"
+        self.rivers.authors = ["Ada Rivers"]
+        self.rivers.year = 2022
+        db.session.commit()
+
+        provider = ScriptedProvider(
+            {"claims": [{"quote": "Floods carry river sediment to the sea."}]},
+            {"verdict": "supports", "passage": 1, "explanation": "The survey says so."},
+        )
+        result = self.check(self.service(provider), "Floods carry river sediment to the sea.")
+        self.assertEqual(result["findings"][0]["cite_key"], "rivers2022")
+
 
 class FakeCorroboration:
     def __init__(self):
@@ -205,3 +254,30 @@ class CitationRouteTests(IndexTestCase):
     def test_import_needs_a_project_folder(self):
         response = self.client.post(f"{self.base}/citations/import-essay")
         self.assertEqual(response.status_code, 409)
+
+    def test_create_citation_returns_latex_bib_metadata_for_latex_project(self):
+        import tempfile
+        from pathlib import Path
+
+        from backend.database import db
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "main.tex").write_text("\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
+        self.project.path = str(root)
+        paper = self.index(self.add_document(self.project, "paper", "Some text."))
+        paper.title = "Energy Study"
+        paper.authors = ["Alan Turing"]
+        paper.year = 2023
+        db.session.commit()
+
+        created = self.client.post(
+            f"{self.base}/citations", json={"document_id": paper.id, "claim": "Energy matters."}
+        )
+        self.assertEqual(created.status_code, 201)
+        data = created.get_json()
+        self.assertEqual(data["cite_key"], "turing2023")
+        self.assertEqual(data["bib_file"], "references.bib")
+        self.assertTrue(data["bib_registered"])
+        self.assertTrue((root / "references.bib").is_file())

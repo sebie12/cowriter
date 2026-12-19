@@ -297,7 +297,7 @@ fn source_check_findings_become_issues() {
         "findings": [
             {"id": "source-a", "verdict": "supports", "start": 0, "end": 12, "quote": "Rivers carry",
              "explanation": "Same.", "document_id": 3, "filename": "rivers.pdf", "chunk_id": 9, "page": 4,
-             "passage": "Rivers carry sediment.", "number": 2},
+             "passage": "Rivers carry sediment.", "number": 2, "cite_key": "rivers2020"},
             {"id": "source-b", "verdict": "contradicts", "start": 20, "end": 30, "quote": "Floods rare",
              "explanation": "Says common.", "document_id": 3, "filename": "rivers.pdf", "chunk_id": null,
              "page": null, "passage": "", "number": null},
@@ -315,6 +315,7 @@ fn source_check_findings_become_issues() {
     assert_eq!(supported.kind, IssueType::Source);
     let source = supported.source.as_ref().unwrap();
     assert_eq!((source.document_id, source.chunk_id, source.page, source.number), (3, Some(9), Some(4), Some(2)));
+    assert_eq!(source.cite_key.as_deref(), Some("rivers2020"));
     assert_eq!(result.issues[1].kind, IssueType::Claim);
     assert_eq!(result.issues[1].source.as_ref().unwrap().verdict, Verdict::Contradicts);
     assert!(normalize::corroboration_result(&json!({})).is_err());
@@ -324,13 +325,15 @@ fn source_check_findings_become_issues() {
 fn citations_and_essay_imports() {
     let list = normalize::citations(&json!({"citations": [
         {"id": 1, "document_id": 3, "number": 1, "claim": "A claim.", "passage": " ", "page": 2,
-         "origin": "essay", "cite_key": "flores2021"},
+         "origin": "essay", "cite_key": "flores2021", "bib_file": "references.bib", "bib_registered": true},
         {"id": 2, "document_id": 3, "number": 0, "claim": "bad number"}
     ]}))
     .unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].origin, CitationOrigin::Essay);
     assert_eq!(list[0].passage, None);
+    assert_eq!(list[0].bib_file.as_deref(), Some("references.bib"));
+    assert!(list[0].bib_registered);
     let import = normalize::citation_import(&json!({
         "essay_file": "main.tex",
         "imported": [{"id": 1}],

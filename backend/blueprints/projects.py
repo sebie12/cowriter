@@ -669,11 +669,13 @@ def list_citations(project_id):
 
 @projects_bp.post("/<int:project_id>/citations")
 def create_citation(project_id):
-    if not ProjectService().get_project_by_id(project_id):
+    project = ProjectService().get_project_by_id(project_id)
+    if not project:
         return jsonify({"error": "Project not found."}), 404
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"error": "Request body must be a JSON object."}), 400
+    project_path = project.path.strip() if isinstance(project.path, str) and project.path.strip() else None
     try:
         citation = current_app.extensions["citation_service"].add(
             project_id,
@@ -682,10 +684,16 @@ def create_citation(project_id):
             passage=payload.get("passage"),
             chunk_id=payload.get("chunk_id"),
             page=payload.get("page"),
+            project_path=project_path,
         )
     except CitationError as error:
         return jsonify({"error": error.message}), error.status_code
-    return jsonify(citation.to_dict()), 201
+    response = citation.to_dict()
+    bib_file = getattr(citation, "_bib_file", None)
+    if bib_file:
+        response["bib_file"] = bib_file
+        response["bib_registered"] = bool(getattr(citation, "_bib_registered", False))
+    return jsonify(response), 201
 
 
 @projects_bp.delete("/<int:project_id>/citations/<int:citation_id>")

@@ -954,6 +954,24 @@ impl EditorState {
         })
     }
 
+    pub fn insert_citation_for_highlight(&mut self, id: &str, number: i64) -> bool {
+        let Some((from, to)) = self.highlight_range(id) else { return false };
+        let block = &self.doc.blocks[to.block];
+        if !block.kind.is_text() {
+            return false;
+        }
+        let start = if from.block == to.block { from.offset } else { 0 };
+        let offset = crate::citations::sentence_citation_offset(&block.text, start, to.offset, false);
+        let mark = crate::citations::draft_citation_mark(&block.text[..offset], number);
+        let id = id.to_owned();
+        self.edit(EditKind::Other, |this| {
+            this.remove_highlight(&id);
+            this.set_cursor(Pos { block: to.block, offset });
+            this.stored_marks = Some(Marks::NONE);
+            this.insert(&mark);
+        })
+    }
+
     /// Replaces the highlights `replace` picks with `issues`, keeping the rest:
     /// a source check and a review each update only their own findings.
     pub fn merge_highlights(

@@ -115,6 +115,39 @@ impl DraftText {
         let (from, to) = (self.starts[start], self.ends[end - 1]);
         (from < to).then_some((from, to))
     }
+
+    pub fn from_range(doc: &Doc, from: Pos, to: Pos) -> Self {
+        let (start, end) = if from <= to { (from, to) } else { (to, from) };
+        let mut draft = Self::default();
+        let mut first = true;
+        for (index, block) in doc.blocks.iter().enumerate().take(end.block + 1).skip(start.block) {
+            if !block.kind.is_text() {
+                continue;
+            }
+            let b_start = if index == start.block { start.offset.min(block.len()) } else { 0 };
+            let b_end = if index == end.block { end.offset.min(block.len()) } else { block.len() };
+            if b_start >= b_end {
+                continue;
+            }
+            if !first {
+                draft.text.push_str(BLOCK_SEPARATOR);
+                for _ in 0..BLOCK_SEPARATOR.len() {
+                    draft.starts.push(Pos::new(index, b_start));
+                    draft.ends.push(Pos::new(index, b_start));
+                }
+            }
+            first = false;
+            for (rel, ch) in block.text[b_start..b_end].char_indices() {
+                let abs = b_start + rel;
+                for _ in 0..ch.len_utf16() {
+                    draft.starts.push(Pos::new(index, abs));
+                    draft.ends.push(Pos::new(index, abs + ch.len_utf8()));
+                }
+            }
+            draft.text.push_str(&block.text[b_start..b_end]);
+        }
+        draft
+    }
 }
 
 /// Words in the draft, counted like the web app (whitespace-separated runs).

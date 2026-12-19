@@ -62,6 +62,7 @@ pub enum ConfirmKind {
     /// Edited sections that stop naming tools: (section label, tools).
     DroppedTools(Vec<(String, Vec<String>)>),
     CloseWindow,
+    DeleteProjectFile(String),
 }
 
 pub struct InstructionsState {
@@ -467,6 +468,7 @@ impl CowriterApp {
             cx.notify();
         } else {
             self.flush_draft_save_now();
+            self.flush_latex_save_now();
             window.remove_window();
         }
     }
@@ -1228,7 +1230,11 @@ impl CowriterApp {
             ConfirmKind::DroppedTools(_) => self.save_instructions(cx),
             ConfirmKind::CloseWindow => {
                 self.flush_draft_save_now();
+                self.flush_latex_save_now();
                 window.remove_window();
+            }
+            ConfirmKind::DeleteProjectFile(path) => {
+                self.delete_project_entry_now(&path, window, cx);
             }
         }
         cx.notify();
@@ -1290,6 +1296,12 @@ impl CowriterApp {
                 };
                 ("Close with unsaved instructions?", vec![paragraph(text)], "Keep editing", "Close without saving")
             }
+            ConfirmKind::DeleteProjectFile(path) => (
+                "Delete from project folder?",
+                vec![paragraph(format!("“{path}” will be removed permanently from disk."))],
+                "Cancel",
+                "Delete",
+            ),
         };
         let app = cx.entity().downgrade();
         let app_confirm = app.clone();
