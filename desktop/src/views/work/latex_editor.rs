@@ -175,7 +175,7 @@ struct ModeMetrics {
     rows: Vec<CachedRow>,
 }
 
-const MODE_TRANSITION_SECS: f32 = 0.17;
+const MODE_TRANSITION_SECS: f32 = 0.05;
 const MODE_SLIDE_MID_BOOST: f32 = 0.80;
 const TEXT_MAX_MOTION_BLUR_PX: f32 = 8.0;
 const GUTTER_WIDTH_PX: f32 = 48.0;
@@ -187,7 +187,7 @@ const SWIPE_COMMIT_VELOCITY_PX_S: f32 = 650.0;
 const SWIPE_MIN_FLICK_PX: f32 = 24.0;
 const SWIPE_IDLE_SNAP_SECS: f32 = 0.085;
 const SWIPE_VERTICAL_LOCK_MS: u64 = 180;
-const SWIPE_COOLDOWN_MS: u64 = 240;
+const SWIPE_COOLDOWN_MS: u64 = 100;
 
 struct ModeTransition {
     started_at: Instant,
@@ -262,7 +262,7 @@ fn slide_pane_offsets(viewport_width: f32, progress: f32, source_to_visual: bool
 }
 
 fn transition_duration_secs(from_progress: f32, to_progress: f32) -> f32 {
-    (MODE_TRANSITION_SECS * (to_progress - from_progress).abs()).clamp(0.065, MODE_TRANSITION_SECS)
+    (MODE_TRANSITION_SECS * (to_progress - from_progress).abs()).clamp(0.025, MODE_TRANSITION_SECS)
 }
 
 fn text_motion_blur_px(progress: f32) -> f32 {
@@ -605,6 +605,7 @@ pub struct LatexEditor {
     mode_transition: Option<ModeTransition>,
     swipe: Option<LiveSwipe>,
     swipe_pending: Option<(f32, Instant)>,
+    touch_scroll_active: bool,
     vertical_scroll_lock_until: Option<Instant>,
     swipe_cooldown_until: Option<Instant>,
     cached_tokens: (u64, Vec<TokenizedLine>),
@@ -666,6 +667,7 @@ impl LatexEditor {
             mode_transition: None,
             swipe: None,
             swipe_pending: None,
+            touch_scroll_active: false,
             vertical_scroll_lock_until: None,
             swipe_cooldown_until: None,
             cached_tokens: (u64::MAX, Vec::new()),
@@ -760,7 +762,7 @@ impl LatexEditor {
             return;
         };
         let now = Instant::now();
-        self.swipe_cooldown_until = Some(now + Duration::from_millis(160));
+        self.swipe_cooldown_until = Some(now + Duration::from_millis(80));
         let start_p = (swipe.drag_px / swipe.viewport_width).clamp(0.0, 1.0);
         if start_p > 0.005 && !cx.reduce_motion() && swipe.viewport_width > 0.0 {
             self.mode_transition = Some(ModeTransition {
@@ -795,7 +797,26 @@ impl LatexEditor {
     }
 
     fn on_scroll_event(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match event.touch_phase {
+            TouchPhase::Started => self.touch_scroll_active = true,
+            TouchPhase::Ended | TouchPhase::Cancelled => self.touch_scroll_active = false,
+            TouchPhase::Moved => {}
+        }
         cx.notify();
+        if event.touch_phase == TouchPhase::Cancelled {
+            self.swipe_pending = None;
+            if self.swipe.is_some() {
+                self.snap_back_swipe(cx);
+            }
+            return;
+        }
+        if event.touch_phase == TouchPhase::Ended {
+            self.swipe_pending = None;
+            if self.swipe.is_some() {
+                self.finish_swipe(cx);
+            }
+            return;
+        }
         if !self.is_tex
             || self.editing_block.is_some()
             || self.mode_transition.is_some()
@@ -811,24 +832,10 @@ impl LatexEditor {
         let dx = f32::from(delta.x);
         let dy = f32::from(delta.y);
         let now = Instant::now();
-        if event.touch_phase == TouchPhase::Cancelled {
-            self.swipe_pending = None;
-            if self.swipe.is_some() {
-                self.snap_back_swipe(cx);
-            }
-            return;
-        }
-        if event.touch_phase == TouchPhase::Ended {
-            self.swipe_pending = None;
-            if self.swipe.is_some() {
-                self.finish_swipe(cx);
-            }
-            return;
-        }
         let signed_dx = if self.mode == LatexViewMode::Source { -dx } else { dx };
         if let Some(swipe) = self.swipe.as_mut() {
             self.scroll.set_offset(point(px(0.), swipe.anchor_scroll_y));
-            swipe.has_touch_phase |= event.touch_phase == TouchPhase::Started;
+            swipe.has_touch_phase |= self.touch_scroll_active;
             let dt = now.duration_since(swipe.last_event_at).as_secs_f32().clamp(0.004, 0.1);
             let inst_v = signed_dx / dt;
             if swipe.velocity_px_s * inst_v < 0.0 {
@@ -838,9 +845,6 @@ impl LatexEditor {
             }
             swipe.drag_px = (swipe.drag_px + signed_dx).clamp(0.0, swipe.viewport_width);
             swipe.last_event_at = now;
-            if swipe.drag_px >= swipe.viewport_width {
-                self.finish_swipe(cx);
-            }
             return;
         }
         if self.swipe_cooldown_until.is_some_and(|until| now < until) && event.touch_phase != TouchPhase::Started {
@@ -867,7 +871,7 @@ impl LatexEditor {
         };
         if acc >= SWIPE_ACTIVATION_PX {
             self.swipe_pending = None;
-            self.start_swipe(acc, event.touch_phase == TouchPhase::Started, cx);
+            self.start_swipe(acc, self.touch_scroll_active, cx);
         } else {
             self.swipe_pending = Some((acc, now));
         }
@@ -2874,16 +2878,18 @@ impl Render for LatexEditor {
         self.layouts.clear();
         self.row_anchors.clear();
         self.secondary_row_anchors.clear();
-        if let Some(swipe) = self.swipe.as_ref() {
-            let idle_limit = if swipe.has_touch_phase { 1.5 } else { SWIPE_IDLE_SNAP_SECS };
-            if swipe.last_event_at.elapsed().as_secs_f32() >= idle_limit {
-                self.finish_swipe(cx);
-            }
+        if let Some(swipe) = self.swipe.as_ref()
+            && !swipe.has_touch_phase
+            && swipe.last_event_at.elapsed().as_secs_f32() >= SWIPE_IDLE_SNAP_SECS
+        {
+            self.finish_swipe(cx);
         }
         let active_slide = if let Some(swipe) = self.swipe.as_ref() {
             let live_w = f32::from(self.scroll.bounds().size.width);
             let pane_w = if live_w > 0.0 { live_w } else { swipe.viewport_width };
-            window.request_animation_frame();
+            if !swipe.has_touch_phase {
+                window.request_animation_frame();
+            }
             Some(ActiveSlide {
                 fraction: (swipe.drag_px / pane_w.max(1.0)).clamp(0.0, 1.0),
                 primary_is_incoming: false,
@@ -4208,7 +4214,7 @@ mod tests {
     use super::{
         MODE_SLIDE_MID_BOOST, TEXT_MAX_MOTION_BLUR_PX, centered_scroll_for_span, edit_matches_block,
         gutter_blur_params, line_number_at, prepare_inline_math_visual, select_row_for_line, should_commit_swipe,
-        slide_ease, slide_pane_offsets, text_motion_blur_px, visible_line_span_in_viewport,
+        slide_ease, slide_pane_offsets, text_motion_blur_px, transition_duration_secs, visible_line_span_in_viewport,
     };
 
     #[test]
@@ -4394,5 +4400,7 @@ mod tests {
         assert!(should_commit_swipe(30.0, 800.0, 700.0));
         assert!(!should_commit_swipe(16.0, 800.0, 1200.0));
         assert!(!should_commit_swipe(500.0, 800.0, -300.0));
+        assert!((transition_duration_secs(0.0, 1.0) - 0.05).abs() < 1e-5);
+        assert!((transition_duration_secs(0.5, 1.0) - 0.025).abs() < 1e-5);
     }
 }
