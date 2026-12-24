@@ -72,12 +72,17 @@ impl CowriterApp {
         let switcher_open = self.sidebar.switcher_open;
         let mut switcher = div()
             .id("project-switcher")
+            .relative()
             .flex()
             .items_center()
             .rounded(r(RADIUS_MD))
             .cursor_pointer()
             .text_color(if collapsed { palette.text_2 } else { palette.text_3 })
-            .when(switcher_open, |this| this.bg(palette.hover).text_color(palette.text))
+            .when(switcher_open, |this| {
+                this.bg(palette.hover)
+                    .text_color(palette.text)
+                    .child(menu_bounds_probe(self.menu_trigger_bounds.clone()))
+            })
             .hover(move |style| style.bg(palette.hover).text_color(palette.text))
             .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -680,7 +685,8 @@ impl CowriterApp {
             .child(icon("settings").size(icon_size))
             .when(!collapsed, |this| this.child("Settings"));
         let mut help = icon_button("sidebar-help", &palette)
-            .when(help_open, |this| this.bg(palette.hover))
+            .relative()
+            .when(help_open, |this| this.bg(palette.hover).child(menu_bounds_probe(self.menu_trigger_bounds.clone())))
             .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar.help_open = !this.sidebar.help_open;
@@ -804,7 +810,10 @@ impl CowriterApp {
             .max_h(r(320.))
             .child(menu_header("Switch project", &palette))
             .child(panel_body)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                if this.menu_trigger_bounds.get().is_some_and(|b| point_in_bounds(event.position, b, 2.0)) {
+                    return;
+                }
                 this.sidebar.switcher_open = false;
                 cx.notify();
             }));
@@ -889,7 +898,10 @@ impl CowriterApp {
                     }))
                     .child("Close"),
             )
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                if this.menu_trigger_bounds.get().is_some_and(|b| point_in_bounds(event.position, b, 2.0)) {
+                    return;
+                }
                 this.sidebar.help_open = false;
                 cx.notify();
             }));
@@ -952,6 +964,26 @@ fn status_dot(color: gpui_kit::Hsla, palette: &Palette) -> Div {
 
 /// A floating menu. `focus` is the app's menu handle: the menu takes focus when it
 /// opens, so the arrow keys move between its items.
+pub fn menu_bounds_probe(slot: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>) -> AnyElement {
+    gpui_kit::canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| ())
+        .absolute()
+        .inset_0()
+        .into_any_element()
+}
+
+pub fn point_in_bounds(
+    pos: gpui_kit::Point<gpui_kit::Pixels>,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    pad: f32,
+) -> bool {
+    let x = f32::from(pos.x);
+    let y = f32::from(pos.y);
+    x >= f32::from(bounds.left()) - pad
+        && x <= f32::from(bounds.right()) + pad
+        && y >= f32::from(bounds.top()) - pad
+        && y <= f32::from(bounds.bottom()) + pad
+}
+
 pub fn menu_panel(palette: &Palette, focus: &gpui_kit::FocusHandle) -> Div {
     div()
         .track_focus(focus)

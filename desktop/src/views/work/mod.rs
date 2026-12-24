@@ -2641,7 +2641,7 @@ impl CowriterApp {
                     }
                     true
                 }
-                "left" | "enter" => {
+                "right" | "enter" => {
                     let connections =
                         crate::chat_model::chat_connections(&self.models.providers, &self.models.connections);
                     let active_conn = self.active_connection_id();
@@ -2718,7 +2718,7 @@ impl CowriterApp {
                     cx.notify();
                     true
                 }
-                "right" => {
+                "left" => {
                     if let Some(menu) = self.work.model_menu.as_mut() {
                         menu.open_sub = None;
                         menu.sub_hovered = false;
@@ -4042,6 +4042,8 @@ impl CowriterApp {
         let open = self.work.editor_theme_menu;
         let trigger = div()
             .id("editor-theme-selector")
+            .relative()
+            .when(open, |this| this.child(bounds_probe(self.menu_trigger_bounds.clone())))
             .h(r(30.))
             .px(r(9.))
             .flex()
@@ -4093,7 +4095,10 @@ impl CowriterApp {
             .max_h(r(268.))
             .child(menu_header("Editor theme", &palette))
             .child(menu_scroll_list("editor-theme-scroll").children(items))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                if this.menu_trigger_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0)) {
+                    return;
+                }
                 this.work.editor_theme_menu = false;
                 cx.notify();
             }));
@@ -4140,6 +4145,8 @@ impl CowriterApp {
         let trigger =
             div()
                 .id("model-selector")
+                .relative()
+                .when(is_open, |this| this.child(bounds_probe(self.menu_trigger_bounds.clone())))
                 .h(r(30.))
                 .max_w(r(220.))
                 .px(r(10.))
@@ -4284,7 +4291,9 @@ impl CowriterApp {
             .w(r(260.))
             .on_mouse_move(cx.listener(Self::on_work_mouse_move))
             .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
-                if this.work.model_sub_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0)) {
+                if this.work.model_sub_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0))
+                    || this.menu_trigger_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0))
+                {
                     return;
                 }
                 this.work.close_model_menu();
@@ -4329,8 +4338,15 @@ impl CowriterApp {
                 let right = (f32::from(vp.width) - margin).max(margin + 260.0 * scale);
                 (right - 260.0 * scale, right, 48.0 * scale)
             };
-            let side =
-                sections::choose_submenu_side(root_left, root_right, sub_w, overlap, f32::from(vp.width), margin, true);
+            let side = sections::choose_submenu_side(
+                root_left,
+                root_right,
+                sub_w,
+                overlap,
+                f32::from(vp.width),
+                margin,
+                false,
+            );
             let sub_x = match side {
                 SubmenuSide::Left => (root_left - sub_w - overlap).max(margin),
                 SubmenuSide::Right => (root_right + overlap).min((f32::from(vp.width) - margin - sub_w).max(margin)),
@@ -4470,6 +4486,10 @@ impl CowriterApp {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
                     if this.work.model_root_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0))
+                        || this
+                            .menu_trigger_bounds
+                            .get()
+                            .is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0))
                     {
                         return;
                     }

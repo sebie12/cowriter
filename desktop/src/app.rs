@@ -122,6 +122,7 @@ pub struct CowriterApp {
     /// Focus for whichever menu is open (`views::sidebar::menu_panel`).
     pub menu_focus: gpui_kit::FocusHandle,
     pub selection_menu_focus: gpui_kit::FocusHandle,
+    pub menu_trigger_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     /// The start screen's project list, a tab group the arrow keys move within.
     pub list_focus: gpui_kit::FocusHandle,
     /// Whether a menu was open last frame, and what had focus before it opened.
@@ -221,6 +222,7 @@ impl CowriterApp {
             // Not a Tab stop itself: focus moves from it to the menu's first item.
             menu_focus: cx.focus_handle().tab_stop(false),
             selection_menu_focus: cx.focus_handle().tab_stop(false),
+            menu_trigger_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             list_focus: cx.focus_handle().tab_stop(false),
             menu_was_open: false,
             menu_return: None,
@@ -846,6 +848,7 @@ impl CowriterApp {
         self.instructions.close_menu();
         self.work.close_menu();
         self.close_docs_menu();
+        self.menu_trigger_bounds.set(None);
     }
 
     /// A menu that opens takes focus, on its first item; one that closes gives

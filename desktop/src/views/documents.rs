@@ -32,7 +32,7 @@ use crate::views::controls::{callout, dropdown_button, labelled, link_button};
 use crate::views::markdown::{MarkdownStyle, render_markdown};
 use crate::views::project_views::{ProjectView, TabStatus, TabTone};
 use crate::views::settings::{ButtonKind, button};
-use crate::views::sidebar::{menu_header, menu_item, menu_panel, menu_scroll_list};
+use crate::views::sidebar::{menu_bounds_probe, menu_header, menu_item, menu_panel, menu_scroll_list, point_in_bounds};
 
 /// How often the list is refreshed while documents are being read.
 const INDEX_POLL: Duration = Duration::from_secs(2);
@@ -1233,6 +1233,10 @@ impl CowriterApp {
                                 .relative()
                                 .child(
                                     dropdown_button("documents-sort", sort.label().into(), &palette)
+                                        .relative()
+                                        .when(self.docs.menu == Some(Menu::Sort), |this| {
+                                            this.child(menu_bounds_probe(self.menu_trigger_bounds.clone()))
+                                        })
                                         .focus_ring()
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Sort, cx))),
                                 )
@@ -1306,7 +1310,10 @@ impl CowriterApp {
             .max_h(r(268.))
             .child(menu_header(header, &palette))
             .child(list)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                if this.menu_trigger_bounds.get().is_some_and(|b| point_in_bounds(event.position, b, 2.0)) {
+                    return;
+                }
                 this.docs.menu = None;
                 cx.notify();
             }));
@@ -1482,7 +1489,12 @@ impl CowriterApp {
                                 .relative()
                                 .child(
                                     dropdown_button("embedding-connection", connection_label, &palette)
-                                        .focus_ring().on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::EmbeddingConnection, cx))),
+                                        .relative()
+                                        .when(self.docs.menu == Some(Menu::EmbeddingConnection), |this| {
+                                            this.child(menu_bounds_probe(self.menu_trigger_bounds.clone()))
+                                        })
+                                        .focus_ring()
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::EmbeddingConnection, cx))),
                                 )
                                 .when(self.docs.menu == Some(Menu::EmbeddingConnection), |this| {
                                     this.child(self.menu(connection_items, cx))
@@ -1494,7 +1506,12 @@ impl CowriterApp {
                             div()
                                 .relative()
                                 .child(
-                                    dropdown_button("embedding-model", model_label, &palette).when(
+                                    dropdown_button("embedding-model", model_label, &palette)
+                                        .relative()
+                                        .when(self.docs.menu == Some(Menu::EmbeddingModel) && !model_items.is_empty(), |this| {
+                                            this.child(menu_bounds_probe(self.menu_trigger_bounds.clone()))
+                                        })
+                                        .when(
                                         !model_items.is_empty(),
                                         |this| {
                                             this.focus_ring().on_click(
@@ -2240,6 +2257,10 @@ impl CowriterApp {
                                 .relative()
                                 .child(
                                     dropdown_button("source-language", language_label, &palette)
+                                        .relative()
+                                        .when(self.docs.menu == Some(Menu::Language), |this| {
+                                            this.child(menu_bounds_probe(self.menu_trigger_bounds.clone()))
+                                        })
                                         .focus_ring()
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Language, cx))),
                                 )

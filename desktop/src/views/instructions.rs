@@ -33,7 +33,7 @@ use crate::views::controls::{
 use crate::views::memories::error_box;
 use crate::views::project_views::{TabStatus, TabTone};
 use crate::views::settings::{ButtonKind, button};
-use crate::views::sidebar::{menu_header, menu_item, menu_panel, menu_scroll_list};
+use crate::views::sidebar::{menu_bounds_probe, menu_header, menu_item, menu_panel, menu_scroll_list, point_in_bounds};
 
 /// What the last save changed, so "Saved" can say where it applies.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -621,6 +621,8 @@ impl CowriterApp {
                     .relative()
                     .child(
                         button("instructions-copy", "", ButtonKind::Secondary, saving, &palette)
+                            .relative()
+                            .when(open, |this| this.child(menu_bounds_probe(self.menu_trigger_bounds.clone())))
                             .child(div().mr(r(7.)).child(icon("copy").size(15.)))
                             .child("Copy from another project")
                             .when(!saving, |this| {
@@ -660,7 +662,14 @@ impl CowriterApp {
                             .max_h(r(278.))
                             .child(menu_header("Copy from project", &palette))
                             .child(menu_scroll_list("instructions-copy-scroll").child(description).children(items))
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                                if this
+                                    .menu_trigger_bounds
+                                    .get()
+                                    .is_some_and(|b| point_in_bounds(event.position, b, 2.0))
+                                {
+                                    return;
+                                }
                                 this.instructions.menu = None;
                                 cx.notify();
                             }));
@@ -802,6 +811,8 @@ impl CowriterApp {
                     .relative()
                     .child(
                         dropdown_button(ElementId::Name(format!("setting-{field:?}").into()), label, &palette)
+                            .relative()
+                            .when(open, |this| this.child(menu_bounds_probe(self.menu_trigger_bounds.clone())))
                             .w_full()
                             .h(r(38.))
                             .when(saving, |this| this.opacity(0.55))
@@ -838,7 +849,14 @@ impl CowriterApp {
                                 menu_scroll_list(ElementId::Name(format!("setting-scroll-{field:?}").into()))
                                     .children(items),
                             )
-                            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                            .on_mouse_down_out(cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                                if this
+                                    .menu_trigger_bounds
+                                    .get()
+                                    .is_some_and(|b| point_in_bounds(event.position, b, 2.0))
+                                {
+                                    return;
+                                }
                                 this.set_settings_menu(form, None);
                                 cx.notify();
                             }));
