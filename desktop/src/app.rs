@@ -59,37 +59,47 @@ pub struct ModelState {
     last_provider: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SidebarMode {
-    #[default]
-    Tabs,
-    Files,
+fn default_expanded_groups() -> std::collections::HashSet<crate::project_fs::ManuscriptGroupKind> {
+    let mut set = std::collections::HashSet::new();
+    set.insert(crate::project_fs::ManuscriptGroupKind::Overview);
+    set.insert(crate::project_fs::ManuscriptGroupKind::Chapters);
+    set
 }
 
-pub struct SidebarCreate {
-    pub kind: crate::project_fs::EntryKind,
-    pub parent: String,
-    pub input: Entity<InputState>,
-    pub _sub: Subscription,
-}
-
-#[derive(Default)]
 pub struct SidebarState {
-    /// The user's choice while the window is narrow; reset when the width
-    /// class changes, so wide windows fall back to the remembered choice.
     pub narrow_choice: Option<bool>,
     pub was_narrow: Option<bool>,
     pub switcher_open: bool,
     pub help_open: bool,
-    /// When the sidebar was last collapsed or expanded: its width follows for 160 ms.
     pub toggled: Option<std::time::Instant>,
-    pub mode: SidebarMode,
+    pub workspace_open: bool,
+    pub manuscript_open: bool,
+    pub expanded_groups: std::collections::HashSet<crate::project_fs::ManuscriptGroupKind>,
+    pub manuscript_groups: crate::project_fs::ManuscriptGroups,
     pub is_latex_project: bool,
     pub tree_key: Option<(String, Option<String>)>,
     pub file_tree: Vec<crate::project_fs::FileTreeNode>,
     pub file_tree_error: Option<String>,
-    pub expanded_dirs: std::collections::HashSet<String>,
-    pub creating: Option<SidebarCreate>,
+}
+
+impl Default for SidebarState {
+    fn default() -> Self {
+        Self {
+            narrow_choice: None,
+            was_narrow: None,
+            switcher_open: false,
+            help_open: false,
+            toggled: None,
+            workspace_open: true,
+            manuscript_open: true,
+            expanded_groups: default_expanded_groups(),
+            manuscript_groups: crate::project_fs::ManuscriptGroups::default(),
+            is_latex_project: false,
+            tree_key: None,
+            file_tree: Vec::new(),
+            file_tree_error: None,
+        }
+    }
 }
 
 pub struct CowriterApp {
@@ -315,9 +325,11 @@ impl CowriterApp {
         self.new_project = None;
         self.sidebar.switcher_open = false;
         self.sidebar.help_open = false;
-        self.sidebar.mode = SidebarMode::Tabs;
         self.sidebar.tree_key = None;
-        self.sidebar.creating = None;
+        self.sidebar.workspace_open = true;
+        self.sidebar.manuscript_open = true;
+        self.sidebar.expanded_groups = default_expanded_groups();
+        self.sidebar.manuscript_groups = crate::project_fs::ManuscriptGroups::default();
         self.error = None;
         self.chat.reset_view();
         if self.prefs.chat_stats_open {
@@ -343,7 +355,6 @@ impl CowriterApp {
         self.flush_latex_save(cx);
         self.selected = None;
         self.sidebar.switcher_open = false;
-        self.sidebar.creating = None;
         self.error = None;
         cx.notify();
     }
@@ -354,7 +365,7 @@ impl CowriterApp {
             self.sidebar.is_latex_project = false;
             self.sidebar.file_tree.clear();
             self.sidebar.file_tree_error = None;
-            self.sidebar.mode = SidebarMode::Tabs;
+            self.sidebar.manuscript_groups = crate::project_fs::ManuscriptGroups::default();
             return;
         };
         let key = (project.id.clone(), project.path.clone());
@@ -363,8 +374,7 @@ impl CowriterApp {
         }
         let path = project.path.clone();
         self.sidebar.tree_key = Some(key);
-        self.sidebar.expanded_dirs.clear();
-        self.sidebar.creating = None;
+        self.sidebar.expanded_groups = default_expanded_groups();
         self.load_project_tree(path, cx);
     }
 
@@ -378,89 +388,26 @@ impl CowriterApp {
             self.sidebar.is_latex_project = false;
             self.sidebar.file_tree.clear();
             self.sidebar.file_tree_error = None;
-            self.sidebar.mode = SidebarMode::Tabs;
+            self.sidebar.manuscript_groups = crate::project_fs::ManuscriptGroups::default();
             return;
         };
         match crate::project_fs::list_project_tree(&root) {
             Ok(tree) => {
                 let is_latex = crate::project_fs::is_latex_project(&root);
                 self.sidebar.is_latex_project = is_latex;
+                self.sidebar.manuscript_groups = if is_latex {
+                    crate::project_fs::group_manuscript_files(&root, &tree)
+                } else {
+                    crate::project_fs::ManuscriptGroups::default()
+                };
                 self.sidebar.file_tree = tree;
                 self.sidebar.file_tree_error = None;
-                if !is_latex {
-                    self.sidebar.mode = SidebarMode::Tabs;
-                }
             }
             Err(error) => {
                 self.sidebar.is_latex_project = false;
                 self.sidebar.file_tree.clear();
                 self.sidebar.file_tree_error = Some(error);
-                self.sidebar.mode = SidebarMode::Tabs;
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn start_sidebar_create(
-        &mut self,
-        kind: crate::project_fs::EntryKind,
-        parent: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let placeholder = match kind {
-            crate::project_fs::EntryKind::File => "section.tex",
-            crate::project_fs::EntryKind::Directory => "chapters",
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.submit_sidebar_create(window, cx);
-            }
-        });
-        input.update(cx, |s, cx| s.focus(window, cx));
-        self.sidebar.creating = Some(SidebarCreate { kind, parent, input, _sub: sub });
-        cx.notify();
-    }
-
-    pub fn cancel_sidebar_create(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar.creating.take().is_some() {
-            self.restore_focus = true;
-            cx.notify();
-        }
-    }
-
-    pub fn submit_sidebar_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(creating) = self.sidebar.creating.take() else { return };
-        let name = creating.input.read(cx).value().trim().to_owned();
-        self.restore_focus = true;
-        if name.is_empty() {
-            cx.notify();
-            return;
-        }
-        let Some(root) = self.selected_project().and_then(|p| p.path.clone()) else {
-            cx.notify();
-            return;
-        };
-        let rel = if creating.parent.is_empty() { name } else { format!("{}/{name}", creating.parent) };
-        let result = match creating.kind {
-            crate::project_fs::EntryKind::File => crate::project_fs::create_project_file(&root, &rel),
-            crate::project_fs::EntryKind::Directory => crate::project_fs::create_project_dir(&root, &rel),
-        };
-        match result {
-            Ok(()) => {
-                if !creating.parent.is_empty() {
-                    self.sidebar.expanded_dirs.insert(creating.parent);
-                }
-                self.refresh_project_files(cx);
-                if creating.kind == crate::project_fs::EntryKind::File {
-                    self.open_latex_file(rel, window, cx);
-                } else {
-                    self.sidebar.expanded_dirs.insert(rel);
-                }
-            }
-            Err(error) => {
-                self.error = Some(error);
+                self.sidebar.manuscript_groups = crate::project_fs::ManuscriptGroups::default();
             }
         }
         cx.notify();
@@ -807,9 +754,6 @@ impl CowriterApp {
                 self.settings = None;
             }
             self.restore_focus = true;
-        } else if self.sidebar.creating.is_some() {
-            self.cancel_sidebar_create(cx);
-            return;
         } else if self.sidebar.switcher_open || self.sidebar.help_open {
             self.sidebar.switcher_open = false;
             self.sidebar.help_open = false;
@@ -1008,7 +952,12 @@ impl Render for CowriterApp {
         let palette = *cx.palette();
         let body = if self.selected_project().is_some() {
             self.landing_opened = None;
-            div().size_full().flex().child(self.render_sidebar(window, cx)).child(self.render_workspace(window, cx))
+            div()
+                .size_full()
+                .flex()
+                .bg(palette.sidebar)
+                .child(self.render_sidebar(window, cx))
+                .child(self.render_workspace(window, cx))
         } else {
             self.landing_opened.get_or_insert_with(std::time::Instant::now);
             div().size_full().flex().child(self.render_landing(window, cx))

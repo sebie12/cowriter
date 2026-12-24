@@ -17,7 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Bounds, Context, Entity, Focusable as _, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, canvas, deferred, div, point, px,
+    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, Window, anchored, canvas, deferred, div,
+    point, px,
 };
 use serde_json::Value;
 
@@ -356,6 +357,7 @@ pub struct LatexWorkState {
     pub relative_path: String,
     pub bib_file: Option<String>,
     pub editor: Option<Entity<LatexEditor>>,
+    pub image_preview: Option<std::path::PathBuf>,
     pub open_error: Option<String>,
     pub binary_file: bool,
     pub selection_menu: Option<Point<Pixels>>,
@@ -675,14 +677,8 @@ impl CowriterApp {
     }
 
     fn expand_parents(&mut self, relative_path: &str) {
-        let mut prefix = String::new();
-        let parts: Vec<&str> = relative_path.split('/').collect();
-        for part in parts.iter().take(parts.len().saturating_sub(1)) {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(part);
-            self.sidebar.expanded_dirs.insert(prefix.clone());
+        if let Some(kind) = self.sidebar.manuscript_groups.group_for_path(relative_path) {
+            self.sidebar.expanded_groups.insert(kind);
         }
     }
 
@@ -716,6 +712,7 @@ impl CowriterApp {
                 relative_path: String::new(),
                 bib_file,
                 editor: None,
+                image_preview: None,
                 open_error: None,
                 binary_file: false,
                 selection_menu: None,
@@ -748,8 +745,11 @@ impl CowriterApp {
         if !self.ensure_latex_state(window, cx) {
             return;
         }
-        let already_open =
-            self.work.latex.as_ref().is_some_and(|l| l.relative_path == relative_path && l.editor.is_some());
+        let already_open = self
+            .work
+            .latex
+            .as_ref()
+            .is_some_and(|l| l.relative_path == relative_path && (l.editor.is_some() || l.image_preview.is_some()));
         if already_open {
             return;
         }
@@ -758,6 +758,34 @@ impl CowriterApp {
         let root_path = self.work.latex.as_ref().map(|l| l.root_path.clone()).unwrap_or_default();
         self.expand_parents(&relative_path);
         let restored = self.restore_latex_feedback(&relative_path);
+        if crate::project_fs::is_image_file(&relative_path) {
+            match crate::project_fs::resolve_project_image_path(&root_path, &relative_path) {
+                Ok(full_path) => {
+                    if let Some(latex) = &mut self.work.latex {
+                        latex.relative_path = relative_path;
+                        latex.editor = None;
+                        latex.image_preview = Some(full_path);
+                        latex.open_error = None;
+                        latex.binary_file = false;
+                        latex.selection_menu = None;
+                        latex._subscription = None;
+                    }
+                }
+                Err(error) => {
+                    if let Some(latex) = &mut self.work.latex {
+                        latex.relative_path = relative_path;
+                        latex.editor = None;
+                        latex.image_preview = None;
+                        latex.open_error = Some(error);
+                        latex.binary_file = false;
+                        latex.selection_menu = None;
+                        latex._subscription = None;
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         if !crate::project_fs::is_text_editable(&relative_path) {
             match crate::project_fs::read_project_file(&root_path, &relative_path) {
                 Ok(content) => {
@@ -772,6 +800,7 @@ impl CowriterApp {
                     if let Some(latex) = &mut self.work.latex {
                         latex.relative_path = relative_path;
                         latex.editor = Some(editor);
+                        latex.image_preview = None;
                         latex.open_error = None;
                         latex.binary_file = false;
                         latex.selection_menu = None;
@@ -783,6 +812,7 @@ impl CowriterApp {
                     if let Some(latex) = &mut self.work.latex {
                         latex.relative_path = relative_path;
                         latex.editor = None;
+                        latex.image_preview = None;
                         latex.open_error = Some(error);
                         latex.binary_file = binary;
                         latex.selection_menu = None;
@@ -812,6 +842,7 @@ impl CowriterApp {
                     }
                     latex.relative_path = relative_path;
                     latex.editor = Some(editor);
+                    latex.image_preview = None;
                     latex.open_error = None;
                     latex.binary_file = false;
                     latex.selection_menu = None;
@@ -823,6 +854,7 @@ impl CowriterApp {
                 if let Some(latex) = &mut self.work.latex {
                     latex.relative_path = relative_path;
                     latex.editor = None;
+                    latex.image_preview = None;
                     latex.open_error = Some(error);
                     latex.binary_file = binary;
                     latex.selection_menu = None;
@@ -845,6 +877,7 @@ impl CowriterApp {
             latex._save_timer = None;
             latex.relative_path.clear();
             latex.editor = None;
+            latex.image_preview = None;
             latex.open_error = None;
             latex.selection_menu = None;
             if let Ok(Some(main)) = crate::project_fs::find_main_latex_file(&root) {
@@ -986,7 +1019,6 @@ impl CowriterApp {
                             &bib_sources,
                         ) {
                             Some(crate::latex::bib::ResolvedCitation::Document { document_id, page }) => {
-                                self.sidebar.mode = crate::app::SidebarMode::Tabs;
                                 self.open_source(document_id, page, window, cx);
                             }
                             Some(crate::latex::bib::ResolvedCitation::BibEntry { relative_path, offset }) => {
@@ -1853,6 +1885,35 @@ impl CowriterApp {
             let toolbar = self.render_latex_toolbar(latex_editor.as_ref(), &palette, window, cx);
             let body: AnyElement = if let Some(editor) = latex_editor {
                 editor.into_any_element()
+            } else if let Some(img_path) = self.work.latex.as_ref().and_then(|l| l.image_preview.clone()) {
+                let rel = self.work.latex.as_ref().map(|l| l.relative_path.clone()).unwrap_or_default();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(r(12.))
+                    .p(r(24.))
+                    .child(
+                        gpui_kit::img(img_path)
+                            .flex_1()
+                            .min_h_0()
+                            .max_w_full()
+                            .max_h_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain)
+                            .rounded(r(8.)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(mono_font(cx))
+                            .text_size(r(12.))
+                            .text_color(palette.text_3)
+                            .child(rel),
+                    )
+                    .into_any_element()
             } else if let Some(err) = self.work.latex.as_ref().and_then(|l| l.open_error.clone()) {
                 let rel = self.work.latex.as_ref().map(|l| l.relative_path.clone()).unwrap_or_default();
                 let binary = self.work.latex.as_ref().is_some_and(|l| l.binary_file);
@@ -1888,7 +1949,7 @@ impl CowriterApp {
                     .justify_center()
                     .text_size(r(13.))
                     .text_color(palette.text_3)
-                    .child("Select a file from the Files sidebar to edit.")
+                    .child("Select a file from the Manuscript sidebar to edit.")
                     .into_any_element()
             };
             let scale = window.rem_size() / px(16.);
@@ -1955,6 +2016,11 @@ impl CowriterApp {
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .rounded(r(10.))
+                        .border_1()
+                        .border_color(palette.border_soft)
+                        .bg(palette.bg)
+                        .overflow_hidden()
                         .child(bounds_probe(self.work.editor_pane_bounds.clone()))
                         .child(toolbar)
                         .child(body),
@@ -1988,6 +2054,11 @@ impl CowriterApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .rounded(r(10.))
+                    .border_1()
+                    .border_color(palette.border_soft)
+                    .bg(palette.bg)
+                    .overflow_hidden()
                     .child(bounds_probe(self.work.editor_pane_bounds.clone()))
                     .child(self.render_draft_toolbar(&editor, window, cx))
                     .child(editor.clone()),
@@ -2184,7 +2255,6 @@ impl CowriterApp {
             || self.settings.is_some()
             || self.new_project.is_some()
             || self.confirm.is_some()
-            || self.sidebar.creating.is_some()
         {
             return false;
         }
@@ -2609,7 +2679,6 @@ impl CowriterApp {
             || self.settings.is_some()
             || self.new_project.is_some()
             || self.confirm.is_some()
-            || self.sidebar.creating.is_some()
         {
             return false;
         }
@@ -4770,8 +4839,6 @@ impl CowriterApp {
             .flex()
             .flex_col()
             .min_h_0()
-            .border_l_1()
-            .border_color(palette.border_soft)
             .bg(palette.sidebar)
             .child(
                 div()

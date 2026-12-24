@@ -22,7 +22,7 @@ pub const RADIUS_MD: f32 = 8.;
 pub const RADIUS_LG: f32 = 12.;
 pub const RADIUS_CARD: f32 = 14.;
 
-pub const HEADER_HEIGHT: f32 = 48.;
+pub const HEADER_HEIGHT: f32 = 34.;
 pub const SIDEBAR_WIDTH: f32 = 248.;
 pub const SIDEBAR_RAIL_WIDTH: f32 = 56.;
 /// Below this window width the sidebar collapses on its own.

@@ -266,6 +266,422 @@ pub fn is_tex_file(relative_path: &str) -> bool {
     is_tex(relative_path)
 }
 
+pub fn is_image_file(relative_path: &str) -> bool {
+    is_raster_image(Path::new(relative_path))
+}
+
+pub fn resolve_project_image_path(root: &str, relative_path: &str) -> Result<PathBuf, String> {
+    if !is_image_file(relative_path) {
+        return Err(format!("'{relative_path}' is not a supported image file."));
+    }
+    let root_dir = project_directory(root)?;
+    let full = resolve_existing(&root_dir, relative_path)?;
+    let meta = fs::metadata(&full).map_err(|error| format!("Could not inspect '{relative_path}': {error}"))?;
+    if !meta.is_file() {
+        return Err(format!("'{relative_path}' is not a file."));
+    }
+    Ok(full)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ManuscriptGroupKind {
+    Overview,
+    Chapters,
+    IndicesAndAnnexes,
+    Images,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManuscriptFile {
+    pub relative_path: String,
+    pub display_name: String,
+    pub is_image: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManuscriptGroups {
+    pub overview: Vec<ManuscriptFile>,
+    pub chapters: Vec<ManuscriptFile>,
+    pub indices_and_annexes: Vec<ManuscriptFile>,
+    pub images: Vec<ManuscriptFile>,
+    pub other: Vec<ManuscriptFile>,
+}
+
+impl ManuscriptGroups {
+    pub fn group_for_path(&self, relative_path: &str) -> Option<ManuscriptGroupKind> {
+        if self.overview.iter().any(|f| f.relative_path == relative_path) {
+            Some(ManuscriptGroupKind::Overview)
+        } else if self.chapters.iter().any(|f| f.relative_path == relative_path) {
+            Some(ManuscriptGroupKind::Chapters)
+        } else if self.indices_and_annexes.iter().any(|f| f.relative_path == relative_path) {
+            Some(ManuscriptGroupKind::IndicesAndAnnexes)
+        } else if self.images.iter().any(|f| f.relative_path == relative_path) {
+            Some(ManuscriptGroupKind::Images)
+        } else if self.other.iter().any(|f| f.relative_path == relative_path) {
+            Some(ManuscriptGroupKind::Other)
+        } else {
+            None
+        }
+    }
+}
+
+fn fold_ascii_lower(s: &str) -> String {
+    s.chars()
+        .flat_map(|ch| match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => ['a'].into_iter(),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => ['e'].into_iter(),
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => ['i'].into_iter(),
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => ['o'].into_iter(),
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => ['u'].into_iter(),
+            'ç' | 'Ç' => ['c'].into_iter(),
+            'ñ' | 'Ñ' => ['n'].into_iter(),
+            other => [other.to_ascii_lowercase()].into_iter(),
+        })
+        .collect()
+}
+
+fn tokens_of_tex_path(relative_path: &str) -> (String, Vec<String>) {
+    let without_ext = Path::new(relative_path).with_extension("").to_string_lossy().replace('\\', "/");
+    let folded = fold_ascii_lower(&without_ext);
+    let tokens =
+        folded.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_owned).collect();
+    (folded, tokens)
+}
+
+fn matches_any_keyword(folded: &str, tokens: &[String], exact: &[&str], prefixes: &[&str]) -> bool {
+    tokens.iter().any(|tok| exact.contains(&tok.as_str()) || prefixes.iter().any(|p| tok.starts_with(p)))
+        || prefixes.iter().any(|p| p.len() >= 6 && folded.contains(p))
+}
+
+fn collect_include_order(
+    root: &str,
+    rel: &str,
+    depth: usize,
+    visited: &mut std::collections::HashSet<String>,
+    order: &mut std::collections::HashMap<String, usize>,
+) {
+    if depth > 6 || !visited.insert(rel.to_owned()) {
+        return;
+    }
+    let next_idx = order.len();
+    order.entry(rel.to_owned()).or_insert(next_idx);
+    let Ok(source) = read_project_file(root, rel) else {
+        return;
+    };
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'%' {
+            in_comment = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            let start = i + 1;
+            if start < bytes.len() && bytes[start].is_ascii_alphabetic() {
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+                    end += 1;
+                }
+                let cmd = &source[start..end];
+                if cmd == "input" || cmd == "include" {
+                    let mut p = end;
+                    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if p < bytes.len() && bytes[p] == b'{' {
+                        let mut q = p + 1;
+                        while q < bytes.len() && bytes[q] != b'}' {
+                            q += 1;
+                        }
+                        if q < bytes.len() {
+                            let target = source[p + 1..q].trim();
+                            if let Some(resolved) = resolve_included_tex(root, rel, target) {
+                                collect_include_order(root, &resolved, depth + 1, visited, order);
+                            }
+                            i = q + 1;
+                            continue;
+                        }
+                    }
+                }
+                i = end;
+                continue;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn file_has_section_cmd(root: &str, rel: &str) -> bool {
+    let Ok(source) = read_project_file(root, rel) else {
+        return false;
+    };
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'%' {
+            in_comment = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            let start = i + 1;
+            if start < bytes.len() && bytes[start].is_ascii_alphabetic() {
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+                    end += 1;
+                }
+                let cmd = &source[start..end];
+                if matches!(cmd, "chapter" | "section") {
+                    return true;
+                }
+                i = end;
+                continue;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn collect_manuscript_nodes(nodes: &[FileTreeNode], out: &mut Vec<(String, String)>) {
+    for node in nodes {
+        if node.kind == EntryKind::Directory {
+            collect_manuscript_nodes(&node.children, out);
+        } else if is_tex_file(&node.relative_path) || is_image_file(&node.relative_path) {
+            out.push((node.relative_path.clone(), node.name.clone()));
+        }
+    }
+}
+
+pub fn group_manuscript_files(root: &str, tree: &[FileTreeNode]) -> ManuscriptGroups {
+    const INDICES_EXACT: &[&str] = &[
+        "anexo",
+        "anexos",
+        "annex",
+        "annexes",
+        "apendice",
+        "apendices",
+        "appendix",
+        "appendices",
+        "indice",
+        "indices",
+        "index",
+        "glossario",
+        "glossary",
+        "acronimo",
+        "acronimos",
+        "acronym",
+        "acronyms",
+        "siglas",
+        "abrev",
+        "abreviatura",
+        "lista",
+        "listas",
+        "lof",
+        "lot",
+        "toc",
+        "nomenclatura",
+        "simbolos",
+        "symbols",
+    ];
+    const INDICES_PREFIX: &[&str] = &[
+        "anexo",
+        "annex",
+        "apendice",
+        "appendix",
+        "indice",
+        "glossari",
+        "glossar",
+        "acronim",
+        "acronym",
+        "abreviat",
+        "nomenclat",
+        "simbol",
+    ];
+    const OVERVIEW_EXACT: &[&str] = &[
+        "intro",
+        "introducao",
+        "introduction",
+        "conclus",
+        "conclusao",
+        "conclusion",
+        "resumo",
+        "abstract",
+        "capa",
+        "cover",
+        "rosto",
+        "folha",
+        "agradec",
+        "acknowledg",
+        "dedicat",
+        "epigraf",
+        "prefacio",
+        "preface",
+        "sumario",
+        "frontmatter",
+        "front",
+        "backmatter",
+        "titlepage",
+        "titulo",
+        "palavras",
+        "keywords",
+        "declaracao",
+        "declaration",
+        "jurado",
+        "jury",
+        "resumen",
+    ];
+    const OVERVIEW_PREFIX: &[&str] = &[
+        "introduc",
+        "introduct",
+        "conclus",
+        "agradec",
+        "acknowledg",
+        "dedicat",
+        "epigraf",
+        "prefac",
+        "frontmatter",
+        "backmatter",
+        "titlepage",
+        "declarac",
+        "declarat",
+    ];
+    const CHAPTER_EXACT: &[&str] = &[
+        "cap",
+        "chap",
+        "chapter",
+        "chapters",
+        "capitulo",
+        "capitulos",
+        "sec",
+        "section",
+        "sections",
+        "secao",
+        "secoes",
+        "parte",
+        "part",
+        "body",
+        "conteudo",
+        "content",
+        "desenvolvimento",
+        "metodologia",
+        "methodology",
+        "resultados",
+        "results",
+        "discussao",
+        "discussion",
+        "avaliacao",
+        "evaluation",
+        "implementacao",
+        "implementation",
+        "arquitetura",
+        "architecture",
+        "trabalho",
+        "estado",
+        "background",
+        "related",
+        "enquadramento",
+        "contextualizacao",
+        "analise",
+        "estudo",
+        "design",
+        "proposta",
+        "sistema",
+        "experiencias",
+        "experiments",
+    ];
+    const CHAPTER_PREFIX: &[&str] = &[
+        "chapter",
+        "capitul",
+        "section",
+        "desenvolv",
+        "metodolog",
+        "resultad",
+        "discuss",
+        "avaliac",
+        "evaluat",
+        "implement",
+        "arquitet",
+        "architect",
+        "enquadr",
+        "contextualiz",
+        "experienc",
+        "experiment",
+    ];
+
+    let mut entries = Vec::new();
+    collect_manuscript_nodes(tree, &mut entries);
+    let main_file = find_main_latex_file(root).ok().flatten();
+    let mut visited = std::collections::HashSet::new();
+    let mut include_order = std::collections::HashMap::new();
+    if let Some(main_rel) = main_file.as_deref() {
+        collect_include_order(root, main_rel, 0, &mut visited, &mut include_order);
+    }
+
+    let mut groups = ManuscriptGroups::default();
+    for (rel, name) in entries {
+        if is_image_file(&rel) {
+            groups.images.push(ManuscriptFile { relative_path: rel, display_name: name, is_image: true });
+            continue;
+        }
+        let item = ManuscriptFile { relative_path: rel.clone(), display_name: name, is_image: false };
+        if main_file.as_deref() == Some(rel.as_str()) {
+            groups.other.push(item);
+            continue;
+        }
+        let (folded, tokens) = tokens_of_tex_path(&rel);
+        if matches_any_keyword(&folded, &tokens, INDICES_EXACT, INDICES_PREFIX) {
+            groups.indices_and_annexes.push(item);
+        } else if matches_any_keyword(&folded, &tokens, OVERVIEW_EXACT, OVERVIEW_PREFIX) {
+            groups.overview.push(item);
+        } else if matches_any_keyword(&folded, &tokens, CHAPTER_EXACT, CHAPTER_PREFIX)
+            || (include_order.contains_key(&rel) && file_has_section_cmd(root, &rel))
+        {
+            groups.chapters.push(item);
+        } else {
+            groups.other.push(item);
+        }
+    }
+
+    let sort_tex = |list: &mut Vec<ManuscriptFile>| {
+        list.sort_by(|a, b| {
+            let oa = include_order.get(&a.relative_path).copied().unwrap_or(usize::MAX);
+            let ob = include_order.get(&b.relative_path).copied().unwrap_or(usize::MAX);
+            oa.cmp(&ob).then_with(|| a.relative_path.to_lowercase().cmp(&b.relative_path.to_lowercase()))
+        });
+    };
+    sort_tex(&mut groups.overview);
+    sort_tex(&mut groups.chapters);
+    sort_tex(&mut groups.indices_and_annexes);
+    sort_tex(&mut groups.other);
+    groups.images.sort_by_key(|a| a.relative_path.to_lowercase());
+    groups
+}
+
 pub fn is_text_editable(relative_path: &str) -> bool {
     Path::new(relative_path)
         .extension()
@@ -1020,6 +1436,57 @@ mod tests {
         assert_eq!(find_label_in_source(src, "sec:intro"), Some(expected));
         assert_eq!(find_label_in_source("% \\label{sec:intro}\n", "sec:intro"), None);
         assert_eq!(find_label_in_project(path, "sec:intro"), Some(("main.tex".into(), 36)));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn groups_manuscript_tex_and_images_and_hides_aux_files() {
+        let root = std::env::temp_dir().join(format!("cowriter-fs-group-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("chapters")).unwrap();
+        fs::create_dir_all(root.join("figs")).unwrap();
+        fs::write(
+            root.join("main.tex"),
+            "\\documentclass{report}\n\\begin{document}\n\\input{resumo}\n\\input{chapters/b_custom}\n\\input{chapters/a_cap}\n\\input{conclusao}\n\\input{anexo_a}\n\\end{document}\n",
+        )
+        .unwrap();
+        fs::write(root.join("resumo.tex"), "Resumo").unwrap();
+        fs::write(root.join("conclusao.tex"), "Conclusao").unwrap();
+        fs::write(root.join("chapters/b_custom.tex"), "\\chapter{First}").unwrap();
+        fs::write(root.join("chapters/a_cap.tex"), "\\chapter{Second}").unwrap();
+        fs::write(root.join("anexo_a.tex"), "Anexo").unwrap();
+        fs::write(root.join("notes.tex"), "Notes").unwrap();
+        fs::write(root.join("style.sty"), "").unwrap();
+        fs::write(root.join("refs.bib"), "").unwrap();
+        fs::write(root.join("main.aux"), "").unwrap();
+        fs::write(root.join("figs/plot.png"), [137u8, 80, 78, 71]).unwrap();
+
+        let path = root.to_str().unwrap();
+        let tree = list_project_tree(path).unwrap();
+        let groups = group_manuscript_files(path, &tree);
+
+        assert_eq!(
+            groups.overview.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(),
+            vec!["resumo.tex", "conclusao.tex"]
+        );
+        assert_eq!(
+            groups.chapters.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(),
+            vec!["chapters/b_custom.tex", "chapters/a_cap.tex"]
+        );
+        assert_eq!(
+            groups.indices_and_annexes.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(),
+            vec!["anexo_a.tex"]
+        );
+        assert_eq!(groups.images.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(), vec!["figs/plot.png"]);
+        assert_eq!(
+            groups.other.iter().map(|f| f.relative_path.as_str()).collect::<Vec<_>>(),
+            vec!["main.tex", "notes.tex"]
+        );
+        assert_eq!(groups.group_for_path("chapters/a_cap.tex"), Some(ManuscriptGroupKind::Chapters));
+        assert_eq!(groups.group_for_path("style.sty"), None);
+        assert!(resolve_project_image_path(path, "figs/plot.png").is_ok());
+        assert!(resolve_project_image_path(path, "main.tex").is_err());
 
         fs::remove_dir_all(root).unwrap();
     }

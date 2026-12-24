@@ -2,21 +2,19 @@
 //! switcher and its menu, the tabs with live status, the chat model, and
 //! Settings, Help and the collapse toggle. Collapsed it is a 56px icon rail.
 
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 
-use crate::app::{CowriterApp, SidebarMode};
+use crate::app::CowriterApp;
 use crate::format::{MOD_KEY, display_path};
-use crate::project_fs::{EntryKind, FileTreeNode};
-use crate::theme::{Palette, PaletteExt, RADIUS_MD, RADIUS_SM, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH, WORDMARK_FONT};
+use crate::project_fs::{ManuscriptFile, ManuscriptGroupKind};
+use crate::theme::{Palette, PaletteExt, RADIUS_MD, RADIUS_SM, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::ui::FocusRing as _;
 use crate::ui::window_frame::on_drag_press;
 use crate::ui::{StatusTone, Tip, fade, icon, mix, r, shortcut, status_glyph};
-use crate::views::instructions::ConfirmKind;
 use crate::views::project_views::{ProjectView, TabTone};
 
 const RECENT_LIMIT: usize = 6;
@@ -29,52 +27,14 @@ impl CowriterApp {
         let icon_size = if collapsed { 18. } else { 16. };
         let path = project.path.as_deref().map(display_path);
 
-        // Brand: returns to all projects.
-        let brand = div()
-            .h(r(48.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(r(8.))
-            .when(collapsed, |this| this.justify_center())
-            .on_mouse_down(MouseButton::Left, on_drag_press)
-            .child(
-                div()
-                    .id("sidebar-brand")
-                    .h(r(38.))
-                    .flex()
-                    .items_center()
-                    .gap(r(7.))
-                    .rounded(r(RADIUS_MD))
-                    .when(collapsed, |this| this.w(r(38.)).justify_center())
-                    .when(!collapsed, |this| this.pl(r(6.)).pr(r(10.)))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(palette.hover))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .tooltip(Tip::text("All projects").build())
-                    .focus_ring()
-                    .on_click(cx.listener(|this, _, _, cx| this.show_all_projects(cx)))
-                    .child(icon("quill-mark").size(if collapsed { 26. } else { 22. }).color(palette.accent))
-                    .when(!collapsed, |this| {
-                        this.child(
-                            div()
-                                .font_family(WORDMARK_FONT)
-                                .text_size(r(24.))
-                                .line_height(r(24.))
-                                .text_color(palette.wordmark)
-                                .truncate()
-                                .child("Cowriter"),
-                        )
-                    }),
-            );
-
-        // The project switcher, with its menu.
         let switcher_open = self.sidebar.switcher_open;
         let mut switcher = div()
             .id("project-switcher")
             .relative()
+            .h(r(34.))
             .flex()
             .items_center()
+            .gap(r(7.))
             .rounded(r(RADIUS_MD))
             .cursor_pointer()
             .text_color(if collapsed { palette.text_2 } else { palette.text_3 })
@@ -84,6 +44,7 @@ impl CowriterApp {
                     .child(menu_bounds_probe(self.menu_trigger_bounds.clone()))
             })
             .hover(move |style| style.bg(palette.hover).text_color(palette.text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar.switcher_open = !this.sidebar.switcher_open;
@@ -91,7 +52,7 @@ impl CowriterApp {
                 cx.notify();
             }));
         if !switcher_open {
-            let tip = if collapsed {
+            let tip = {
                 let tip = Tip::default().title(project.title.clone());
                 if project.path_missing {
                     tip.warning("Folder not found")
@@ -101,98 +62,117 @@ impl CowriterApp {
                         None => tip,
                     }
                 }
-            } else {
-                Tip::text("Switch project")
             };
             switcher = switcher.tooltip(tip.build());
         }
         let switcher = if collapsed {
-            switcher.size(r(38.)).justify_center().child(
+            switcher.size(r(36.)).justify_center().child(
                 div()
                     .relative()
-                    .child(icon("projects").size(18.))
+                    .child(icon("quill-mark").size(22.).color(palette.accent))
                     .when(project.path_missing, |this| this.child(status_dot(palette.status_warning, &palette))),
             )
         } else {
             switcher
-                .w_full()
-                .h(r(48.))
-                .gap(r(8.))
-                .pl(r(10.))
+                .max_w_full()
+                .pl(r(6.))
                 .pr(r(8.))
                 .child(
                     div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(r(2.))
-                        .child(
-                            div()
-                                .text_color(palette.text)
-                                .text_size(r(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(r(17.5))
-                                .truncate()
-                                .child(project.title.clone()),
-                        )
-                        .when(project.path_missing, |this| {
-                            this.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(r(5.))
-                                    .text_color(palette.status_warning)
-                                    .text_size(r(12.))
-                                    .child(status_glyph(StatusTone::Warning, 13., palette.status_warning))
-                                    .child("Folder not found"),
-                            )
-                        })
-                        .when_some(path.clone().filter(|_| !project.path_missing), |this, path| {
-                            this.child(div().text_color(palette.text_3).text_size(r(12.)).truncate().child(path))
-                        }),
+                        .relative()
+                        .flex_none()
+                        .child(icon("quill-mark").size(19.).color(palette.accent))
+                        .when(project.path_missing, |this| this.child(status_dot(palette.status_warning, &palette))),
                 )
-                .child(icon("chevron-up-down").size(14.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(palette.text)
+                        .text_size(r(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(project.title.clone()),
+                )
+                .child(div().flex_none().text_size(r(10.)).text_color(palette.text_3).child("▾"))
         };
         let switcher_menu = switcher_open.then(|| self.render_switcher_menu(collapsed, path.clone(), cx));
-        let project_row = div()
-            .h(r(60.))
+        let header_row = div()
+            .h(r(44.))
             .flex_none()
             .flex()
             .items_center()
             .px(r(8.))
-            .border_b_1()
-            .border_color(palette.border_soft)
             .when(collapsed, |this| this.justify_center())
+            .on_mouse_down(MouseButton::Left, on_drag_press)
             .child(div().relative().when(!collapsed, |this| this.w_full()).child(switcher).children(switcher_menu));
 
         let is_latex = self.sidebar.is_latex_project;
-        let show_files = is_latex && self.sidebar.mode == SidebarMode::Files && !collapsed;
-        let mode_selector = is_latex.then(|| self.render_sidebar_mode_selector(collapsed, &palette, cx));
-        let main_area = if show_files {
-            self.render_file_tree(&palette, cx)
-        } else {
-            div()
-                .id("sidebar-tabs")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(r(2.))
-                        .py(r(10.))
-                        .px(r(8.))
-                        .when(collapsed, |this| this.items_center())
-                        .children(ProjectView::ALL.map(|view| self.render_tab(view, collapsed, icon_size, cx))),
-                )
-                .into_any_element()
-        };
+        let main_area =
+            if collapsed {
+                div()
+                    .id("sidebar-tabs")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(r(2.))
+                            .py(r(8.))
+                            .px(r(8.))
+                            .children(ProjectView::ALL.map(|view| self.render_tab(view, true, icon_size, cx))),
+                    )
+                    .into_any_element()
+            } else {
+                let ws_open = self.sidebar.workspace_open;
+                let ws_header = div()
+                    .id("sidebar-sec-workspace")
+                    .px(r(10.))
+                    .pt(r(6.))
+                    .pb(r(4.))
+                    .flex()
+                    .items_center()
+                    .gap(r(5.))
+                    .text_size(r(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_3)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(palette.text_2))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar.workspace_open = !this.sidebar.workspace_open;
+                        cx.notify();
+                    }))
+                    .child("Workspace")
+                    .child(div().text_size(r(9.)).child(if ws_open { "▾" } else { "▸" }));
+                let manuscript_section = is_latex.then(|| self.render_manuscript_section(&palette, cx));
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .px(r(8.))
+                            .pb(r(12.))
+                            .child(ws_header)
+                            .when(ws_open, |this| {
+                                this.child(
+                                    div().flex().flex_col().gap(r(1.)).children(
+                                        ProjectView::ALL.map(|view| self.render_tab(view, false, icon_size, cx)),
+                                    ),
+                                )
+                            })
+                            .children(manuscript_section),
+                    )
+                    .into_any_element()
+            };
 
         let foot = self.render_sidebar_foot(collapsed, icon_size, cx);
 
-        // The width eases between rail and full width (`transition: width 160ms`); the content switches at once.
         let (from, to) =
             if collapsed { (SIDEBAR_WIDTH, SIDEBAR_RAIL_WIDTH) } else { (SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH) };
         let progress = self
@@ -214,331 +194,171 @@ impl CowriterApp {
             .flex_none()
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(palette.border_soft)
             .bg(palette.sidebar)
-            .child(brand)
-            .child(project_row)
-            .children(mode_selector)
+            .child(header_row)
             .child(main_area)
             .child(foot)
             .into_any_element()
     }
 
-    fn render_sidebar_mode_selector(&self, collapsed: bool, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_manuscript_section(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let palette = *palette;
-        if collapsed {
-            return div()
-                .flex_none()
-                .flex()
-                .justify_center()
-                .pt(r(8.))
-                .child(
-                    div()
-                        .id("sidebar-files-rail")
-                        .size(r(38.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(r(RADIUS_MD))
-                        .cursor_pointer()
-                        .text_color(if self.sidebar.mode == SidebarMode::Files {
-                            palette.accent
-                        } else {
-                            palette.text_2
-                        })
-                        .hover(move |s| s.bg(palette.hover).text_color(palette.text))
-                        .tooltip(Tip::text("Project files").build())
-                        .focus_ring()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar.mode = SidebarMode::Files;
-                            this.toggle_sidebar(window, cx);
-                        }))
-                        .child(icon("folder").size(18.)),
-                )
-                .into_any_element();
-        }
-        let segment = |id: &'static str, label: &'static str, mode: SidebarMode| {
-            let active = self.sidebar.mode == mode;
-            div()
-                .id(id)
-                .flex_1()
-                .h(r(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(r(RADIUS_SM))
-                .text_size(r(12.))
-                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .cursor_pointer()
-                .map(|this| {
-                    if active {
-                        this.bg(palette.elevated).border_1().border_color(palette.border_soft).text_color(palette.text)
-                    } else {
-                        this.text_color(palette.text_2).hover(move |s| s.text_color(palette.text))
-                    }
-                })
-                .focus_ring()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.sidebar.mode != mode {
-                        this.sidebar.mode = mode;
-                        this.sidebar.creating = None;
-                        cx.notify();
-                    }
-                }))
-                .child(label)
-        };
-        div()
-            .flex_none()
-            .px(r(8.))
-            .pt(r(8.))
-            .pb(r(2.))
-            .child(
-                div()
-                    .w_full()
-                    .p(r(2.))
-                    .flex()
-                    .gap(r(2.))
-                    .rounded(r(RADIUS_MD))
-                    .border_1()
-                    .border_color(palette.border_soft)
-                    .bg(palette.bg)
-                    .child(segment("sidebar-mode-tabs", "Tabs", SidebarMode::Tabs))
-                    .child(segment("sidebar-mode-files", "Files", SidebarMode::Files)),
-            )
-            .into_any_element()
-    }
-
-    fn render_file_tree(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let palette = *palette;
-        let action_btn = |id: &'static str, glyph: &'static str, tip: &'static str| {
-            div()
-                .id(id)
-                .size(r(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(r(RADIUS_SM))
-                .text_color(palette.text_3)
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover).text_color(palette.text))
-                .tooltip(Tip::text(tip).build())
-                .focus_ring()
-                .child(icon(glyph).size(14.))
-        };
+        let ms_open = self.sidebar.manuscript_open;
         let header = div()
-            .flex_none()
+            .id("sidebar-sec-manuscript")
+            .mt(r(12.))
+            .px(r(10.))
+            .pt(r(6.))
+            .pb(r(4.))
             .flex()
             .items_center()
-            .justify_between()
-            .px(r(12.))
-            .pt(r(10.))
-            .pb(r(6.))
-            .child(div().text_size(r(10.5)).font_weight(FontWeight::BOLD).text_color(palette.text_3).child("FILES"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(r(2.))
-                    .child(action_btn("tree-new-file", "plus", "New file").on_click(cx.listener(
-                        |this, _, window, cx| this.start_sidebar_create(EntryKind::File, String::new(), window, cx),
-                    )))
-                    .child(action_btn("tree-new-folder", "folder-plus", "New folder").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.start_sidebar_create(EntryKind::Directory, String::new(), window, cx)
-                        },
-                    )))
-                    .child(
-                        action_btn("tree-refresh", "refresh", "Refresh files")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_project_files(cx))),
-                    ),
-            );
-        let create_row = self.sidebar.creating.as_ref().map(|creating| {
-            let glyph = if creating.kind == EntryKind::Directory { "folder" } else { "file" };
-            div()
-                .px(r(8.))
-                .pb(r(6.))
+            .gap(r(5.))
+            .text_size(r(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.text_3)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(palette.text_2))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sidebar.manuscript_open = !this.sidebar.manuscript_open;
+                cx.notify();
+            }))
+            .child("Manuscript")
+            .child(div().text_size(r(9.)).child(if ms_open { "▾" } else { "▸" }));
+        if !ms_open {
+            return div().flex().flex_col().child(header).into_any_element();
+        }
+        if let Some(error) = &self.sidebar.file_tree_error {
+            return div()
                 .flex()
-                .items_center()
-                .gap(r(6.))
-                .child(icon(glyph).size(14.).color(palette.text_3))
-                .child(div().flex_1().min_w_0().child(Input::new(&creating.input).text_size(r(12.))))
-        });
+                .flex_col()
+                .child(header)
+                .child(div().px(r(10.)).py(r(6.)).text_size(r(12.)).text_color(palette.danger).child(error.clone()))
+                .into_any_element();
+        }
+        let groups = &self.sidebar.manuscript_groups;
+        let specs: [(ManuscriptGroupKind, &'static str, &'static str, &[ManuscriptFile]); 5] = [
+            (ManuscriptGroupKind::Overview, "Overview", "file", &groups.overview),
+            (ManuscriptGroupKind::Chapters, "Chapters", "notebook", &groups.chapters),
+            (ManuscriptGroupKind::IndicesAndAnnexes, "Indices & Annexes", "brief", &groups.indices_and_annexes),
+            (ManuscriptGroupKind::Images, "Images", "appearance", &groups.images),
+            (ManuscriptGroupKind::Other, "Other", "folder", &groups.other),
+        ];
         let active_file = self.active_latex_file().map(str::to_owned);
         let dirty_file = self.dirty_latex_file().map(str::to_owned);
-        let mut rows = Vec::new();
-        self.collect_tree_rows(
-            &self.sidebar.file_tree,
-            0,
-            active_file.as_deref(),
-            dirty_file.as_deref(),
-            &palette,
-            cx,
-            &mut rows,
-        );
-        let body = if let Some(error) = &self.sidebar.file_tree_error {
-            div()
-                .px(r(12.))
-                .py(r(8.))
-                .text_size(r(12.))
-                .text_color(palette.danger)
-                .child(error.clone())
-                .into_any_element()
-        } else if rows.is_empty() {
-            div()
-                .px(r(12.))
-                .py(r(12.))
-                .text_size(r(12.))
-                .text_color(palette.text_3)
-                .child("No files found.")
-                .into_any_element()
-        } else {
-            div().flex().flex_col().gap(r(1.)).px(r(6.)).pb(r(12.)).children(rows).into_any_element()
-        };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(header)
-            .children(create_row)
-            .child(div().id("sidebar-file-tree").flex_1().min_h_0().overflow_y_scroll().child(body))
-            .into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn collect_tree_rows(
-        &self,
-        nodes: &[FileTreeNode],
-        depth: usize,
-        active_file: Option<&str>,
-        dirty_file: Option<&str>,
-        palette: &Palette,
-        cx: &mut Context<Self>,
-        out: &mut Vec<AnyElement>,
-    ) {
-        let palette = *palette;
-        for node in nodes {
-            let rel = node.relative_path.clone();
-            let indent = (depth as f32) * 14. + 8.;
-            if node.kind == EntryKind::Directory {
-                let expanded = self.sidebar.expanded_dirs.contains(&rel);
-                let rel_toggle = rel.clone();
-                let rel_del = rel.clone();
-                let row = div()
-                    .id(ElementId::Name(format!("tree-dir-{rel}").into()))
-                    .group("tree-row")
-                    .w_full()
-                    .h(r(28.))
-                    .pl(r(indent))
-                    .pr(r(6.))
-                    .flex()
-                    .items_center()
-                    .gap(r(5.))
-                    .rounded(r(RADIUS_SM))
-                    .text_size(r(12.5))
-                    .text_color(palette.text_2)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover).text_color(palette.text))
-                    .focus_ring()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.sidebar.expanded_dirs.remove(&rel_toggle) {
-                            this.sidebar.expanded_dirs.insert(rel_toggle.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        icon(if expanded { "chevron-down" } else { "chevron-right" }).size(12.).color(palette.text_3),
-                    )
-                    .child(icon("folder").size(14.).color(palette.text_3))
-                    .child(div().flex_1().min_w_0().truncate().child(node.name.clone()))
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("tree-del-{rel}").into()))
-                            .size(r(20.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(r(RADIUS_SM))
-                            .opacity(0.)
-                            .group_hover("tree-row", |s| s.opacity(1.))
-                            .text_color(palette.text_3)
-                            .hover(move |s| s.bg(palette.active).text_color(palette.danger))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.confirm = Some(ConfirmKind::DeleteProjectFile(rel_del.clone()));
-                                cx.notify();
-                            }))
-                            .child(icon("close").size(12.)),
-                    );
-                out.push(row.into_any_element());
-                if expanded {
-                    self.collect_tree_rows(&node.children, depth + 1, active_file, dirty_file, &palette, cx, out);
-                }
-            } else {
-                let active = active_file == Some(rel.as_str());
-                let dirty = dirty_file == Some(rel.as_str());
-                let is_tex = crate::project_fs::is_tex_file(&rel);
-                let rel_open = rel.clone();
-                let rel_del = rel.clone();
-                let row = div()
-                    .id(ElementId::Name(format!("tree-file-{rel}").into()))
-                    .group("tree-row")
-                    .w_full()
-                    .h(r(28.))
-                    .pl(r(indent + 16.))
-                    .pr(r(6.))
-                    .flex()
-                    .items_center()
-                    .gap(r(6.))
-                    .rounded(r(RADIUS_SM))
-                    .text_size(r(12.5))
-                    .cursor_pointer()
-                    .map(|this| {
-                        if active {
-                            this.bg(mix(palette.accent, palette.sidebar, 0.13))
-                                .border_1()
-                                .border_color(fade(palette.accent, 0.34))
-                                .text_color(palette.text)
+        let mut group_els = Vec::new();
+        for (kind, label, glyph, files) in specs {
+            if files.is_empty() {
+                continue;
+            }
+            let expanded = self.sidebar.expanded_groups.contains(&kind);
+            let count = files.len();
+            let row = div()
+                .id(ElementId::Name(format!("ms-group-{kind:?}").into()))
+                .w_full()
+                .h(r(30.))
+                .px(r(10.))
+                .flex()
+                .items_center()
+                .gap(r(8.))
+                .rounded(r(RADIUS_SM))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover))
+                .focus_ring()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.sidebar.expanded_groups.remove(&kind) {
+                        this.sidebar.expanded_groups.insert(kind);
+                    }
+                    cx.notify();
+                }))
+                .child(icon(glyph).size(14.5).color(palette.text_2))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(r(5.))
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(r(13.))
                                 .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text)
+                                .child(label),
+                        )
+                        .child(div().flex_none().text_size(r(10.)).text_color(palette.text_3).child(if expanded {
+                            "▾"
                         } else {
-                            this.text_color(palette.text_2).hover(move |s| s.bg(palette.hover).text_color(palette.text))
-                        }
-                    })
-                    .focus_ring()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active_view = ProjectView::Work;
-                        this.open_latex_file(rel_open.clone(), window, cx);
-                    }))
-                    .child(icon("file").size(13.).color(if is_tex { palette.accent } else { palette.text_3 }))
-                    .child(div().flex_1().min_w_0().truncate().child(node.name.clone()))
-                    .when(dirty, |this| {
-                        this.child(div().size(r(7.)).flex_none().rounded_full().bg(palette.status_warning))
-                    })
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("tree-del-{rel}").into()))
-                            .size(r(20.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(r(RADIUS_SM))
-                            .opacity(0.)
-                            .group_hover("tree-row", |s| s.opacity(1.))
-                            .text_color(palette.text_3)
-                            .hover(move |s| s.bg(palette.active).text_color(palette.danger))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.confirm = Some(ConfirmKind::DeleteProjectFile(rel_del.clone()));
-                                cx.notify();
-                            }))
-                            .child(icon("close").size(12.)),
-                    );
-                out.push(row.into_any_element());
+                            "▸"
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(r(5.))
+                        .py(r(1.))
+                        .rounded(r(4.))
+                        .bg(fade(palette.hover, 0.9))
+                        .text_size(r(11.))
+                        .text_color(palette.text_3)
+                        .child(count.to_string()),
+                );
+            group_els.push(row.into_any_element());
+            if expanded {
+                let items = files.iter().map(|file| {
+                    let rel = file.relative_path.clone();
+                    let active = self.active_view == ProjectView::Work && active_file.as_deref() == Some(rel.as_str());
+                    let dirty = dirty_file.as_deref() == Some(rel.as_str());
+                    let rel_open = rel.clone();
+                    div()
+                        .id(ElementId::Name(format!("ms-file-{rel}").into()))
+                        .w_full()
+                        .h(r(28.))
+                        .px(r(8.))
+                        .flex()
+                        .items_center()
+                        .gap(r(6.))
+                        .rounded(r(RADIUS_SM))
+                        .text_size(r(12.5))
+                        .cursor_pointer()
+                        .map(|this| {
+                            if active {
+                                this.bg(mix(palette.accent, palette.sidebar, 0.14))
+                                    .text_color(palette.text)
+                                    .font_weight(FontWeight::MEDIUM)
+                            } else {
+                                this.text_color(palette.text_2)
+                                    .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                            }
+                        })
+                        .tooltip(Tip::text(rel.clone()).build())
+                        .focus_ring()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.active_view = ProjectView::Work;
+                            this.open_latex_file(rel_open.clone(), window, cx);
+                        }))
+                        .child(div().flex_1().min_w_0().truncate().child(file.display_name.clone()))
+                        .when(dirty, |this| {
+                            this.child(div().size(r(7.)).flex_none().rounded_full().bg(palette.status_warning))
+                        })
+                });
+                group_els.push(
+                    div()
+                        .ml(r(17.))
+                        .pl(r(12.))
+                        .border_l_1()
+                        .border_color(palette.border_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(r(1.))
+                        .my(r(2.))
+                        .children(items)
+                        .into_any_element(),
+                );
             }
         }
+        div().flex().flex_col().gap(r(1.)).child(header).children(group_els).into_any_element()
     }
 
     fn render_tab(&self, view: ProjectView, collapsed: bool, icon_size: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -576,18 +396,16 @@ impl CowriterApp {
             .cursor_pointer()
             .map(|this| {
                 if collapsed {
-                    this.size(r(38.)).justify_center()
+                    this.size(r(36.)).justify_center()
                 } else {
-                    this.w_full().h(r(34.)).gap(r(10.)).px(r(10.))
+                    this.w_full().h(r(30.)).gap(r(9.)).px(r(10.))
                 }
             })
             .map(|this| {
                 if active {
-                    this.bg(mix(palette.accent, palette.sidebar, 0.13))
-                        .border_1()
-                        .border_color(fade(palette.accent, 0.34))
+                    this.bg(mix(palette.accent, palette.sidebar, 0.14))
                         .text_color(palette.text)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                 } else {
                     this.text_color(palette.text_2).hover(move |style| style.bg(palette.hover).text_color(palette.text))
                 }
@@ -819,7 +637,7 @@ impl CowriterApp {
             }));
         // Below the switcher, or to the right of the rail.
         let anchor = div().absolute();
-        let anchor = if collapsed { anchor.top_0().left(r(46.)) } else { anchor.top(r(52.)).left_0() };
+        let anchor = if collapsed { anchor.top_0().left(r(46.)) } else { anchor.top(r(40.)).left_0() };
         anchor
             .child(deferred(
                 anchored().snap_to_window_with_margin(px(8.)).child(crate::motion::pop_in("switcher-in", panel)),
