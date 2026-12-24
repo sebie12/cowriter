@@ -2800,11 +2800,7 @@ impl Element for FloatingGutterElement {
         cx: &mut App,
     ) {
         let gutter_w = px(GUTTER_WIDTH_PX * self.scale);
-        let inner_r = (px(RADIUS_PANE * self.scale) - px(1.0)).max(px(0.0));
-        let mut gutter_bg = fill(Bounds::new(bounds.origin, size(gutter_w, bounds.size.height)), self.palette.sidebar);
-        gutter_bg.corner_radii =
-            gpui_kit::Corners { top_left: inner_r, top_right: px(0.0), bottom_right: px(0.0), bottom_left: inner_r };
-        window.paint_quad(gutter_bg);
+        window.paint_quad(fill(Bounds::new(bounds.origin, size(gutter_w, bounds.size.height)), self.palette.sidebar));
         window.paint_quad(fill(
             Bounds::new(
                 point(bounds.origin.x + gutter_w - px(1.0), bounds.origin.y),
@@ -3115,8 +3111,6 @@ impl Render for LatexEditor {
                 .flex()
                 .flex_col()
                 .bg(palette.bg)
-                .rounded_tl(inner_r(RADIUS_PANE))
-                .rounded_bl(inner_r(RADIUS_PANE))
                 .when(round_top > 0.05, |this| this.rounded_tr(inner_r(round_top)))
                 .when(round_bottom > 0.05, |this| this.rounded_br(inner_r(round_bottom)))
                 .overflow_hidden()
@@ -3129,8 +3123,6 @@ impl Render for LatexEditor {
                 .w(px(slide.viewport_width))
                 .h_full()
                 .bg(palette.bg)
-                .rounded_tl(inner_r(RADIUS_PANE))
-                .rounded_bl(inner_r(RADIUS_PANE))
                 .when(sec_top > 0.05, |this| this.rounded_tr(inner_r(sec_top)))
                 .when(sec_bottom > 0.05, |this| this.rounded_br(inner_r(sec_bottom)))
                 .when(sec_is_source, |this| this.border_r_1().border_color(palette.border_soft))
@@ -3173,8 +3165,6 @@ impl Render for LatexEditor {
                 .bg(shell_palette.sidebar)
                 .border_1()
                 .border_color(shell_palette.border_soft)
-                .rounded_tl(r(RADIUS_PANE))
-                .rounded_bl(r(RADIUS_PANE))
                 .when(outer_tr > 0.05, |this| this.rounded_tr(r(outer_tr)))
                 .when(outer_br > 0.05, |this| this.rounded_br(r(outer_br)))
                 .overflow_hidden()
@@ -3201,8 +3191,6 @@ impl Render for LatexEditor {
             .bg(palette.bg)
             .border_1()
             .border_color(shell_palette.border_soft)
-            .rounded_tl(r(RADIUS_PANE))
-            .rounded_bl(r(RADIUS_PANE))
             .when(round_top > 0.05, |this| this.rounded_tr(r(round_top)))
             .when(round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
             .overflow_hidden()
