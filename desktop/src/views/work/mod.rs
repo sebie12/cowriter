@@ -351,6 +351,7 @@ pub struct WorkState {
     section_level_scrolls: [ScrollHandle; 3],
     selection_kbd_active: bool,
     selection_kbd_mouse_origin: Option<Point<Pixels>>,
+    last_mouse_pos: Option<Point<Pixels>>,
     restore_editor_focus: bool,
     issues: Vec<ProofreadIssue>,
     status: ReviewStatus,
@@ -405,6 +406,7 @@ impl Default for WorkState {
             section_level_scrolls: [ScrollHandle::new(), ScrollHandle::new(), ScrollHandle::new()],
             selection_kbd_active: false,
             selection_kbd_mouse_origin: None,
+            last_mouse_pos: None,
             restore_editor_focus: false,
             issues: Vec::new(),
             status: ReviewStatus::Idle,
@@ -542,6 +544,7 @@ impl CowriterApp {
         self.work.selection_menu_scroll_to_active = false;
         self.work.selection_kbd_active = false;
         self.work.selection_kbd_mouse_origin = None;
+        self.work.last_mouse_pos = None;
         self.work.popup_bounds.set(None);
         self.work.ref_btn_bounds.set(None);
         self.clear_section_bounds();
@@ -2409,10 +2412,23 @@ impl CowriterApp {
         }
     }
 
-    fn is_aiming_at_open_child(&self, cursor: Point<Pixels>, parent_level: usize) -> bool {
+    fn is_aiming_at_open_child(
+        &self,
+        cursor: Point<Pixels>,
+        prev_cursor: Option<Point<Pixels>>,
+        parent_level: usize,
+    ) -> bool {
         let Some(picker) = self.work.section_picker.as_ref() else {
             return false;
         };
+        if picker.level_hovered[parent_level] {
+            return false;
+        }
+        if let Some(prev) = prev_cursor
+            && f32::from(cursor.x) < f32::from(prev.x) - 0.5
+        {
+            return false;
+        }
         let (is_open, anchor, bounds_opt) = match parent_level {
             0 => (picker.level1_open, picker.level1_anchor, self.work.section_level_bounds[0].get()),
             1 => (picker.hovered_l1.is_some(), picker.level2_anchor, self.work.section_level_bounds[1].get()),
@@ -2451,6 +2467,7 @@ impl CowriterApp {
             self.work.selection_kbd_active = false;
             self.work.selection_kbd_mouse_origin = None;
         }
+        let prev_pos = self.work.last_mouse_pos.replace(pos);
         if self.work.section_picker.as_ref().is_some_and(SectionPickerState::is_pushing) {
             return;
         }
@@ -2503,20 +2520,22 @@ impl CowriterApp {
         }
 
         let gap = SECTION_SUBMENU_GAP * (window.rem_size() / px(16.));
-        let in_bridge = matches!(
+        let bridge0 = matches!(
             (popup_b, l1_b),
             (Some(a), Some(b)) if point_in_menu_bridge(pos, a, b, gap)
-        ) || matches!(
+        );
+        let bridge1 = matches!(
             (l1_b, l2_b),
             (Some(a), Some(b)) if point_in_menu_bridge(pos, a, b, gap)
-        ) || matches!(
+        );
+        let bridge2 = matches!(
             (l2_b, l3_b),
             (Some(a), Some(b)) if point_in_menu_bridge(pos, a, b, gap)
         );
 
-        let aim0 = self.is_aiming_at_open_child(pos, 0);
-        let aim1 = self.is_aiming_at_open_child(pos, 1);
-        let aim2 = self.is_aiming_at_open_child(pos, 2);
+        let aim0 = self.is_aiming_at_open_child(pos, prev_pos, 0);
+        let aim1 = self.is_aiming_at_open_child(pos, prev_pos, 1);
+        let aim2 = self.is_aiming_at_open_child(pos, prev_pos, 2);
         let trig0 = self.work.active_trigger_bounds[0].get().is_some_and(|b| point_in_padded_bounds(pos, b, 4.0));
         let trig1 = self.work.active_trigger_bounds[1].get().is_some_and(|b| point_in_padded_bounds(pos, b, 4.0));
 
@@ -2537,11 +2556,8 @@ impl CowriterApp {
             if !picker.opened_by_keyboard {
                 if picker.hovered_l2.is_some()
                     && l3_b.is_some()
-                    && !picker.in_open_grace(2)
                     && !in_l3
-                    && !trig1
-                    && !aim2
-                    && !in_bridge
+                    && (picker.level_hovered[2] || (!picker.in_open_grace(2) && !trig1 && !aim2 && !bridge2))
                 {
                     picker.hovered_l2 = None;
                     picker.level_hovered[2] = false;
@@ -2559,11 +2575,8 @@ impl CowriterApp {
                 if picker.hovered_l1.is_some()
                     && picker.hovered_l2.is_none()
                     && l2_b.is_some()
-                    && !picker.in_open_grace(1)
                     && !in_l2
-                    && !trig0
-                    && !aim1
-                    && !in_bridge
+                    && (picker.level_hovered[1] || (!picker.in_open_grace(1) && !trig0 && !aim1 && !bridge1))
                 {
                     picker.hovered_l1 = None;
                     picker.level_hovered[1] = false;
@@ -2582,11 +2595,12 @@ impl CowriterApp {
                     && picker.level1_open
                     && picker.hovered_l1.is_none()
                     && l1_b.is_some()
-                    && !picker.in_open_grace(0)
                     && !in_l1
-                    && !ref_b.is_some_and(|b| point_in_padded_bounds(pos, b, 3.0))
-                    && !aim0
-                    && !in_bridge
+                    && (picker.level_hovered[0]
+                        || (!picker.in_open_grace(0)
+                            && !ref_b.is_some_and(|b| point_in_padded_bounds(pos, b, 3.0))
+                            && !aim0
+                            && !bridge0))
                 {
                     picker.level1_open = false;
                     picker.level_hovered[0] = false;
@@ -2610,7 +2624,7 @@ impl CowriterApp {
             self.retarget_stack_push(window, cx);
             cx.notify();
         }
-        if in_any || in_bridge || aim0 || aim1 || aim2 {
+        if in_any || bridge0 || bridge1 || bridge2 || aim0 || aim1 || aim2 {
             return;
         }
         if self.work.selection_menu_hovered && !self.work.section_picker.as_ref().is_some_and(|p| p.opened_by_keyboard)
@@ -2806,7 +2820,8 @@ impl CowriterApp {
                                             return;
                                         }
                                         let cursor = window.mouse_position();
-                                        if this.is_aiming_at_open_child(cursor, target_level) {
+                                        if this.is_aiming_at_open_child(cursor, this.work.last_mouse_pos, target_level)
+                                        {
                                             return;
                                         }
                                         let Some(picker) = this.work.section_picker.as_mut() else {
