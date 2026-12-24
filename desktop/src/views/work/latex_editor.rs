@@ -23,7 +23,7 @@ use crate::latex::parser::{
     parse_visual,
 };
 use crate::latex::syntax::{SyntaxToken, TokenKind, tokenize_lines};
-use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_MD, RADIUS_SM, mono_font, visual_serif_font};
+use crate::theme::{Palette, PaletteExt, RADIUS_MD, RADIUS_PANE, RADIUS_SM, mono_font, visual_serif_font};
 use crate::ui::{fade, icon, mix, r};
 
 actions!(
@@ -679,7 +679,7 @@ impl LatexEditor {
             selection_menu_open: false,
             hovering_reference: false,
             ctrl_held: false,
-            scroll_corners: (RADIUS_CONTROL, 0.0),
+            scroll_corners: (RADIUS_PANE, 0.0),
         }
     }
 
@@ -742,7 +742,7 @@ impl LatexEditor {
         let (preview_scroll_y, preview_corners) = span
             .and_then(|(top, bottom)| self.estimate_target_scroll(target_mode, top, bottom))
             .map(|(y, max_y)| (y, super::scroll_edge_corner_radii(y, max_y, true)))
-            .unwrap_or_else(|| ((-f32::from(anchor_scroll_y)).max(0.0), (RADIUS_CONTROL, 0.0)));
+            .unwrap_or_else(|| ((-f32::from(anchor_scroll_y)).max(0.0), (RADIUS_PANE, 0.0)));
         self.clear_selection_menu(cx);
         self.hovering_reference = false;
         let now = Instant::now();
@@ -3245,7 +3245,7 @@ impl LatexEditor {
             .min_h_full()
             .flex()
             .flex_col()
-            .child(div().w_full().h(r(14.)))
+            .child(div().w_full().h(r(50.)))
             .children(rows)
             .child(div().w_full().flex_1().min_h(r(80.)))
             .into_any_element()
@@ -4287,7 +4287,7 @@ impl LatexEditor {
             .min_h_full()
             .flex()
             .flex_col()
-            .child(div().w_full().h(r(24.)))
+            .child(div().w_full().h(r(50.)))
             .children(children)
             .child(div().w_full().flex_1().min_h(r(80.)))
             .into_any_element()

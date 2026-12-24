@@ -19,10 +19,11 @@ pub const WORDMARK_FONT: &str = "Miniver";
 pub const RADIUS_SM: f32 = 5.;
 pub const RADIUS_CONTROL: f32 = 7.;
 pub const RADIUS_MD: f32 = 8.;
+pub const RADIUS_PANE: f32 = 10.;
 pub const RADIUS_LG: f32 = 12.;
 pub const RADIUS_CARD: f32 = 14.;
 
-pub const HEADER_HEIGHT: f32 = 34.;
+pub const HEADER_HEIGHT: f32 = 42.;
 pub const SIDEBAR_WIDTH: f32 = 248.;
 pub const SIDEBAR_RAIL_WIDTH: f32 = 56.;
 /// Below this window width the sidebar collapses on its own.

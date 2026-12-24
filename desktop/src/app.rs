@@ -66,6 +66,19 @@ fn default_expanded_groups() -> std::collections::HashSet<crate::project_fs::Man
     set
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SidebarSectionKey {
+    Workspace,
+    Manuscript,
+    Group(crate::project_fs::ManuscriptGroupKind),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CollapseAnim {
+    pub opening: bool,
+    pub started_at: std::time::Instant,
+}
+
 pub struct SidebarState {
     pub narrow_choice: Option<bool>,
     pub was_narrow: Option<bool>,
@@ -75,6 +88,7 @@ pub struct SidebarState {
     pub workspace_open: bool,
     pub manuscript_open: bool,
     pub expanded_groups: std::collections::HashSet<crate::project_fs::ManuscriptGroupKind>,
+    pub collapse_anims: std::collections::HashMap<SidebarSectionKey, CollapseAnim>,
     pub manuscript_groups: crate::project_fs::ManuscriptGroups,
     pub is_latex_project: bool,
     pub tree_key: Option<(String, Option<String>)>,
@@ -93,6 +107,7 @@ impl Default for SidebarState {
             workspace_open: true,
             manuscript_open: true,
             expanded_groups: default_expanded_groups(),
+            collapse_anims: std::collections::HashMap::new(),
             manuscript_groups: crate::project_fs::ManuscriptGroups::default(),
             is_latex_project: false,
             tree_key: None,
@@ -159,10 +174,7 @@ impl CowriterApp {
         let weak_app = cx.entity().downgrade();
         let key_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             let handled = weak_app
-                .update(cx, |this, cx| {
-                    this.handle_selection_menu_keystroke(event, window, cx)
-                        || this.handle_model_menu_keystroke(event, window, cx)
-                })
+                .update(cx, |this, cx| this.handle_selection_menu_keystroke(event, window, cx))
                 .unwrap_or(false);
             if handled {
                 cx.stop_propagation();
@@ -329,6 +341,7 @@ impl CowriterApp {
         self.sidebar.workspace_open = true;
         self.sidebar.manuscript_open = true;
         self.sidebar.expanded_groups = default_expanded_groups();
+        self.sidebar.collapse_anims.clear();
         self.sidebar.manuscript_groups = crate::project_fs::ManuscriptGroups::default();
         self.error = None;
         self.chat.reset_view();
@@ -375,6 +388,7 @@ impl CowriterApp {
         let path = project.path.clone();
         self.sidebar.tree_key = Some(key);
         self.sidebar.expanded_groups = default_expanded_groups();
+        self.sidebar.collapse_anims.clear();
         self.load_project_tree(path, cx);
     }
 
@@ -761,8 +775,6 @@ impl CowriterApp {
             return;
         } else if self.instructions.menu_open() {
             self.instructions.close_menu();
-        } else if self.work.menu_open() {
-            self.work.close_menu();
         } else if self.work_has_selection_menu() {
             self.close_selection_menu(cx);
             return;
@@ -779,18 +791,13 @@ impl CowriterApp {
     }
 
     fn any_menu_open(&self) -> bool {
-        self.sidebar.switcher_open
-            || self.sidebar.help_open
-            || self.instructions.menu_open()
-            || self.work.menu_open()
-            || self.docs_menu_open()
+        self.sidebar.switcher_open || self.sidebar.help_open || self.instructions.menu_open() || self.docs_menu_open()
     }
 
     fn close_menus(&mut self) {
         self.sidebar.switcher_open = false;
         self.sidebar.help_open = false;
         self.instructions.close_menu();
-        self.work.close_menu();
         self.close_docs_menu();
         self.menu_trigger_bounds.set(None);
     }

@@ -5,7 +5,7 @@
 use gpui_kit::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window, div};
 
 use crate::app::CowriterApp;
-use crate::theme::{HEADER_HEIGHT, PaletteExt};
+use crate::theme::{HEADER_HEIGHT, PaletteExt, RADIUS_PANE};
 use crate::ui::r;
 use crate::ui::window_frame::{is_client_decorated, on_drag_press};
 use crate::views::landing::error_banner;
@@ -46,7 +46,7 @@ impl CowriterApp {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .rounded(r(10.))
+                        .rounded(r(RADIUS_PANE))
                         .border_1()
                         .border_color(palette.border_soft)
                         .bg(palette.bg)

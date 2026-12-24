@@ -8,7 +8,7 @@ use gpui_kit::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 
-use crate::app::CowriterApp;
+use crate::app::{CollapseAnim, CowriterApp, SidebarSectionKey};
 use crate::format::{MOD_KEY, display_path};
 use crate::project_fs::{ManuscriptFile, ManuscriptGroupKind};
 use crate::theme::{Palette, PaletteExt, RADIUS_MD, RADIUS_SM, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH};
@@ -18,10 +18,42 @@ use crate::ui::{StatusTone, Tip, fade, icon, mix, r, shortcut, status_glyph};
 use crate::views::project_views::{ProjectView, TabTone};
 
 const RECENT_LIMIT: usize = 6;
+const COLLAPSE_SECS: f32 = 0.12;
+
+fn animated_collapsible(body: AnyElement, full_h: f32, factor: f32) -> Option<AnyElement> {
+    if factor <= 0.001 {
+        None
+    } else if factor >= 0.999 {
+        Some(body)
+    } else {
+        Some(
+            div()
+                .h(r((full_h * factor).max(0.0)))
+                .overflow_hidden()
+                .opacity(0.25 + 0.75 * factor)
+                .child(body)
+                .into_any_element(),
+        )
+    }
+}
 
 impl CowriterApp {
+    fn sidebar_collapse_factor(&self, key: SidebarSectionKey, open: bool, reduce_motion: bool) -> f32 {
+        if !reduce_motion && let Some(anim) = self.sidebar.collapse_anims.get(&key) {
+            let t = (anim.started_at.elapsed().as_secs_f32() / COLLAPSE_SECS).clamp(0.0, 1.0);
+            let eased = crate::motion::EASE_OUT_QUICK.at(t);
+            return if anim.opening { eased } else { 1.0 - eased };
+        }
+        if open { 1.0 } else { 0.0 }
+    }
+
     pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let collapsed = self.sidebar_collapsed(window);
+        let reduce_motion = cx.reduce_motion();
+        self.sidebar.collapse_anims.retain(|_, a| a.started_at.elapsed().as_secs_f32() < COLLAPSE_SECS);
+        if !self.sidebar.collapse_anims.is_empty() && !reduce_motion {
+            window.request_animation_frame();
+        }
         let palette = *cx.palette();
         let Some(project) = self.selected_project().cloned() else { return div().into_any_element() };
         let icon_size = if collapsed { 18. } else { 16. };
@@ -107,69 +139,74 @@ impl CowriterApp {
             .child(div().relative().when(!collapsed, |this| this.w_full()).child(switcher).children(switcher_menu));
 
         let is_latex = self.sidebar.is_latex_project;
-        let main_area =
-            if collapsed {
-                div()
-                    .id("sidebar-tabs")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(r(2.))
-                            .py(r(8.))
-                            .px(r(8.))
-                            .children(ProjectView::ALL.map(|view| self.render_tab(view, true, icon_size, cx))),
-                    )
-                    .into_any_element()
-            } else {
-                let ws_open = self.sidebar.workspace_open;
-                let ws_header = div()
-                    .id("sidebar-sec-workspace")
-                    .px(r(10.))
-                    .pt(r(6.))
-                    .pb(r(4.))
-                    .flex()
-                    .items_center()
-                    .gap(r(5.))
-                    .text_size(r(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.text_3)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(palette.text_2))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar.workspace_open = !this.sidebar.workspace_open;
-                        cx.notify();
-                    }))
-                    .child("Workspace")
-                    .child(div().text_size(r(9.)).child(if ws_open { "▾" } else { "▸" }));
-                let manuscript_section = is_latex.then(|| self.render_manuscript_section(&palette, cx));
-                div()
-                    .id("sidebar-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .px(r(8.))
-                            .pb(r(12.))
-                            .child(ws_header)
-                            .when(ws_open, |this| {
-                                this.child(
-                                    div().flex().flex_col().gap(r(1.)).children(
-                                        ProjectView::ALL.map(|view| self.render_tab(view, false, icon_size, cx)),
-                                    ),
-                                )
-                            })
-                            .children(manuscript_section),
-                    )
-                    .into_any_element()
-            };
+        let main_area = if collapsed {
+            div()
+                .id("sidebar-tabs")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(r(2.))
+                        .py(r(8.))
+                        .px(r(8.))
+                        .children(ProjectView::ALL.map(|view| self.render_tab(view, true, icon_size, cx))),
+                )
+                .into_any_element()
+        } else {
+            let ws_open = self.sidebar.workspace_open;
+            let ws_header = div()
+                .id("sidebar-sec-workspace")
+                .px(r(10.))
+                .pt(r(6.))
+                .pb(r(4.))
+                .flex()
+                .items_center()
+                .gap(r(5.))
+                .text_size(r(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text_3)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(palette.text_2))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar.workspace_open = !this.sidebar.workspace_open;
+                    this.sidebar.collapse_anims.insert(
+                        SidebarSectionKey::Workspace,
+                        CollapseAnim { opening: this.sidebar.workspace_open, started_at: std::time::Instant::now() },
+                    );
+                    cx.notify();
+                }))
+                .child("Workspace")
+                .child(div().text_size(r(9.)).child(if ws_open { "▾" } else { "▸" }));
+            let ws_factor = self.sidebar_collapse_factor(SidebarSectionKey::Workspace, ws_open, reduce_motion);
+            let ws_list = div()
+                .flex()
+                .flex_col()
+                .gap(r(1.))
+                .children(ProjectView::ALL.map(|view| self.render_tab(view, false, icon_size, cx)))
+                .into_any_element();
+            let ws_body = animated_collapsible(ws_list, ProjectView::ALL.len() as f32 * 31.0, ws_factor);
+            let manuscript_section = is_latex.then(|| self.render_manuscript_section(reduce_motion, &palette, cx));
+            div()
+                .id("sidebar-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .px(r(8.))
+                        .pb(r(12.))
+                        .child(ws_header)
+                        .children(ws_body)
+                        .children(manuscript_section),
+                )
+                .into_any_element()
+        };
 
         let foot = self.render_sidebar_foot(collapsed, icon_size, cx);
 
@@ -201,7 +238,7 @@ impl CowriterApp {
             .into_any_element()
     }
 
-    fn render_manuscript_section(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_manuscript_section(&self, reduce_motion: bool, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let palette = *palette;
         let ms_open = self.sidebar.manuscript_open;
         let header = div()
@@ -220,19 +257,31 @@ impl CowriterApp {
             .hover(move |s| s.text_color(palette.text_2))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar.manuscript_open = !this.sidebar.manuscript_open;
+                this.sidebar.collapse_anims.insert(
+                    SidebarSectionKey::Manuscript,
+                    CollapseAnim { opening: this.sidebar.manuscript_open, started_at: std::time::Instant::now() },
+                );
                 cx.notify();
             }))
             .child("Manuscript")
             .child(div().text_size(r(9.)).child(if ms_open { "▾" } else { "▸" }));
-        if !ms_open {
+        let ms_factor = self.sidebar_collapse_factor(SidebarSectionKey::Manuscript, ms_open, reduce_motion);
+        if ms_factor <= 0.001 {
             return div().flex().flex_col().child(header).into_any_element();
         }
         if let Some(error) = &self.sidebar.file_tree_error {
+            let err_el = div()
+                .px(r(10.))
+                .py(r(6.))
+                .text_size(r(12.))
+                .text_color(palette.danger)
+                .child(error.clone())
+                .into_any_element();
             return div()
                 .flex()
                 .flex_col()
                 .child(header)
-                .child(div().px(r(10.)).py(r(6.)).text_size(r(12.)).text_color(palette.danger).child(error.clone()))
+                .children(animated_collapsible(err_el, 48.0, ms_factor))
                 .into_any_element();
         }
         let groups = &self.sidebar.manuscript_groups;
@@ -246,11 +295,13 @@ impl CowriterApp {
         let active_file = self.active_latex_file().map(str::to_owned);
         let dirty_file = self.dirty_latex_file().map(str::to_owned);
         let mut group_els = Vec::new();
+        let mut ms_full_h = 0.0f32;
         for (kind, label, glyph, files) in specs {
             if files.is_empty() {
                 continue;
             }
             let expanded = self.sidebar.expanded_groups.contains(&kind);
+            let group_factor = self.sidebar_collapse_factor(SidebarSectionKey::Group(kind), expanded, reduce_motion);
             let count = files.len();
             let row = div()
                 .id(ElementId::Name(format!("ms-group-{kind:?}").into()))
@@ -265,9 +316,16 @@ impl CowriterApp {
                 .hover(move |s| s.bg(palette.hover))
                 .focus_ring()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.sidebar.expanded_groups.remove(&kind) {
+                    let opening = if this.sidebar.expanded_groups.remove(&kind) {
+                        false
+                    } else {
                         this.sidebar.expanded_groups.insert(kind);
-                    }
+                        true
+                    };
+                    this.sidebar.collapse_anims.insert(
+                        SidebarSectionKey::Group(kind),
+                        CollapseAnim { opening, started_at: std::time::Instant::now() },
+                    );
                     cx.notify();
                 }))
                 .child(icon(glyph).size(14.5).color(palette.text_2))
@@ -305,7 +363,9 @@ impl CowriterApp {
                         .child(count.to_string()),
                 );
             group_els.push(row.into_any_element());
-            if expanded {
+            ms_full_h += 31.0;
+            let list_full_h = files.len() as f32 * 29.0 + 4.0;
+            if group_factor > 0.001 {
                 let items = files.iter().map(|file| {
                     let rel = file.relative_path.clone();
                     let active = self.active_view == ProjectView::Work && active_file.as_deref() == Some(rel.as_str());
@@ -343,22 +403,30 @@ impl CowriterApp {
                             this.child(div().size(r(7.)).flex_none().rounded_full().bg(palette.status_warning))
                         })
                 });
-                group_els.push(
-                    div()
-                        .ml(r(17.))
-                        .pl(r(12.))
-                        .border_l_1()
-                        .border_color(palette.border_soft)
-                        .flex()
-                        .flex_col()
-                        .gap(r(1.))
-                        .my(r(2.))
-                        .children(items)
-                        .into_any_element(),
-                );
+                let list_el = div()
+                    .ml(r(17.))
+                    .pl(r(12.))
+                    .border_l_1()
+                    .border_color(palette.border_soft)
+                    .flex()
+                    .flex_col()
+                    .gap(r(1.))
+                    .my(r(2.))
+                    .children(items)
+                    .into_any_element();
+                if let Some(el) = animated_collapsible(list_el, list_full_h, group_factor) {
+                    group_els.push(el);
+                    ms_full_h += list_full_h * group_factor;
+                }
             }
         }
-        div().flex().flex_col().gap(r(1.)).child(header).children(group_els).into_any_element()
+        let body_el = div().flex().flex_col().gap(r(1.)).children(group_els).into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(animated_collapsible(body_el, ms_full_h, ms_factor))
+            .into_any_element()
     }
 
     fn render_tab(&self, view: ProjectView, collapsed: bool, icon_size: f32, cx: &mut Context<Self>) -> AnyElement {
