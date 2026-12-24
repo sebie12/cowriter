@@ -15,7 +15,7 @@ from typing import Any
 # Placeholder inputs: only the templates around them matter.
 DRAFT = "<draft>"
 ESSAY = ("<essay file>", "<essay text>", False)
-SETTINGS = {"tone": "Academic", "writing_style": "Formal", "academic_level": "Graduate",
+SETTINGS = {"tone": "Academic", "writing_style": "Formal", "academic_level": "Masters",
             "language": "English", "essay_type": "Analytical", "additional_instructions": "<instructions>"}
 MEMORIES = [{"topic": "<topic>", "content": "<content>"}]
 
@@ -52,6 +52,7 @@ def prompt_texts() -> dict[str, str]:
     from backend.prompts import SystemPrompts
     from backend.services import proofread_service as proofread
     from backend.services.chat_service import CONTEXT_FULL_MESSAGE
+    from backend.services.document_tools import document_tools
     from backend.services.memory_service import save_memory_tool
     from backend.services.project_settings import SETTING_OPTIONS, render_description, update_project_settings_tool
     from backend.services.project_suggestions import SUGGESTION_SCHEMA
@@ -77,11 +78,13 @@ def prompt_texts() -> dict[str, str]:
         ]),
         "chat": "".join([
             _section("system", SystemPrompts.chat(title="<title>", description=description, memories=MEMORIES,
-                                                  has_project=True)),
+                                                  has_project=True, has_documents=True)),
             _section("memory follow-up", SystemPrompts.memory_follow_up()),
             _section("context full", CONTEXT_FULL_MESSAGE),
             _section("tools", _json([_tool(update_project_settings_tool().definition),
-                                     _tool(save_memory_tool().definition), *_mcp_tools()])),
+                                     _tool(save_memory_tool().definition),
+                                     *(_tool(tool.definition) for tool in document_tools(lambda: None)),
+                                     *_mcp_tools()])),
         ]),
     }
     return texts

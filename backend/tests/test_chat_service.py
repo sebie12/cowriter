@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from backend.llm import ChatRequest, ChatResult, LLMError, ModelTurn, ToolCall
+from backend.llm.usage import Usage, report_usage
 from backend.llm.contracts import ToolDefinition
 from backend.services import ChatService
 from backend.services.chat_service import FollowUp, LocalTool
@@ -226,6 +227,83 @@ class ChatServiceTests(unittest.TestCase):
         self.assertEqual(self.provider.stream_chat_call[0], request)
         self.assertEqual(self.provider.stream_chat_call[1].credentials, {"api_key": "secret"})
 
+    def test_reports_each_provider_call_as_a_usage_event(self):
+        class ReportingProvider(FakeProvider):
+            def stream_chat(self, request, config):
+                yield "streamed answer"
+                report_usage(Usage("openai", request.model, "stream", 0.1, prompt_tokens=12, completion_tokens=3))
+
+            def complete_chat(self, request, config, messages, tools):
+                report_usage(Usage("openai", request.model, "complete", 0.1, prompt_tokens=40, completion_tokens=5))
+                return super().complete_chat(request, config, messages, tools)
+
+        provider = ReportingProvider()
+        provider.turns = [
+            ModelTurn("", (ToolCall("call-1", "read_file", {"path": "draft.txt"}),)),
+            ModelTurn("Answer."),
+        ]
+        plain = ChatService(
+            connection_lookup=lambda _connection_id: self.connection,
+            credential_store=self.credentials,
+            providers=[provider],
+        )
+        with_tools = ChatService(
+            connection_lookup=lambda _connection_id: self.connection,
+            credential_store=self.credentials,
+            providers=[provider],
+            project_lookup=lambda _project_id: SimpleNamespace(path="/tmp/project"),
+            mcp_client_factory=lambda _project_path: FakeMCPClient(),
+            conversation_resolver=lambda _project_id: SimpleNamespace(id=12),
+            tool_call_service=FakeToolCallService(),
+        )
+
+        streamed = list(plain.stream_chat(ChatRequest(7, "openai", "gpt-a", "Hi")))
+        looped = list(with_tools.stream_chat(ChatRequest(7, "openai", "gpt-b", "Read it", project_id=3)))
+
+        usage = [event for event in streamed if event["type"] == "usage"]
+        self.assertEqual(usage, [{
+            "type": "usage", "provider": "openai", "model": "gpt-a",
+            "prompt_tokens": 12, "completion_tokens": 3,
+        }])
+        self.assertEqual(
+            [(event["model"], event["prompt_tokens"]) for event in looped if event["type"] == "usage"],
+            [("gpt-b", 40), ("gpt-b", 40)],
+        )
+        # The first round's usage comes before the tool call it asked for.
+        types = [event["type"] for event in looped]
+        self.assertLess(types.index("usage"), types.index("tool_call"))
+
+    def test_streams_each_event_before_the_next_provider_call(self):
+        consumed = []
+
+        class CountingProvider(FakeProvider):
+            def complete_chat(self, request, config, messages, tools):
+                self.seen_before_call = [*getattr(self, "seen_before_call", []), len(consumed)]
+                return super().complete_chat(request, config, messages, tools)
+
+        provider = CountingProvider()
+        provider.turns = [
+            ModelTurn("", (ToolCall("call-1", "read_file", {"path": "draft.txt"}),)),
+            ModelTurn("Answer."),
+        ]
+        service = ChatService(
+            connection_lookup=lambda _connection_id: self.connection,
+            credential_store=self.credentials,
+            providers=[provider],
+            project_lookup=lambda _project_id: SimpleNamespace(path="/tmp/project"),
+            mcp_client_factory=lambda _project_path: FakeMCPClient(),
+            conversation_resolver=lambda _project_id: SimpleNamespace(id=12),
+            tool_call_service=FakeToolCallService(),
+        )
+
+        for event in service.stream_chat(ChatRequest(7, "openai", "gpt-test", "Read it", project_id=3)):
+            consumed.append(event["type"])
+
+        # The second round starts only after the first round's tool call events went out.
+        self.assertEqual(provider.seen_before_call[0], 0)
+        self.assertGreaterEqual(provider.seen_before_call[1], 3)
+        self.assertEqual(consumed.count("tool_call"), 3)
+
     def test_feeds_mcp_tools_and_results_to_provider(self):
         mcp_client = FakeMCPClient()
         tool_call_service = FakeToolCallService()
@@ -278,6 +356,8 @@ class ChatServiceTests(unittest.TestCase):
             "provider_call_id": "call-1",
             "tool_name": "read_file",
             "input_data": {"path": "draft.txt"},
+            "provider": "openai",
+            "model": "gpt-test",
         }])
         self.assertEqual(tool_call_service.completed, [(1, {
             "output_data": {"content": "project text"},
@@ -528,6 +608,46 @@ class ChatServiceTests(unittest.TestCase):
 
         self.assertEqual(self.provider.complete_chat_calls, [])
         self.assertEqual(chunks[1]["content"], "streamed ")
+
+    def test_unavailable_local_tools_are_not_offered(self):
+        offered = LocalTool(
+            definition=ToolDefinition("update_project_settings", "Change settings.", {"type": "object"}),
+            run=lambda *_: {},
+        )
+        hidden = LocalTool(
+            definition=ToolDefinition("find_in_documents", "Search sources.", {"type": "object"}),
+            run=lambda *_: self.fail("An unavailable tool must not run."),
+            available=lambda project_id: project_id == 99,
+        )
+        service = ChatService(
+            connection_lookup=lambda _connection_id: self.connection,
+            credential_store=self.credentials,
+            providers=[self.provider],
+            project_lookup=lambda _project_id: SimpleNamespace(path=None),
+            conversation_resolver=lambda _project_id: SimpleNamespace(id=12),
+            tool_call_service=FakeToolCallService(),
+            local_tools=[offered, hidden],
+        )
+        self.provider.turns = [ModelTurn("Hi.")]
+
+        list(service.stream_chat(ChatRequest(7, "openai", "gpt-test", "Hello", project_id=3)))
+
+        self.assertEqual(
+            [tool.name for tool in self.provider.complete_chat_calls[0][3]],
+            ["update_project_settings"],
+        )
+
+    def test_read_document_is_budgeted_like_read_file(self):
+        tools = (ToolDefinition("read_document", "Read a source.", {"type": "object"}),)
+        call = ToolCall("call-1", "read_document", {"document_id": 4})
+
+        arguments = ChatService.budget_tool_arguments(call, [], tools, 4096)
+
+        self.assertEqual(arguments["document_id"], 4)
+        self.assertGreater(arguments["max_chars"], 0)
+        self.assertLess(arguments["max_chars"], 4096 * 4)
+        other = ToolCall("call-2", "find_in_documents", {"text": "beta"})
+        self.assertEqual(ChatService.budget_tool_arguments(other, [], tools, 4096), {"text": "beta"})
 
 
     def make_follow_up_service(self, tool_call_service, saves):

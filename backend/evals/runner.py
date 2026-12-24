@@ -4,9 +4,10 @@
     python -m backend.evals.runner connections --models 2           # ...and the models of one
     python -m backend.evals.runner run --connection 2 --model qwen3:8b [--dataset proofreading]
         [--language pt] [--limit 10] [--validated-only] [--judge-connection 1 --judge-model gpt-5-mini]
-    python -m backend.evals.runner run --ollama-url http://127.0.0.1:11435 --model gemma4:31b   # e.g. Modal proxy
+    python -m backend.evals.runner run --ollama-url http://127.0.0.1:11435 --model gemma4:31b   # e.g. Modal proxy or Colab tunnel (:11436)
     python -m backend.evals.runner bench --ollama-url URL --model a --model b [run options]   # one run per model
     python -m backend.evals.runner report backend/evals/runs/<run> [<other run> ...]
+    python -m backend.evals.runner retrieval [--extraction layout-ocr] [--scope pooled] [--embed-model M]   # search only
 
 Proofreading and autofill call their services directly. Chat cases (tool loop, file QA) go
 through the real ``POST /api/chat`` route, with a throwaway project per example, so the system
@@ -625,7 +626,7 @@ def format_report(runs: list[tuple[str, dict[str, Any]]]) -> str:
 def ollama_connection(app, url: str) -> int:
     """Add (once) a connection to the Ollama server at ``url`` in the eval database copy.
 
-    Lets a run target another Ollama, such as the Modal proxy, without changing the app's own
+    Lets a run target another Ollama, such as the Modal proxy or Colab tunnel, without changing the app's own
     connections. Cowriter only accepts Ollama on this computer, so the URL must be a loopback one.
     """
     from backend.auth.providers.Ollama import normalize_ollama_server_url
@@ -824,6 +825,31 @@ def command_report(args) -> int:
     return 0
 
 
+def command_retrieval(args) -> int:
+    from backend.documents.vision import DEFAULT_OLLAMA_URL
+    from backend.evals import retrieval
+
+    run_dir = Path(args.run_dir) if args.run_dir else (
+        RUNS_DIR / f"{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-retrieval"
+    )
+    summary = retrieval.run(
+        extractions=args.extraction or list(retrieval.EXTRACTIONS),
+        scopes=args.scope or list(retrieval.SCOPES),
+        rankers=args.ranker or (list(retrieval.RANKERS) if args.embed_model else ["bm25"]),
+        embed_models=args.embed_model,
+        run_dir=run_dir,
+        ollama_url=args.ollama_url or DEFAULT_OLLAMA_URL,
+        language=args.language,
+        ids=args.id,
+        validated_only=args.validated_only,
+        refresh=args.refresh,
+    )
+    print()
+    print(retrieval.format_report(summary))
+    print(f"\nResults in {run_dir}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m backend.evals.runner", description="Run and score Cowriter evals.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -834,7 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add_run_options(command: argparse.ArgumentParser, *, bench: bool) -> None:
         target = command.add_mutually_exclusive_group(required=True)
         target.add_argument("--connection", type=int, help="provider connection id")
-        target.add_argument("--ollama-url", help="use the Ollama server at this loopback URL (e.g. the Modal proxy)")
+        target.add_argument("--ollama-url", help="use the Ollama server at this loopback URL (e.g. Modal proxy :11435 or Colab tunnel :11436)")
         if bench:
             command.add_argument("--model", action="append", required=True, help="repeatable: the models to compare")
         else:
@@ -856,12 +882,40 @@ def build_parser() -> argparse.ArgumentParser:
 
     report = commands.add_parser("report", help="print and compare run summaries")
     report.add_argument("runs", nargs="+", help="run folders")
+
+    from backend.evals.retrieval import EXTRACTIONS, RANKERS, SCOPES
+
+    retrieval = commands.add_parser(
+        "retrieval", help="score document search on the file QA evidence (no chat model)"
+    )
+    retrieval.add_argument("--extraction", action="append", choices=EXTRACTIONS, help="repeatable; default all")
+    retrieval.add_argument("--scope", action="append", choices=SCOPES, help="repeatable; default all")
+    retrieval.add_argument(
+        "--ranker", action="append", choices=RANKERS,
+        help="repeatable; default bm25, plus semantic and hybrid with --embed-model",
+    )
+    retrieval.add_argument(
+        "--embed-model", action="append",
+        help="Ollama embedding model for the semantic and hybrid rankers (repeatable)",
+    )
+    retrieval.add_argument("--language", choices=sorted(ds.LANGUAGES))
+    retrieval.add_argument("--id", action="append", help="only these example ids (repeatable)")
+    retrieval.add_argument("--validated-only", action="store_true", help="skip examples nobody has validated")
+    retrieval.add_argument("--ollama-url", help="Ollama server with the OCR model (default 127.0.0.1:11434)")
+    retrieval.add_argument("--refresh", action="store_true", help="extract again instead of using the cache")
+    retrieval.add_argument("--run-dir", help="where to write the results (default: runs/<time>-retrieval)")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    commands = {"connections": command_connections, "run": command_run, "bench": command_bench, "report": command_report}
+    commands = {
+        "connections": command_connections,
+        "run": command_run,
+        "bench": command_bench,
+        "report": command_report,
+        "retrieval": command_retrieval,
+    }
     return commands[args.command](args)
 
 

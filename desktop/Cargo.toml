@@ -1,0 +1,23 @@
+[package]
+name = "cowriter-desktop"
+version = "0.1.0"
+description = "Cowriter desktop app (native GPUI UI)"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "cowriter"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false }
+dirs = "6"
+latex-rust = "3.0.3"
+jiff = "1.1"
+markdown = "1.0"
+
+[profile.dev.package."*"]
+opt-level = 2

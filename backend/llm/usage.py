@@ -1,14 +1,16 @@
 """Token counts and timings of each model call, reported by the providers.
 
-Providers call ``report_usage`` after every successful call. Nothing in the app listens; the
-eval runner registers a listener with ``listen`` to measure speed and token use. A failing
-listener never breaks a chat.
+Providers call ``report_usage`` after every successful call. The chat collects the calls of
+one request with ``collect`` (a context variable, so concurrent requests stay apart and async
+tasks started inside inherit it) to store and report token use; the eval runner registers a
+process-wide listener with ``listen``. A failing listener never breaks a chat.
 """
 
 import logging
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -41,14 +43,26 @@ class Usage:
 
 
 _listeners: list[Callable[[Usage], None]] = []
+_collector: ContextVar[Callable[[Usage], None] | None] = ContextVar("usage_collector", default=None)
 
 
 def report_usage(usage: Usage) -> None:
-    for listener in list(_listeners):
+    collector = _collector.get()
+    for listener in [*_listeners, *([collector] if collector else [])]:
         try:
             listener(usage)
         except Exception:
             logger.exception("A usage listener failed.")
+
+
+@contextmanager
+def collect(collector: Callable[[Usage], None]) -> Iterator[None]:
+    """Send the usage of calls made in this context (and tasks started in it) to `collector`."""
+    token = _collector.set(collector)
+    try:
+        yield
+    finally:
+        _collector.reset(token)
 
 
 @contextmanager

@@ -390,6 +390,12 @@ def check_record(name: str, record: Any, project_text: ProjectText = load_projec
         errors.append(f"id must start with {name}/")
     if record.get("language") not in LANGUAGES:
         errors.append(f"language must be one of {', '.join(sorted(LANGUAGES))}")
+    # Optional labels for slicing results, e.g. "table" for questions answered by a table.
+    tags = record.get("tags")
+    if tags is not None and (
+        not isinstance(tags, list) or any(not isinstance(tag, str) or not tag.strip() for tag in tags)
+    ):
+        errors.append("tags must be a list of strings")
     input_ = record.get("input")
     if not isinstance(input_, dict):
         return errors + ["input must be an object"]

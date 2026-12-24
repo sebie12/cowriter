@@ -38,7 +38,7 @@ class ProjectRouteTests(unittest.TestCase):
                 "description": {
                     "tone": "Academic",
                     "writing_style": "Formal",
-                    "academic_level": "Graduate",
+                    "academic_level": "Masters",
                     "language": "English",
                     "essay_type": "Argumentative",
                     "additional_instructions": "  cite recent sources  ",
@@ -65,14 +65,14 @@ class ProjectRouteTests(unittest.TestCase):
             "Use an academic tone.\n"
             "Use a formal writing style.\n"
             "Write in English.\n"
-            "Write for a graduate academic level.\n"
+            "Write at a master's level.\n"
             "Write an argumentative essay.\n"
             "Also: cite recent sources",
         )
         self.assertEqual(payload["settings"], {
             "tone": "Academic",
             "writing_style": "Formal",
-            "academic_level": "Graduate",
+            "academic_level": "Masters",
             "language": "English",
             "essay_type": "Argumentative",
             "additional_instructions": "cite recent sources",
@@ -227,6 +227,48 @@ class ProjectRouteTests(unittest.TestCase):
 
         self.assertEqual(client.get(f"/api/projects/{project_id}").get_json()["name"], "Thesis")
         self.assertEqual(client.put("/api/projects/999", json={"name": "x"}).status_code, 404)
+
+    def test_update_accepts_long_titles_and_instructions_up_to_their_limits(self):
+        project_id = self.make_project()
+        client = self.app.test_client()
+        settings = {
+            "tone": "Academic", "writing_style": "Formal", "academic_level": "Masters",
+            "language": "English", "essay_type": "Argumentative",
+        }
+        long_title = "A" * 200
+        response = client.put(f"/api/projects/{project_id}", json={
+            "name": long_title,
+            "description": {**settings, "additional_instructions": "x" * 1000},
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["name"], long_title)
+        self.assertEqual(response.get_json()["settings"]["additional_instructions"], "x" * 1000)
+
+        for payload in (
+            {"name": "A" * 201},
+            {"description": {**settings, "additional_instructions": "x" * 1001}},
+        ):
+            self.assertEqual(client.put(f"/api/projects/{project_id}", json=payload).status_code, 400)
+
+    def test_update_moves_the_project_folder_and_reports_a_missing_one(self):
+        import tempfile
+
+        project_id = self.make_project()
+        client = self.app.test_client()
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as other:
+            moved = client.put(f"/api/projects/{project_id}", json={"path": folder})
+            self.assertEqual(moved.status_code, 200)
+            self.assertEqual(moved.get_json()["path"], folder)
+            self.assertFalse(moved.get_json()["path_missing"])
+
+            with self.app.app_context():
+                db.session.add(Project(name="Other", path=other))
+                db.session.commit()
+            for payload in ({"path": other}, {"path": f"{folder}/nowhere"}, {"path": "  "}, {"path": None}):
+                self.assertEqual(client.put(f"/api/projects/{project_id}", json=payload).status_code, 400)
+
+        # The folder is gone now that the temporary directory was removed.
+        self.assertTrue(client.get(f"/api/projects/{project_id}").get_json()["path_missing"])
 
     def test_project_resource_does_not_accept_bodyless_patch(self):
         response = self.app.test_client().patch("/api/projects/999")

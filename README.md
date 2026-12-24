@@ -1,152 +1,108 @@
 # Cowriter
 
-Cowriter is a desktop application for AI-assisted research and writing. It has a React interface, a Tauri desktop shell, and a Flask backend with provider connections and streamed chat.
+Cowriter is a desktop app for AI-assisted research and writing. You write a draft, add the papers and documents you are working from, and ask the AI about them: it answers from your sources and shows the passages it used, and it proofreads the draft. With [Ollama](https://ollama.com) everything runs on your own computer; OpenAI and Google Gemini can be connected as cloud services.
 
-## Architecture
+![The Work tab: a draft with proofreading feedback](docs/screenshots/work.png)
 
-The app is split into three clear areas:
+## What it does
 
-- `frontend/`: React, TypeScript, and Vite user interface.
-- `src-tauri/`: Tauri desktop shell and window configuration.
-- `backend/`: Flask API that owns LLM provider connections, chat streaming, MCP project tools, and SQLite persistence.
+- **Work:** a rich-text editor for the draft, saved as you type. **Review draft** proofreads it for spelling, grammar and style, and flags claims that are false, unsupported, or contradict your essay. Each issue is highlighted in the text, with a suggestion you can apply or dismiss.
+- **Documents:** add PDFs, Word files and LaTeX sources. Each is read in the background: text from the PDF's text layer, and tables, formulas and scanned pages through a local OCR model. Sources are listed by citation ("Flores et al. (2021)") and open in a preview with their pages, a search, and editable details. Search by meaning can be switched on with an embedding model.
+- **Chat:** ask about your sources and your draft. Replies render markdown, tables and TeX math. The passages the AI read fold under each reply as source cards that open the cited page. A statistics panel shows the tokens and tools each model used.
+- **Memories and Instructions:** facts the AI saved about the project, and the project's writing context (audience, tone, citation style…) and prompt sections. Projects can be linked to a folder, so the AI can read your essay.
+- **Appearance:** light, dark or the system's theme, or a custom theme from any terminal colour scheme in Ghostty's format.
 
-The frontend communicates with Flask through the injected `CowriterApi` interface in `frontend/src/services/backend/types.ts`. HTTP paths, wire validation, and NDJSON stream parsing are isolated in `frontend/src/services/backend/`; React components contain no transport code. The complete frontend API contract and the removed Harness capabilities are documented in [`docs/frontend-backend-api.md`](docs/frontend-backend-api.md).
+| Chat with source cards | Documents and source preview |
+|---|---|
+| ![Chat](docs/screenshots/chat.png) | ![Documents](docs/screenshots/documents.png) |
+| **Start screen** | **Settings: choosing the AI model** |
+| ![Start screen](docs/screenshots/start.png) | ![Settings](docs/screenshots/settings.png) |
 
-The application frame and conversation presentation are adapted from the MIT-licensed DeepSeek Harness UI packages without importing the Harness runtime. Cowriter retains its own branding and typography. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for attribution.
+![The Work tab in the light theme](docs/screenshots/work-light.png)
+
+## Status
+
+Cowriter's interface is a native app written in Rust with [GPUI](https://gpui-kit.com). It replaced an earlier React and Tauri interface, screen by screen, and now has all of its features (see [`desktop/README.md`](desktop/README.md) for the phases and design decisions). The React and Tauri code has been removed and remains in git history.
+
+Still to come:
+
+- Packaged installers. For now the app is built from source.
+- Reading the "reduce motion" setting on Windows. Linux (GNOME) and macOS are covered, and `COWRITER_REDUCE_MOTION=1` works everywhere.
+- Screen-reader support is limited to what GPUI's accessibility layer provides. Keyboard navigation works throughout.
+
+## How it is built
+
+- `desktop/`: the app (Rust, GPUI Kit). It talks to the backend over HTTP on `127.0.0.1` and never calls an AI provider itself.
+- `backend/`: a Flask API that owns the AI providers (Ollama, OpenAI, Google Gemini), the chat and its tools, document reading and search, and the SQLite database. Credentials are kept in the system keyring.
+- `docs/frontend-backend-api.md`: the API contract between them.
 
 ## Requirements
 
-- Node.js 20+
-- npm
 - Python 3.10+
-- Rust and Cargo
-- Tauri system dependencies for your operating system
+- Rust, via [rustup](https://rustup.rs). `desktop/rust-toolchain.toml` pins the version, and rustup installs it on first build.
+- On Linux: Vulkan drivers and the Wayland or X11, xkbcommon, fontconfig and freetype development packages (on Debian/Ubuntu: `libvulkan1 libwayland-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev`).
+- [Ollama](https://ollama.com), for local models. Optional if you only use cloud providers.
 
-On Linux, install the packages listed in the Tauri prerequisites for your distribution: https://tauri.app/start/prerequisites/
-
-## Install Frontend Dependencies
-
-```bash
-npm install
-npm install --prefix frontend
-```
-
-## Install Python Dependencies
+## Setup
 
 ```bash
 python -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements.txt
+backend/.venv/bin/flask --app backend.app db upgrade      # create or update the database
+
+# Local models (optional)
+ollama pull gemma4:e2b                                    # a small chat model that can use tools
+ollama pull hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF      # OCR for tables, formulas and scans in PDFs (needs a GPU)
+ollama pull qwen3-embedding:0.6b                          # search by meaning
 ```
 
-If you prefer to use an already-active virtual environment:
+On Windows, use `backend\.venv\Scripts\python` and `backend\.venv\Scripts\pip` instead.
 
-```bash
-pip install -r backend/requirements.txt
-```
-
-## Initialize The Database
-
-Apply pending database migrations before starting Flask:
-
-```bash
-backend/.venv/bin/flask --app backend.app db upgrade
-```
-
-After changing a database model, generate and review a new migration, then apply it:
-
-```bash
-backend/.venv/bin/flask --app backend.app db migrate -m "describe the change"
-backend/.venv/bin/flask --app backend.app db upgrade
-```
-
-The SQLite database is stored at `instance/database.db`. Override it with `COWRITER_DATABASE_URI` when needed.
-
-## Run Flask During Development
-
-Start the backend in one terminal:
-
-```bash
-backend/.venv/bin/python backend/app.py
-```
-
-The Flask API runs at `http://127.0.0.1:5000`.
-
-To start Flask and the Vite frontend together, run this from the repository root:
+## Run
 
 ```bash
 python run.py
 ```
 
-The launcher prefers `backend/.venv` when it exists, otherwise it uses the active Python interpreter. Press Ctrl+C to stop both services.
-
-For Google OAuth connections, configure a Google OAuth web client with this redirect URI:
-
-```text
-http://127.0.0.1:5000/api/providers/google_gemini/oauth/callback
-```
-
-Then set these backend-only environment variables before starting Flask:
+This starts the backend and the app (a release build, compiled the first time) together; closing the window stops both. To run them separately, for development:
 
 ```bash
-export GOOGLE_OAUTH_CLIENT_ID="your-client-id"
-export GOOGLE_OAUTH_CLIENT_SECRET="your-client-secret"
-export GOOGLE_CLOUD_PROJECT="your-google-cloud-project"
-export GOOGLE_CLOUD_LOCATION="us-central1"
+backend/.venv/bin/python backend/app.py                # Flask on 127.0.0.1:5000
+(cd desktop && cargo run)                              # the app
 ```
 
-`GOOGLE_CLOUD_LOCATION` defaults to `us-central1`. If the provider ID or backend address differs, set `GOOGLE_OAUTH_REDIRECT_URI` to the registered callback URI. Never expose these values through `VITE_*` frontend variables.
+Then choose where the AI runs in Settings (`Ctrl/Cmd+,`): Ollama on this computer, or connect a cloud provider.
 
-Available endpoints:
+### Configuration
 
-- `GET /api/health`
-- `POST /api/chat` with `{ "connection_id": 1, "provider": "ollama", "model": "qwen3:8b", "message": "Hello", "system_prompt": "Optional instructions", "history": [] }`
+| Variable | Default | What it does |
+|---|---|---|
+| `COWRITER_API_BASE_URL` | `http://127.0.0.1:5000` | The backend the app talks to |
+| `COWRITER_DATABASE_URI` | `instance/database.db` | The SQLite database |
+| `COWRITER_DOCUMENTS_DIR` | `instance/documents` | Where uploaded documents are stored |
+| `COWRITER_OCR_MODEL` | PaddleOCR-VL | The Ollama model used for OCR |
+| `COWRITER_APPEARANCE` | | `light` or `dark`, overriding the Appearance setting |
+| `COWRITER_REDUCE_MOTION` | the system's | `1` turns animations off |
 
-Provider and model endpoints used by the frontend are listed in [`docs/frontend-backend-api.md`](docs/frontend-backend-api.md).
+For Google Gemini through OAuth, register a Google OAuth web client with the redirect URI `http://127.0.0.1:5000/api/providers/google_gemini/oauth/callback`, and set `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_CLOUD_PROJECT` and optionally `GOOGLE_CLOUD_LOCATION` (default `us-central1`) in the backend's environment.
 
-## Run Backend Tests
+Custom themes go in `cowriter/themes/` in the system's config directory (`~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows), or use **Add theme file…** in Settings → Appearance.
 
-Run from the repository root so `backend.*` imports resolve:
+## Development
 
 ```bash
-backend/.venv/bin/python -m unittest discover -s backend/tests
+backend/.venv/bin/python -m unittest discover -s backend/tests      # backend tests (run from the repo root)
+(cd desktop && cargo test --lib)                                    # app unit tests
+(cd desktop && cargo clippy --all-targets)                          # lint, kept warning-free
+(cd desktop && cargo fmt)
+
+# After changing a database model: generate a migration, review it, apply it
+backend/.venv/bin/flask --app backend.app db migrate -m "describe the change"
+backend/.venv/bin/flask --app backend.app db upgrade
 ```
 
-## Run The Tauri App
+`backend/evals/` holds the evaluation tooling for comparing models on proofreading, chat and document search; `CLAUDE.md` lists its commands.
 
-With Flask running, start the desktop app in another terminal:
+## Credits
 
-```bash
-npm run dev
-
-WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
-```
-
-Tauri starts the Vite frontend automatically and opens the desktop window.
-
-## Frontend Structure
-
-```text
-frontend/src/
-├── components/       # Workspace, conversation, composer, projects, providers, settings UI
-├── hooks/            # Dialog focus and provider-loading hooks
-├── services/
-│   ├── backend/      # CowriterApi interface, HTTP adapter, NDJSON stream parsing
-│   └── projectFilesystem.ts  # Tauri commands for project files
-├── types/
-├── utils/
-├── App.tsx
-└── main.tsx
-```
-
-## Current Limitations
-
-- Projects (name, writing context, directory path) are stored in the backend database and loaded on startup.
-- Chat messages are not persisted: `POST /api/chat` does not save user or assistant messages, so conversation text is lost on reload. Tool calls are persisted.
-- Chat responses come from the connected OpenAI, Google Gemini, or Ollama model through `POST /api/chat`.
-- The current chat transport supports text messages only; attachment controls are omitted until the backend supports them.
-- Projects with a filesystem path expose read-only `read_file` and `list_files` tools to the selected model through the bundled MCP server. `read_file` strips LaTeX markup and only returns as much text as fits in the model's context window. Project file browsing and LaTeX editing run through Tauri and only work in the desktop app.
-- No Anthropic, LangChain, LangGraph, embeddings, or RAG integration is included.
-
-## Future Direction
-
-The structure is intended to evolve toward projects with documents, sources, citations, conversations, and writing sessions. The Flask layer owns LLM and MCP orchestration and is reserved for future RAG, document processing, embeddings, agent workflows, and evaluation/observability.
+The interface design is adapted from the MIT-licensed DeepSeek Harness UI. The app is built on GPUI Kit (Apache 2.0) and bundles the SN Pro, Atkinson Hyperlegible and Miniver fonts (SIL Open Font License). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

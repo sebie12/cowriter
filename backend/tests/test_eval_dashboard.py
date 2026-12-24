@@ -51,6 +51,15 @@ class FakeBackends:
     def proxy_running(self):
         return False
 
+    def colab_config(self):
+        return {"session": "cowriter-ollama", "gpu": "L4", "drive_cache": False}
+
+    def colab_tunnel_running(self):
+        return False
+
+    def colab_models(self):
+        return ["gemma4:12b"]
+
 
 class DashboardTests(unittest.TestCase):
     def setUp(self):
@@ -60,6 +69,7 @@ class DashboardTests(unittest.TestCase):
         for name, model, url, results in (
             ("a-local", "qwen3.5:4b", "http://127.0.0.1:11434", [result("tool_loop/x/01", "tool_loop", True), result("autofill/x/01", "autofill", False)]),
             ("bench/gemma", "gemma4:31b", "http://127.0.0.1:11435", [result("tool_loop/x/01", "tool_loop", False)]),
+            ("c-colab", "gemma4:12b", "http://127.0.0.1:11436", [result("tool_loop/x/01", "tool_loop", True)]),
         ):
             run_dir = self.runs / name
             run_dir.mkdir(parents=True)
@@ -71,8 +81,9 @@ class DashboardTests(unittest.TestCase):
 
     def test_lists_runs_including_bench_folders_with_headlines(self):
         runs = {run["name"]: run for run in self.client.get("/api/runs").get_json()}
-        self.assertEqual(set(runs), {"a-local", "bench/gemma"})
-        self.assertEqual((runs["a-local"]["target"], runs["bench/gemma"]["target"]), ("local", "modal"))
+        self.assertEqual(set(runs), {"a-local", "bench/gemma", "c-colab"})
+        self.assertEqual((runs["a-local"]["target"], runs["bench/gemma"]["target"], runs["c-colab"]["target"]),
+                         ("local", "modal", "colab"))
         self.assertEqual(runs["a-local"]["headline"]["tool_loop"]["value"], 1.0)
         self.assertEqual(runs["a-local"]["headline"]["autofill"]["value"], 0.0)
         self.assertEqual((runs["a-local"]["examples"], runs["a-local"]["passed"]), (2, 1))
@@ -110,6 +121,40 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(self.queue.jobs[0].steps), 3)  # ensure model, warm, run
         self.assertTrue(self.queue.jobs[0].run_dir.name.endswith("gemma4-12b-modal"))
 
+    def test_colab_status_models_and_jobs(self):
+        with unittest.mock.patch.object(dashboard, "reachable", return_value=False):
+            status = self.client.get("/api/status").get_json()
+        self.assertEqual(status["colab"]["session"], "cowriter-ollama")
+        self.assertEqual(status["colab"]["gpu"], "L4")
+        self.assertFalse(status["colab"]["tunnel"])
+        self.assertEqual(status["colab"]["tunnel_url"], dashboard.COLAB_URL)
+
+        models = self.client.get("/api/models?target=colab").get_json()
+        self.assertEqual(models, {"installed": ["gemma4:12b"]})
+
+        run_resp = self.client.post("/api/jobs", json={"kind": "run", "target": "colab", "models": ["gemma4:12b"]})
+        self.assertEqual(run_resp.status_code, 201)
+        self.assertEqual(self.queue.jobs[-1].label, "gemma4:12b on colab")
+        self.assertEqual(len(self.queue.jobs[-1].steps), 3)  # ensure model, warm_colab, run
+        self.assertTrue(self.queue.jobs[-1].run_dir.name.endswith("gemma4-12b-colab"))
+
+        start_resp = self.client.post("/api/jobs", json={"kind": "start_colab"})
+        self.assertEqual(start_resp.status_code, 201)
+        self.assertEqual(self.queue.jobs[-1].target, "colab")
+
+        pull_resp = self.client.post("/api/jobs", json={"kind": "pull", "target": "colab", "models": ["qwen3.5:9b"]})
+        self.assertEqual(pull_resp.status_code, 201)
+        self.assertEqual(self.queue.jobs[-1].target, "colab")
+        self.assertEqual(self.queue.jobs[-1].label, "Pull to Colab: qwen3.5:9b")
+
+        modal_pull = self.client.post("/api/jobs", json={"kind": "pull", "models": ["gemma4:31b"]})
+        self.assertEqual(modal_pull.status_code, 201)
+        self.assertEqual(self.queue.jobs[-1].target, "modal")
+
+        stop_resp = self.client.post("/api/jobs", json={"kind": "stop_colab"})
+        self.assertEqual(stop_resp.status_code, 201)
+        self.assertEqual(self.queue.jobs[-1].target, "colab")
+
     def test_invalid_run_requests_return_json_errors(self):
         for body in ({"kind": "run", "target": "local", "models": []}, {"kind": "run", "target": "mars", "models": ["m"]}, {"kind": "x"}):
             response = self.client.post("/api/jobs", json=body)
@@ -141,6 +186,8 @@ class TokenCheckTests(unittest.TestCase):
             server.listen()
             with unittest.mock.patch.object(dashboard, "PROXY_PORT", server.getsockname()[1]):
                 self.assertTrue(dashboard.Backends().proxy_running())
+            with unittest.mock.patch.object(dashboard, "COLAB_PORT", server.getsockname()[1]):
+                self.assertTrue(dashboard.Backends().colab_tunnel_running())
 
 
 class HelperTests(unittest.TestCase):

@@ -1,3 +1,6 @@
+import bisect
+import os
+
 from sqlalchemy import false
 
 from .extensions import db
@@ -91,8 +94,8 @@ class Project(db.Model):
     __tablename__ = "projects"
 
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(100), nullable=False, unique=True)
-    description = db.Column(db.String(255), nullable=True)
+    name = db.Column(db.String(200), nullable=False, unique=True)
+    description = db.Column(db.Text, nullable=True)
     path = db.Column(db.String(255), nullable=True, unique=True)
     language = db.Column(db.String(10), nullable=True, default="en")
     # Structured writing settings; `description` is the prose rendered from them.
@@ -100,6 +103,13 @@ class Project(db.Model):
     # Replaced chat prompt sections, keyed like SystemPrompts' CHAT_PROMPT_SECTIONS.
     prompt_overrides = db.Column(db.JSON, nullable=True)
     draft = db.Column(db.JSON, nullable=True)
+    # Embedding model for semantic search over the project's documents (unset: keyword only).
+    embedding_connection_id = db.Column(
+        db.Integer,
+        db.ForeignKey("provider_connections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    embedding_model = db.Column(db.String(200), nullable=True)
 
     conversations = db.relationship(
         "Conversation",
@@ -109,7 +119,7 @@ class Project(db.Model):
         passive_deletes=True,
     )
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    # Not passive: the ORM deletes them with the project (the ON DELETE CASCADE covers bulk deletes).
     documents = db.relationship(
         "Document",
         back_populates="project",
@@ -117,7 +127,7 @@ class Project(db.Model):
         order_by=lambda: (Document.created_at, Document.id),
     )
 
-    # Not passive: SQLite foreign keys are off, so the ORM deletes them with the project.
+    # Not passive: the ORM deletes them with the project (the ON DELETE CASCADE covers bulk deletes).
     memories = db.relationship(
         "Memory",
         back_populates="project",
@@ -155,7 +165,14 @@ class Project(db.Model):
                 conversation.to_dict() for conversation in self.conversations
             ],
             "path": self.path,
+            # The folder can be moved or deleted outside the app; the sidebar offers to locate it.
+            "path_missing": bool(self.path) and not os.path.isdir(self.path),
             "draft": self.draft,
+            "embedding": (
+                {"connection_id": self.embedding_connection_id, "model": self.embedding_model}
+                if self.embedding_connection_id is not None and self.embedding_model
+                else None
+            ),
             "created_at": _isoformat(self.created_at),
             "updated_at": _isoformat(self.updated_at),
             "opened_at": _isoformat(self.opened_at),
@@ -264,6 +281,9 @@ class ToolCall(db.Model):
     output_data = db.Column(db.JSON, nullable=True)
     status = db.Column(db.String(20), nullable=False, default="pending")
     error = db.Column(db.Text, nullable=True)
+    # The model that asked for the call; null for calls recorded before this was tracked.
+    provider = db.Column(db.String(50), nullable=True)
+    model = db.Column(db.String(255), nullable=True)
 
     conversation_id = db.Column(
         db.Integer,
@@ -292,9 +312,31 @@ class ToolCall(db.Model):
             "output_data": self.output_data,
             "status": self.status,
             "error": self.error,
+            "provider": self.provider,
+            "model": self.model,
             "created_at": _isoformat(self.created_at),
             "completed_at": _isoformat(self.completed_at),
         }
+
+
+class ModelCall(db.Model):
+    """One provider call made for a chat (each tool round counts), with its token use."""
+
+    __tablename__ = "model_calls"
+
+    id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(
+        db.Integer,
+        db.ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider = db.Column(db.String(50), nullable=False)
+    model = db.Column(db.String(255), nullable=False)
+    # Null when the provider didn't report them.
+    prompt_tokens = db.Column(db.Integer, nullable=True)
+    completion_tokens = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
 
 
 class Document(db.Model):
@@ -326,6 +368,34 @@ class Document(db.Model):
     size_bytes = db.Column(db.Integer, nullable=False)
     sha256 = db.Column(db.String(64), nullable=False)
 
+    # Text extraction and search indexing, run in the background after upload.
+    index_status = db.Column(db.String(20), nullable=False, default="pending", server_default="pending")
+    index_error = db.Column(db.Text, nullable=True)
+    # How the text was obtained (see backend/documents/extract.py), e.g. "layout-ocr".
+    extraction = db.Column(db.String(20), nullable=True)
+    pages_done = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    page_count = db.Column(db.Integer, nullable=True)
+    # Character offset where each page starts in the extracted text.
+    page_starts = db.Column(db.JSON, nullable=True)
+    indexed_at = db.Column(db.DateTime, nullable=True)
+
+    # Bibliographic details shown in the sources list (backend/documents/metadata.py).
+    # details_source: "file" while they are guesses read from the file, "user" once edited;
+    # None until the document has been read.
+    title = db.Column(db.String(300), nullable=True)
+    authors = db.Column(db.JSON, nullable=True)
+    year = db.Column(db.Integer, nullable=True)
+    language = db.Column(db.String(8), nullable=True)
+    details_source = db.Column(db.String(10), nullable=True)
+
+    # Not passive: the ORM deletes them with the document (the ON DELETE CASCADE covers bulk deletes).
+    chunks = db.relationship(
+        "DocumentChunk",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by=lambda: DocumentChunk.ordinal,
+    )
+
     created_at = db.Column(
         db.DateTime,
         default=db.func.current_timestamp()
@@ -333,6 +403,11 @@ class Document(db.Model):
 
     def __str__(self):
         return self.filename
+
+    def page_of(self, offset):
+        """The 1-based page holding a character offset of the extracted text."""
+        starts = self.page_starts or [0]
+        return max(1, bisect.bisect_right(starts, offset))
 
     def to_dict(self):
         return {
@@ -343,8 +418,80 @@ class Document(db.Model):
             "content_type": self.content_type,
             "size_bytes": self.size_bytes,
             "sha256": self.sha256,
+            "index_status": self.index_status,
+            "index_error": self.index_error,
+            "extraction": self.extraction,
+            "pages_done": self.pages_done or 0,
+            "page_count": self.page_count,
+            "indexed_at": _isoformat(self.indexed_at),
             "created_at": _isoformat(self.created_at),
+            "title": self.title,
+            "authors": list(self.authors or []),
+            "year": self.year,
+            "language": self.language,
+            "details_source": self.details_source,
         }
+
+
+class DocumentChunk(db.Model):
+    """A searchable piece of a document's extracted text: a text window or one table."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        db.Index("uq_document_chunks_document_ordinal", "document_id", "ordinal", unique=True),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    document_id = db.Column(
+        db.Integer,
+        db.ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    document = db.relationship("Document", back_populates="chunks")
+    # Denormalised so a project's chunks are found without joining documents.
+    project_id = db.Column(db.Integer, nullable=False, index=True)
+
+    ordinal = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(10), nullable=False)  # text | table
+    text = db.Column(db.Text, nullable=False)
+    char_start = db.Column(db.Integer, nullable=False)
+    char_end = db.Column(db.Integer, nullable=False)
+    page_start = db.Column(db.Integer, nullable=False)
+    page_end = db.Column(db.Integer, nullable=False)
+    # Extra text indexed for keyword search but never shown: for a table read by the OCR model,
+    # the PDF's own text of the table region, in case the model glued or misread words.
+    search_text = db.Column(db.Text, nullable=True)
+
+    # Not passive: the ORM deletes them with the chunk (the ON DELETE CASCADE covers bulk deletes).
+    embeddings = db.relationship(
+        "ChunkEmbedding",
+        back_populates="chunk",
+        cascade="all, delete-orphan",
+    )
+
+
+class ChunkEmbedding(db.Model):
+    """A chunk's vector from one embedding model: L2-normalised float32 bytes."""
+
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        db.Index("uq_chunk_embeddings_chunk_model", "chunk_id", "model_key", unique=True),
+        db.Index("ix_chunk_embeddings_project_model", "project_id", "model_key"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    chunk_id = db.Column(
+        db.Integer,
+        db.ForeignKey("document_chunks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chunk = db.relationship("DocumentChunk", back_populates="embeddings")
+    project_id = db.Column(db.Integer, nullable=False)
+    # "<connection id>:<model>", so the same model name on two servers isn't mixed up.
+    model_key = db.Column(db.String(255), nullable=False)
+    dim = db.Column(db.Integer, nullable=False)
+    vector = db.Column(db.LargeBinary, nullable=False)
 
 
 class Memory(db.Model):
@@ -391,4 +538,66 @@ class Memory(db.Model):
             "hidden": bool(self.hidden),
             "created_at": _isoformat(self.created_at),
             "updated_at": _isoformat(self.updated_at),
+        }
+
+
+class Citation(db.Model):
+    """A claim in the user's writing backed by one of the project's sources, cited as [number].
+
+    Every citation of one document in a project shares its number, given in the order sources
+    were first cited (IEEE style). Numbers are never reassigned: the draft's text holds them.
+    """
+
+    __tablename__ = "citations"
+    __table_args__ = (
+        db.Index("ix_citations_project_number", "project_id", "number"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer,
+        db.ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    document_id = db.Column(
+        db.Integer,
+        db.ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    document = db.relationship("Document")
+    number = db.Column(db.Integer, nullable=False)
+    claim = db.Column(db.Text, nullable=False)
+    # The source passage that supports the claim, and where it is.
+    passage = db.Column(db.Text, nullable=True)
+    chunk_id = db.Column(
+        db.Integer,
+        db.ForeignKey("document_chunks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    page = db.Column(db.Integer, nullable=True)
+    # "draft": cited from the Work tab; "essay": imported from the project's LaTeX essay.
+    origin = db.Column(db.String(10), nullable=False, default="draft", server_default="draft")
+    # The essay's \cite key, for imported citations.
+    cite_key = db.Column(db.String(200), nullable=True)
+
+    created_at = db.Column(
+        db.DateTime,
+        default=db.func.current_timestamp()
+    )
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "project_id": self.project_id,
+            "document_id": self.document_id,
+            "number": self.number,
+            "claim": self.claim,
+            "passage": self.passage,
+            "chunk_id": self.chunk_id,
+            "page": self.page,
+            "origin": self.origin,
+            "cite_key": self.cite_key,
+            "created_at": _isoformat(self.created_at),
         }

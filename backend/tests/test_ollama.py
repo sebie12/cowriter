@@ -1,10 +1,11 @@
 import unittest
+from types import SimpleNamespace
 
 import ollama
 
 from backend.auth.connections import ProviderConnectionError
 from backend.auth.providers.Ollama import OllamaProvider, normalize_ollama_server_url
-from backend.llm import ChatRequest, LLMError, ProviderConfig, ToolDefinition
+from backend.llm import ChatRequest, LLMError, ModelDescription, ProviderConfig, ToolDefinition
 
 
 class FakeClient:
@@ -259,3 +260,81 @@ class OllamaProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmbeddingClient:
+    """Answers show() per model and embed() with one vector per input."""
+
+    def __init__(self, capabilities=None, embed_error=None, **_options):
+        self.capabilities = capabilities or {}
+        self.embed_error = embed_error
+        self.embed_call = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exception_type, _exception, _traceback):
+        return False
+
+    def list(self):
+        return ollama.ListResponse(models=[
+            ollama.ListResponse.Model(model=name) for name in self.capabilities
+        ])
+
+    def show(self, model):
+        return SimpleNamespace(capabilities=self.capabilities[model], details=SimpleNamespace(parameter_size="1B"))
+
+    def embed(self, **options):
+        self.embed_call = options
+        if self.embed_error:
+            raise self.embed_error
+        return ollama.EmbedResponse(embeddings=[[float(len(text)), 1.0] for text in options["input"]])
+
+
+class OllamaEmbeddingTests(unittest.TestCase):
+    config = ProviderConfig(endpoint_url="http://127.0.0.1:11434")
+
+    def test_lists_only_models_that_can_embed(self):
+        client = EmbeddingClient(capabilities={
+            "qwen3-embedding:0.6b": ["embedding"], "qwen3.5:4b": ["completion", "tools"],
+        })
+
+        models = OllamaProvider(lambda **_options: client).list_embedding_models(self.config)
+
+        self.assertEqual(models, ["qwen3-embedding:0.6b"])
+
+    def test_chat_model_list_leaves_out_embedding_only_models(self):
+        client = EmbeddingClient(capabilities={
+            "qwen3-embedding:0.6b": ["embedding"], "qwen3.5:4b": ["completion", "tools"],
+        })
+
+        models = OllamaProvider(lambda **_options: client).list_models(self.config)
+
+        self.assertEqual(models, ["qwen3.5:4b"])
+
+    def test_describes_chat_models_with_capabilities_and_size(self):
+        client = EmbeddingClient(capabilities={
+            "ocr:latest": ["completion", "vision"], "qwen3.5:4b": ["completion", "tools"],
+        })
+
+        models = OllamaProvider(lambda **_options: client).describe_models(self.config)
+
+        self.assertEqual(models, [
+            ModelDescription("ocr:latest", ("completion", "vision"), "1B"),
+            ModelDescription("qwen3.5:4b", ("completion", "tools"), "1B"),
+        ])
+
+    def test_embeds_texts_in_order_and_truncates_long_ones(self):
+        client = EmbeddingClient()
+
+        vectors = OllamaProvider(lambda **_options: client).embed(self.config, "m", ["ab", "abcd"])
+
+        self.assertEqual(vectors, [[2.0, 1.0], [4.0, 1.0]])
+        self.assertEqual(client.embed_call, {"model": "m", "input": ["ab", "abcd"], "truncate": True})
+
+    def test_missing_model_is_a_readable_404(self):
+        client = EmbeddingClient(embed_error=ollama.ResponseError("model not found", 404))
+
+        with self.assertRaisesRegex(LLMError, "not installed") as raised:
+            OllamaProvider(lambda **_options: client).embed(self.config, "nope", ["x"])
+        self.assertEqual(raised.exception.status_code, 404)

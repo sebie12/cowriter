@@ -214,6 +214,29 @@ class OpenAIProvider:
         report_usage(openai_usage(getattr(response, "usage", None), model=request.model, kind="complete", stopwatch=stopwatch))
         return ModelTurn(content=content, tool_calls=tuple(tool_calls))
 
+    def list_embedding_models(self, config: ProviderConfig) -> list[str]:
+        return [model for model in self.list_models(config) if "embedding" in model]
+
+    def embed(self, config: ProviderConfig, model: str, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        api_key = self._api_key(config)
+        try:
+            with self.client_factory(api_key=api_key, timeout=120.0, max_retries=2) as client:
+                response = client.embeddings.create(model=model, input=list(texts))
+        except openai.AuthenticationError as error:
+            raise LLMError("OpenAI credentials are invalid.", 401) from error
+        except openai.NotFoundError as error:
+            raise LLMError(f"OpenAI has no embedding model {model}.", 404) from error
+        except openai.APIConnectionError as error:
+            raise LLMError("Could not connect to OpenAI right now.", 502) from error
+        except openai.APIError as error:
+            raise LLMError(f"OpenAI could not embed with {model}.", 502) from error
+        vectors = [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
+        if len(vectors) != len(texts):
+            raise LLMError("OpenAI returned the wrong number of embeddings.", 502)
+        return vectors
+
     def _api_key(self, config: ProviderConfig) -> str:
         api_key = config.credentials.get("api_key")
         if not isinstance(api_key, str) or not api_key.strip():

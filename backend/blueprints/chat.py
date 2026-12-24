@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any
 
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
@@ -6,6 +7,15 @@ from flask import Blueprint, Response, current_app, jsonify, request, stream_wit
 from backend.llm import ChatRequest, LLMError
 from backend.prompts import SystemPrompts
 from backend.prompts.System import CHAT_PROMPT_SECTIONS
+from backend.services.chat_service import READ_FILE_TOOL
+from backend.services.document_tools import (
+    FIND_IN_DOCUMENTS_TOOL,
+    LIST_DOCUMENTS_TOOL,
+    READ_DOCUMENT_TOOL,
+    SEARCH_DOCUMENTS_TOOL,
+)
+from backend.services.memory_service import SAVE_MEMORY_TOOL
+from backend.services.project_settings import UPDATE_PROJECT_SETTINGS_TOOL
 from backend.services.chat_history import utc_from_iso
 
 chat_bp = Blueprint("chat", __name__, url_prefix="/api")
@@ -25,6 +35,22 @@ def project_prompt_overrides(project_id: int | None) -> dict[str, str]:
     lookup = current_app.extensions.get("prompt_overrides_lookup")
     if project_id is None or lookup is None:
         return {}
+    return lookup(project_id)
+
+
+def project_has_documents(project_id: int | None) -> bool:
+    """Whether the project has uploaded sources; false when the lookup isn't configured."""
+    lookup = current_app.extensions.get("documents_lookup")
+    if project_id is None or lookup is None:
+        return False
+    return lookup(project_id)
+
+
+def project_has_semantic_search(project_id: int | None) -> bool:
+    """Whether the project has an embedding model; false when the lookup isn't configured."""
+    lookup = current_app.extensions.get("semantic_search_lookup")
+    if project_id is None or lookup is None:
+        return False
     return lookup(project_id)
 
 
@@ -65,6 +91,8 @@ def parse_chat_payload(payload):
             description=description.strip() if description else None,
             memories=project_memories(project_id),
             has_project=project_id is not None,
+            has_documents=project_has_documents(project_id),
+            has_semantic_search=project_has_semantic_search(project_id),
             overrides=project_prompt_overrides(project_id),
         )
     if system_prompt is not None and not isinstance(system_prompt, str):
@@ -95,7 +123,7 @@ def parse_chat_payload(payload):
 
 
 class AssistantMessageRecorder:
-    """Collects streamed assistant segments and saves each one to the project's chat."""
+    """Saves each streamed assistant segment, and each model call's token use, to the project's chat."""
 
     def __init__(self, history: Any | None, project_id: int | None):
         self.history = history if project_id is not None else None
@@ -113,6 +141,14 @@ class AssistantMessageRecorder:
             self.pending[message_id][1].append(event.get("content") or "")
         elif event_type == "assistant_end":
             self._save(message_id)
+        elif event_type == "usage":
+            self.history.add_model_call(
+                self.project_id,
+                event.get("provider") or "",
+                event.get("model") or "",
+                event.get("prompt_tokens"),
+                event.get("completion_tokens"),
+            )
 
     def flush(self) -> None:
         """Save segments cut short by an error or a stopped response."""
@@ -175,7 +211,30 @@ def chat():
     )
 
 
+# Tools a prompt section can tell the model how to use, so the Instructions tab can warn
+# when an edit drops one of them.
+PROMPT_SECTION_TOOLS = (
+    FIND_IN_DOCUMENTS_TOOL,
+    SEARCH_DOCUMENTS_TOOL,
+    READ_DOCUMENT_TOOL,
+    LIST_DOCUMENTS_TOOL,
+    READ_FILE_TOOL,
+    "list_files",
+    SAVE_MEMORY_TOOL,
+    UPDATE_PROJECT_SETTINGS_TOOL,
+)
+
+
 @chat_bp.get("/chat/prompt-sections")
 def chat_prompt_sections():
-    """The editable sections of the chat system prompt, with their default text."""
-    return jsonify([dict(section) for section in CHAT_PROMPT_SECTIONS])
+    """The editable sections of the chat system prompt, with their default text and the tools it names."""
+    return jsonify([
+        {
+            **section,
+            "tools": [
+                tool for tool in PROMPT_SECTION_TOOLS
+                if re.search(rf"\b{re.escape(tool)}\b", section["default"])
+            ],
+        }
+        for section in CHAT_PROMPT_SECTIONS
+    ])

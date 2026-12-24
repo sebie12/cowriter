@@ -14,6 +14,7 @@ from backend.llm import (
     ChatRequest,
     ChatResult,
     LLMError,
+    ModelDescription,
     ModelTurn,
     ProviderConfig,
     ToolCall,
@@ -123,10 +124,39 @@ class OllamaProvider:
         )
 
     def list_models(self, config: ProviderConfig) -> list[str]:
+        return [model.id for model in self.describe_models(config)]
+
+    def describe_models(self, config: ProviderConfig) -> list[ModelDescription]:
+        """The chat models with Ollama's capabilities and size, so the app can tell a model that
+        can use tools (which the chat and proofreading need) from, say, an OCR model."""
         if not config.endpoint_url:
             raise LLMError("Ollama server is not configured.", 409)
 
-        return self._list_models(config.endpoint_url)
+        models = self._list_models(config.endpoint_url)
+        # Embedding-only models (no "completion" capability) can't chat; leave them out.
+        chat_models = []
+        try:
+            with self._client(config, 5.0) as client:
+                for model in models:
+                    try:
+                        shown = client.show(model)
+                    except Exception:
+                        chat_models.append(ModelDescription(model))
+                        continue
+                    capabilities = getattr(shown, "capabilities", None)
+                    if capabilities is not None and "embedding" in capabilities and "completion" not in capabilities:
+                        continue
+                    details = getattr(shown, "details", None)
+                    chat_models.append(ModelDescription(
+                        model,
+                        tuple(capabilities) if capabilities is not None else None,
+                        getattr(details, "parameter_size", None) or None,
+                    ))
+        except LLMError:
+            raise
+        except Exception:
+            return [ModelDescription(model) for model in models]
+        return chat_models
 
     def _list_models(self, endpoint_url: str) -> list[str]:
         try:
@@ -157,6 +187,57 @@ class OllamaProvider:
             },
             key=str.casefold,
         )
+
+    def _client(self, config: ProviderConfig, timeout: float):
+        try:
+            normalized_url = normalize_ollama_server_url(config.endpoint_url or "")
+        except ProviderConnectionError as error:
+            raise LLMError(error.message, error.status_code) from error
+        return self.client_factory(
+            host=normalized_url, timeout=timeout, follow_redirects=False, trust_env=False
+        )
+
+    def list_embedding_models(self, config: ProviderConfig) -> list[str]:
+        if not config.endpoint_url:
+            raise LLMError("Ollama server is not configured.", 409)
+        models = self._list_models(config.endpoint_url)
+        embedding = []
+        try:
+            with self._client(config, 5.0) as client:
+                for model in models:
+                    try:
+                        capabilities = client.show(model).capabilities or []
+                    except ollama.ResponseError:
+                        continue
+                    if "embedding" in capabilities:
+                        embedding.append(model)
+        except LLMError:
+            raise
+        except Exception as error:
+            raise LLMError("Could not retrieve models from Ollama.", 502) from error
+        return embedding
+
+    def embed(self, config: ProviderConfig, model: str, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        try:
+            # Generous timeout: the first call loads the model.
+            with self._client(config, 300.0) as client:
+                response = client.embed(model=model, input=list(texts), truncate=True)
+        except LLMError:
+            raise
+        except ollama.ResponseError as error:
+            if error.status_code == 404:
+                raise LLMError(f"The embedding model {model} is not installed in Ollama.", 404) from error
+            raise LLMError(f"Ollama could not embed with {model}: {error.error}", 502) from error
+        except ConnectionError as error:
+            raise LLMError("Could not connect to Ollama at the configured server URL.", 502) from error
+        except Exception as error:
+            raise LLMError(f"Ollama could not embed with {model}.", 502) from error
+        vectors = [list(vector) for vector in response.embeddings]
+        if len(vectors) != len(texts):
+            raise LLMError("Ollama returned the wrong number of embeddings.", 502)
+        return vectors
 
     def context_window(self, config: ProviderConfig, model: str) -> int:
         try:

@@ -3,8 +3,10 @@
 from .contracts import (
     ChatRequest,
     ChatResult,
+    EmbeddingProvider,
     LLMError,
     LLMProvider,
+    ModelDescription,
     ModelTurn,
     ProviderConfig,
     ToolCall,
@@ -14,8 +16,10 @@ from .contracts import (
 __all__ = [
     "ChatRequest",
     "ChatResult",
+    "EmbeddingProvider",
     "LLMError",
     "LLMProvider",
+    "ModelDescription",
     "ModelTurn",
     "ProviderConfig",
     "ToolCall",

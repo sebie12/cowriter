@@ -1,10 +1,10 @@
-"""Stores a project's chat messages and clears its chat."""
+"""Stores a project's chat messages and model usage, summarizes it, and clears the chat."""
 
 from datetime import datetime, timezone
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.database import Conversation, Message, ToolCall, db
+from backend.database import Conversation, Message, ModelCall, ToolCall, db
 from backend.services.conversation_service import ConversationService
 
 
@@ -45,6 +45,86 @@ class ChatHistoryService:
         self._commit()
         return message
 
+    def add_model_call(
+        self,
+        project_id: int,
+        provider: str,
+        model: str,
+        prompt_tokens: int | None,
+        completion_tokens: int | None,
+    ) -> ModelCall:
+        conversation = self.conversations.get_or_create_for_project(project_id)
+        call = ModelCall(
+            conversation_id=conversation.id,
+            provider=provider,
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            created_at=utc_from_iso(None),
+        )
+        db.session.add(call)
+        self._commit()
+        return call
+
+    def stats(self, project_id: int) -> dict:
+        """Token use per model and tool use per model and overall, for the project's chat.
+
+        Replies saved before usage was recorded count as `untracked_replies`, and their tool
+        calls are grouped under a model of null.
+        """
+        conversation_ids = self._conversation_ids(project_id)
+        calls = ModelCall.query.filter(ModelCall.conversation_id.in_(conversation_ids)).all() if conversation_ids else []
+        tool_calls = (
+            ToolCall.query.filter(ToolCall.conversation_id.in_(conversation_ids)).all() if conversation_ids else []
+        )
+        models: dict[tuple[str | None, str | None], dict] = {}
+
+        def model_entry(provider: str | None, model: str | None) -> dict:
+            return models.setdefault((provider, model), {
+                "provider": provider, "model": model, "calls": 0,
+                "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "tools": {},
+            })
+
+        for call in calls:
+            entry = model_entry(call.provider, call.model)
+            entry["calls"] += 1
+            entry["prompt_tokens"] += call.prompt_tokens or 0
+            entry["completion_tokens"] += call.completion_tokens or 0
+            entry["total_tokens"] = entry["prompt_tokens"] + entry["completion_tokens"]
+        tools: dict[str, int] = {}
+        for tool_call in tool_calls:
+            tools[tool_call.tool_name] = tools.get(tool_call.tool_name, 0) + 1
+            entry = model_entry(tool_call.provider, tool_call.model)
+            entry["tools"][tool_call.tool_name] = entry["tools"].get(tool_call.tool_name, 0) + 1
+
+        first_tracked = min((call.created_at for call in calls if call.created_at), default=None)
+        untracked = 0
+        if conversation_ids:
+            replies = Message.query.filter(
+                Message.conversation_id.in_(conversation_ids), Message.role == "assistant"
+            )
+            if first_tracked is not None:
+                replies = replies.filter(Message.created_at < first_tracked)
+            untracked = replies.count()
+
+        prompt = sum(entry["prompt_tokens"] for entry in models.values())
+        completion = sum(entry["completion_tokens"] for entry in models.values())
+        ordered = sorted(models.values(), key=lambda entry: (entry["model"] is None, -entry["total_tokens"]))
+        return {
+            "total_tokens": prompt + completion,
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "models": ordered,
+            "tools": dict(sorted(tools.items(), key=lambda item: (-item[1], item[0]))),
+            "untracked_replies": untracked,
+        }
+
+    def _conversation_ids(self, project_id: int) -> list[int]:
+        return [
+            conversation_id
+            for (conversation_id,) in db.session.query(Conversation.id).filter_by(project_id=project_id)
+        ]
+
     def timeline(self, project_id: int) -> list[dict]:
         """The project's saved messages and tool calls, oldest first, each tagged with its `kind`."""
         conversation_ids = [
@@ -72,7 +152,10 @@ class ChatHistoryService:
             for (conversation_id,) in db.session.query(Conversation.id).filter_by(project_id=project_id)
         ]
         if conversation_ids:
-            # Deleted explicitly: SQLite doesn't enforce the ON DELETE CASCADE foreign keys here.
+            # Bulk deletes: explicit, so nothing depends on the ORM's cascade settings.
+            ModelCall.query.filter(ModelCall.conversation_id.in_(conversation_ids)).delete(
+                synchronize_session=False
+            )
             Message.query.filter(Message.conversation_id.in_(conversation_ids)).delete(
                 synchronize_session=False
             )

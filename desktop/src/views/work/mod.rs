@@ -1,0 +1,2814 @@
+//! The Work tab (`components/work/WorkTab.tsx`, `FeedbackPanel.tsx`): the
+//! draft with its formatting toolbar, the model that reviews it, and the
+//! review's feedback beside it. The draft saves itself 800 ms after the last
+//! edit (`App.tsx`), and right away on leaving the project or closing.
+
+pub mod editor;
+pub mod latex_editor;
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::time::Duration;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, anchored, deferred, div, px,
+};
+use serde_json::Value;
+
+use crate::api::{IssueType, NewCitation, ProofreadIssue, ProofreadRequest, ProofreadTopic, Verdict};
+use crate::app::CowriterApp;
+use crate::draft::json;
+use crate::draft::text::DraftText;
+use crate::draft::{ContainerKind, EditorState, Marks};
+use crate::latex::buffer::{LatexHighlight, LatexViewMode};
+use crate::latex::prose as latex_prose;
+use crate::latex::selection_actions::{self, SelectionActionContext, SelectionActionId};
+use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_MD, RADIUS_SM, mono_font};
+use crate::ui::FocusRing as _;
+use crate::ui::{StatusTone, Tip, fade, icon, r, status_glyph};
+use crate::views::project_views::{ProjectView, TabStatus, TabTone};
+use crate::views::sidebar::{menu_item, menu_panel};
+use editor::{DraftEditor, DraftEvent};
+use latex_editor::{LatexEditor, LatexEditorEvent};
+
+/// A toolbar button: its label, glyph, whether it is on, and its command.
+type FormatButton = (&'static str, &'static str, bool, fn(&mut EditorState) -> bool);
+type LatexFormatButton = (&'static str, &'static str, bool, fn(&mut crate::latex::LatexBufferState) -> bool);
+
+const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(800);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStatus {
+    Idle,
+    Reviewing,
+    Reviewed,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelPane {
+    Root,
+    Provider,
+    Model,
+}
+
+#[derive(Clone)]
+struct SavedFileFeedback {
+    issues: Vec<ProofreadIssue>,
+    highlights: Vec<LatexHighlight>,
+    status: ReviewStatus,
+    error: Option<String>,
+    essay: Option<(String, bool)>,
+    topic: Option<ProofreadTopic>,
+    sources_status: ReviewStatus,
+    sources_error: Option<String>,
+    sources_note: Option<String>,
+    claims_checked: usize,
+}
+
+pub struct LatexWorkState {
+    pub project_id: String,
+    pub root_path: String,
+    pub relative_path: String,
+    pub bib_file: Option<String>,
+    pub editor: Option<Entity<LatexEditor>>,
+    pub open_error: Option<String>,
+    pub binary_file: bool,
+    pub selection_menu: Option<Point<Pixels>>,
+    pub pending_save: Option<(String, String, String, u64)>,
+    _save_timer: Option<Task<()>>,
+    _subscription: Option<Subscription>,
+    file_feedback: HashMap<String, SavedFileFeedback>,
+}
+
+pub struct WorkState {
+    editor: Option<Entity<DraftEditor>>,
+    /// The project the editor shows.
+    project: Option<String>,
+    latex: Option<LatexWorkState>,
+    draft_selection_menu: Option<Point<Pixels>>,
+    issues: Vec<ProofreadIssue>,
+    status: ReviewStatus,
+    error: Option<String>,
+    /// The issue picked in the panel or the draft.
+    active: Option<String>,
+    filter: Option<IssueType>,
+    /// The essay the draft was compared with, and whether it was cut short.
+    essay: Option<(String, bool)>,
+    topic: Option<ProofreadTopic>,
+    /// "Check sources": its own run beside the review's, and what it found.
+    sources_status: ReviewStatus,
+    sources_error: Option<String>,
+    sources_note: Option<String>,
+    claims_checked: usize,
+    /// The finding whose citation is being saved.
+    citing: Option<String>,
+    model_menu: Option<ModelPane>,
+    editor_theme_menu: bool,
+    feedback_scroll: ScrollHandle,
+    /// The draft waiting to be saved: project id and ProseMirror JSON.
+    pending_save: Option<(String, Value)>,
+    _save_timer: Option<Task<()>>,
+    _review: Option<Task<()>>,
+    _sources: Option<Task<()>>,
+    _cite: Option<Task<()>>,
+    _subscription: Option<Subscription>,
+}
+
+impl Default for WorkState {
+    fn default() -> Self {
+        Self {
+            editor: None,
+            project: None,
+            latex: None,
+            draft_selection_menu: None,
+            issues: Vec::new(),
+            status: ReviewStatus::Idle,
+            error: None,
+            active: None,
+            filter: None,
+            essay: None,
+            topic: None,
+            sources_status: ReviewStatus::Idle,
+            sources_error: None,
+            sources_note: None,
+            claims_checked: 0,
+            citing: None,
+            model_menu: None,
+            editor_theme_menu: false,
+            feedback_scroll: ScrollHandle::new(),
+            pending_save: None,
+            _save_timer: None,
+            _review: None,
+            _sources: None,
+            _cite: None,
+            _subscription: None,
+        }
+    }
+}
+
+impl WorkState {
+    pub fn menu_open(&self) -> bool {
+        self.model_menu.is_some() || self.editor_theme_menu
+    }
+
+    pub fn close_menu(&mut self) {
+        self.model_menu = None;
+        self.editor_theme_menu = false;
+    }
+
+    /// Issues still highlighted in the draft (edits clear stale ones), in draft order.
+    fn open_issues(&self, state: &EditorState) -> Vec<ProofreadIssue> {
+        state.highlights.iter().filter_map(|h| self.issues.iter().find(|issue| issue.id == h.id)).cloned().collect()
+    }
+
+    fn open_latex_issues(&self, highlights: &[LatexHighlight]) -> Vec<ProofreadIssue> {
+        highlights.iter().filter_map(|h| self.issues.iter().find(|issue| issue.id == h.id)).cloned().collect()
+    }
+
+    /// A review or a source check is running: the draft is read-only until it returns.
+    fn busy(&self) -> bool {
+        self.status == ReviewStatus::Reviewing || self.sources_status == ReviewStatus::Reviewing
+    }
+
+    /// Ids of the source check's findings, which a review leaves in place (and the reverse).
+    fn source_ids(&self) -> std::collections::HashSet<String> {
+        self.issues.iter().filter(|i| i.source.is_some()).map(|i| i.id.clone()).collect()
+    }
+}
+
+/// `ISSUE_LABELS`: the label, its plural and the badge's mark.
+fn issue_label(kind: IssueType) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        IssueType::Spelling => ("Spelling", "Spelling", "Aa"),
+        IssueType::Grammar => ("Grammar", "Grammar", "G"),
+        IssueType::Claim => ("Claim", "Claims", "!"),
+        IssueType::Style => ("Style", "Style", "S"),
+        IssueType::Source => ("Source", "Sources", "[ ]"),
+    }
+}
+
+fn issue_legend(kind: IssueType) -> &'static str {
+    match kind {
+        IssueType::Spelling => "Misspelled words",
+        IssueType::Grammar => "Grammatical errors",
+        IssueType::Claim => "False or unsupported claims, or ones that contradict your essay",
+        IssueType::Style => "Unclear or off-tone wording",
+        IssueType::Source => "Claims your sources back up, ready to cite (Check sources)",
+    }
+}
+
+/// One line, cut to `length` characters with an ellipsis.
+pub fn truncate(text: &str, length: usize) -> String {
+    let single: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() > length {
+        format!("{}…", single.chars().take(length - 1).collect::<String>())
+    } else {
+        single
+    }
+}
+
+impl CowriterApp {
+    pub fn active_latex_file(&self) -> Option<&str> {
+        let latex = self.work.latex.as_ref()?;
+        if !self.sidebar.is_latex_project {
+            return None;
+        }
+        (!latex.relative_path.is_empty()).then_some(latex.relative_path.as_str())
+    }
+
+    pub fn dirty_latex_file(&self) -> Option<&str> {
+        let latex = self.work.latex.as_ref()?;
+        if latex.pending_save.is_some() {
+            return Some(latex.relative_path.as_str());
+        }
+        None
+    }
+
+    pub fn latex_tab_status(&self) -> Option<TabStatus> {
+        self.dirty_latex_file().map(|_| TabStatus { tone: TabTone::Unsaved, count: None, label: "unsaved".into() })
+    }
+
+    pub fn work_has_selection_menu(&self) -> bool {
+        if self.sidebar.is_latex_project {
+            self.work.latex.as_ref().is_some_and(|l| l.selection_menu.is_some())
+        } else {
+            self.work.draft_selection_menu.is_some()
+        }
+    }
+
+    pub fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(latex) = &mut self.work.latex {
+            latex.selection_menu = None;
+            if let Some(editor) = latex.editor.clone() {
+                editor.update(cx, |e, cx| e.clear_selection_menu(cx));
+            }
+        }
+        self.work.draft_selection_menu = None;
+        if let Some(editor) = self.work.editor.clone() {
+            editor.update(cx, |e, cx| e.clear_selection_menu(cx));
+        }
+        cx.notify();
+    }
+
+    fn save_current_latex_feedback(&mut self, cx: &App) {
+        let Some(latex) = &mut self.work.latex else { return };
+        if latex.relative_path.is_empty() {
+            return;
+        }
+        let highlights = latex.editor.as_ref().map(|e| e.read(cx).state.highlights.clone()).unwrap_or_default();
+        latex.file_feedback.insert(
+            latex.relative_path.clone(),
+            SavedFileFeedback {
+                issues: self.work.issues.clone(),
+                highlights,
+                status: self.work.status,
+                error: self.work.error.clone(),
+                essay: self.work.essay.clone(),
+                topic: self.work.topic.clone(),
+                sources_status: self.work.sources_status,
+                sources_error: self.work.sources_error.clone(),
+                sources_note: self.work.sources_note.clone(),
+                claims_checked: self.work.claims_checked,
+            },
+        );
+    }
+
+    fn restore_latex_feedback(&mut self, relative_path: &str) -> Vec<LatexHighlight> {
+        let saved = self.work.latex.as_ref().and_then(|l| l.file_feedback.get(relative_path)).cloned();
+        if let Some(saved) = saved {
+            self.work.issues = saved.issues;
+            self.work.status = saved.status;
+            self.work.error = saved.error;
+            self.work.essay = saved.essay;
+            self.work.topic = saved.topic;
+            self.work.sources_status = saved.sources_status;
+            self.work.sources_error = saved.sources_error;
+            self.work.sources_note = saved.sources_note;
+            self.work.claims_checked = saved.claims_checked;
+            self.work.active = None;
+            saved.highlights
+        } else {
+            self.work.issues.clear();
+            self.work.status = ReviewStatus::Idle;
+            self.work.error = None;
+            self.work.essay = None;
+            self.work.topic = None;
+            self.work.sources_status = ReviewStatus::Idle;
+            self.work.sources_error = None;
+            self.work.sources_note = None;
+            self.work.claims_checked = 0;
+            self.work.active = None;
+            Vec::new()
+        }
+    }
+
+    fn expand_parents(&mut self, relative_path: &str) {
+        let mut prefix = String::new();
+        let parts: Vec<&str> = relative_path.split('/').collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            self.sidebar.expanded_dirs.insert(prefix.clone());
+        }
+    }
+
+    pub fn active_latex_bib_file(&self) -> Option<String> {
+        if let Some(bib) = self.work.latex.as_ref().and_then(|l| l.bib_file.clone()) {
+            return Some(bib);
+        }
+        let root = self.selected_project()?.path.as_deref()?.trim();
+        if root.is_empty() {
+            return None;
+        }
+        crate::project_fs::find_or_create_bib_file(root).ok().map(|(rel, _)| rel)
+    }
+
+    fn ensure_latex_state(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(project) = self.selected_project().cloned() else { return false };
+        let Some(root_path) = project.path.clone().filter(|p| !p.trim().is_empty()) else { return false };
+        let needs_init =
+            self.work.latex.as_ref().is_none_or(|l| l.project_id != project.id || l.root_path != root_path);
+        if needs_init {
+            self.flush_latex_save(cx);
+            let bib_result = crate::project_fs::find_or_create_bib_file(&root_path).ok();
+            let (bib_file, bib_created) = match bib_result {
+                Some((rel, created)) => (Some(rel), created),
+                None => (None, false),
+            };
+            self.work.project = Some(project.id.clone());
+            self.work.latex = Some(LatexWorkState {
+                project_id: project.id,
+                root_path: root_path.clone(),
+                relative_path: String::new(),
+                bib_file,
+                editor: None,
+                open_error: None,
+                binary_file: false,
+                selection_menu: None,
+                pending_save: None,
+                _save_timer: None,
+                _subscription: None,
+                file_feedback: HashMap::new(),
+            });
+            if bib_created {
+                self.refresh_project_files(cx);
+            }
+            self.work.issues.clear();
+            self.work.status = ReviewStatus::Idle;
+            self.work.error = None;
+            self.work.sources_status = ReviewStatus::Idle;
+            self.work.sources_error = None;
+            self.work.sources_note = None;
+            self.work.claims_checked = 0;
+            self.work.active = None;
+            if let Ok(Some(main)) = crate::project_fs::find_main_latex_file(&root_path) {
+                self.expand_parents(&main);
+                self.open_latex_file(main, window, cx);
+            }
+        }
+        self.work.latex.is_some()
+    }
+
+    pub fn open_latex_file(&mut self, relative_path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ensure_latex_state(window, cx) {
+            return;
+        }
+        let already_open =
+            self.work.latex.as_ref().is_some_and(|l| l.relative_path == relative_path && l.editor.is_some());
+        if already_open {
+            return;
+        }
+        self.flush_latex_save(cx);
+        self.save_current_latex_feedback(cx);
+        let root_path = self.work.latex.as_ref().map(|l| l.root_path.clone()).unwrap_or_default();
+        self.expand_parents(&relative_path);
+        let restored = self.restore_latex_feedback(&relative_path);
+        if !crate::project_fs::is_text_editable(&relative_path) {
+            match crate::project_fs::read_project_file(&root_path, &relative_path) {
+                Ok(content) => {
+                    let rp = root_path.clone();
+                    let rel_copy = relative_path.clone();
+                    let editor = cx.new(|cx| {
+                        let mut e = LatexEditor::new(content, false, rp, rel_copy, cx);
+                        e.state.highlights = restored;
+                        e
+                    });
+                    let sub = cx.subscribe_in(&editor, window, Self::on_latex_event);
+                    if let Some(latex) = &mut self.work.latex {
+                        latex.relative_path = relative_path;
+                        latex.editor = Some(editor);
+                        latex.open_error = None;
+                        latex.binary_file = false;
+                        latex.selection_menu = None;
+                        latex._subscription = Some(sub);
+                    }
+                }
+                Err(error) => {
+                    let binary = error.contains("Binary") || error.contains("UTF-8");
+                    if let Some(latex) = &mut self.work.latex {
+                        latex.relative_path = relative_path;
+                        latex.editor = None;
+                        latex.open_error = Some(error);
+                        latex.binary_file = binary;
+                        latex.selection_menu = None;
+                        latex._subscription = None;
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        match crate::project_fs::read_project_file(&root_path, &relative_path) {
+            Ok(content) => {
+                let is_tex = crate::project_fs::is_tex_file(&relative_path);
+                let rp = root_path.clone();
+                let rel_copy = relative_path.clone();
+                let editor = cx.new(|cx| {
+                    let mut e = LatexEditor::new(content, is_tex, rp, rel_copy, cx);
+                    e.state.highlights = restored;
+                    e
+                });
+                let sub = cx.subscribe_in(&editor, window, Self::on_latex_event);
+                if let Some(latex) = &mut self.work.latex {
+                    latex.relative_path = relative_path;
+                    latex.editor = Some(editor);
+                    latex.open_error = None;
+                    latex.binary_file = false;
+                    latex.selection_menu = None;
+                    latex._subscription = Some(sub);
+                }
+            }
+            Err(error) => {
+                let binary = error.contains("Binary") || error.contains("UTF-8");
+                if let Some(latex) = &mut self.work.latex {
+                    latex.relative_path = relative_path;
+                    latex.editor = None;
+                    latex.open_error = Some(error);
+                    latex.binary_file = binary;
+                    latex.selection_menu = None;
+                    latex._subscription = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn handle_latex_entry_deleted(&mut self, relative_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(latex) = &mut self.work.latex else { return };
+        let prefix = format!("{relative_path}/");
+        latex.file_feedback.retain(|k, _| k != relative_path && !k.starts_with(&prefix));
+        let root = latex.root_path.clone();
+        let deleted_bib = latex.bib_file.as_deref().is_some_and(|bib| bib == relative_path || bib.starts_with(&prefix));
+        if latex.relative_path == relative_path || latex.relative_path.starts_with(&prefix) {
+            latex.pending_save = None;
+            latex._save_timer = None;
+            latex.relative_path.clear();
+            latex.editor = None;
+            latex.open_error = None;
+            latex.selection_menu = None;
+            if let Ok(Some(main)) = crate::project_fs::find_main_latex_file(&root) {
+                self.open_latex_file(main, window, cx);
+            }
+        }
+        if deleted_bib {
+            let resolved = crate::project_fs::find_or_create_bib_file(&root).ok();
+            let created = resolved.as_ref().is_some_and(|(_, c)| *c);
+            if let Some(latex) = &mut self.work.latex {
+                latex.bib_file = resolved.map(|(rel, _)| rel);
+            }
+            if created {
+                self.refresh_project_files(cx);
+            }
+        }
+    }
+
+    fn on_latex_event(
+        &mut self,
+        editor: &Entity<LatexEditor>,
+        event: &LatexEditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            LatexEditorEvent::Changed => {
+                let content = editor.read(cx).state.text.clone();
+                let version = editor.read(cx).state.version;
+                if let Some(latex) = &mut self.work.latex {
+                    latex.pending_save = Some((latex.root_path.clone(), latex.relative_path.clone(), content, version));
+                    latex._save_timer = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
+                        this.update(cx, |this, cx| this.flush_latex_save(cx)).ok();
+                    }));
+                }
+                cx.notify();
+            }
+            LatexEditorEvent::SaveRequested => {
+                let content = editor.read(cx).state.text.clone();
+                let version = editor.read(cx).state.version;
+                if let Some(latex) = &mut self.work.latex
+                    && !latex.relative_path.is_empty()
+                {
+                    latex.pending_save = Some((latex.root_path.clone(), latex.relative_path.clone(), content, version));
+                }
+                self.flush_latex_save(cx);
+            }
+            LatexEditorEvent::HighlightsChanged => {
+                if self
+                    .work
+                    .active
+                    .as_ref()
+                    .is_some_and(|id| !editor.read(cx).state.highlights.iter().any(|h| &h.id == id))
+                {
+                    self.work.active = None;
+                }
+                cx.notify();
+            }
+            LatexEditorEvent::IssueClicked(id) => {
+                let kind = self.work.issues.iter().find(|issue| &issue.id == id).map(|issue| issue.kind);
+                if self.work.filter.is_some() && kind != self.work.filter {
+                    self.work.filter = None;
+                }
+                self.focus_issue(Some(id.clone()), cx);
+            }
+            LatexEditorEvent::SelectionMenuChanged(pos) => {
+                if let Some(latex) = &mut self.work.latex {
+                    latex.selection_menu = *pos;
+                }
+                cx.notify();
+            }
+            LatexEditorEvent::OpenFile(rel) => {
+                self.open_latex_file(rel.clone(), window, cx);
+            }
+            LatexEditorEvent::ReferenceClicked(reference) => {
+                let Some(root_path) = self.work.latex.as_ref().map(|l| l.root_path.clone()) else { return };
+                match reference {
+                    crate::latex::parser::VisualReferenceKind::Cite { key, note } => {
+                        let visible_docs = self.docs.visible();
+                        let mut bib_paths = Vec::new();
+                        if let Some(active_bib) = self.active_latex_bib_file() {
+                            bib_paths.push(active_bib);
+                        }
+                        if let Ok(all_bibs) = crate::project_fs::list_bib_files(&root_path) {
+                            for rel in all_bibs {
+                                if !bib_paths.contains(&rel) {
+                                    bib_paths.push(rel);
+                                }
+                            }
+                        }
+                        let active_rel = self.work.latex.as_ref().map(|l| l.relative_path.as_str());
+                        let mut bib_sources = Vec::with_capacity(bib_paths.len());
+                        for rel in bib_paths {
+                            let content = if active_rel == Some(rel.as_str()) {
+                                Some(editor.read(cx).state.text.clone())
+                            } else {
+                                crate::project_fs::read_project_file(&root_path, &rel).ok()
+                            };
+                            if let Some(text) = content {
+                                bib_sources.push((rel, text));
+                            }
+                        }
+                        match crate::latex::bib::resolve_citation(
+                            key,
+                            note.as_deref(),
+                            &self.citations.citations,
+                            &visible_docs,
+                            &bib_sources,
+                        ) {
+                            Some(crate::latex::bib::ResolvedCitation::Document { document_id, page }) => {
+                                self.sidebar.mode = crate::app::SidebarMode::Tabs;
+                                self.open_source(document_id, page, window, cx);
+                            }
+                            Some(crate::latex::bib::ResolvedCitation::BibEntry { relative_path, offset }) => {
+                                self.open_latex_file(relative_path, window, cx);
+                                self.with_latex_editor(cx, |ed, cx| ed.reveal_near(offset, cx));
+                            }
+                            None => {}
+                        }
+                    }
+                    crate::latex::parser::VisualReferenceKind::Ref { label } => {
+                        let text = editor.read(cx).state.text.clone();
+                        if let Some(offset) = crate::project_fs::find_label_in_source(&text, label) {
+                            editor.update(cx, |ed, cx| ed.reveal_near(offset, cx));
+                        } else if let Some((rel_path, offset)) =
+                            crate::project_fs::find_label_in_project(&root_path, label)
+                        {
+                            self.open_latex_file(rel_path, window, cx);
+                            self.with_latex_editor(cx, |ed, cx| ed.reveal_near(offset, cx));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn flush_latex_save(&mut self, cx: &mut Context<Self>) {
+        let Some(latex) = &mut self.work.latex else { return };
+        latex._save_timer = None;
+        let Some((root, rel, content, version)) = latex.pending_save.take() else { return };
+        let editor = latex.editor.clone();
+        let rel_check = rel.clone();
+        let task =
+            cx.background_executor().spawn(async move { crate::project_fs::write_project_file(&root, &rel, &content) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        if let Some(e) = editor
+                            && this.work.latex.as_ref().is_some_and(|l| l.relative_path == rel_check)
+                        {
+                            e.update(cx, |ed, _| ed.state.mark_saved(version));
+                        }
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("Could not save '{rel_check}': {error}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn flush_latex_save_now(&mut self) {
+        let Some(latex) = &mut self.work.latex else { return };
+        latex._save_timer = None;
+        if let Some((root, rel, content, _)) = latex.pending_save.take() {
+            crate::project_fs::write_project_file(&root, &rel, &content).ok();
+        }
+    }
+
+    pub(crate) fn with_latex_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut LatexEditor, &mut Context<LatexEditor>),
+    ) {
+        if let Some(editor) = self.work.latex.as_ref().and_then(|l| l.editor.clone()) {
+            editor.update(cx, change);
+        }
+    }
+
+    /// The editor for the open project, made from its saved draft when the project changes.
+    fn work_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<DraftEditor>> {
+        let project = self.selected_project()?.clone();
+        if self.work.project.as_deref() != Some(project.id.as_str()) || self.work.editor.is_none() {
+            self.flush_draft_save(cx);
+            let state = EditorState::new(json::load(project.draft.as_ref()));
+            let editor = cx.new(|cx| DraftEditor::new(state, cx));
+            let subscription = cx.subscribe_in(&editor, window, Self::on_draft_event);
+            self.work = WorkState {
+                editor: Some(editor.clone()),
+                project: Some(project.id),
+                _subscription: Some(subscription),
+                ..WorkState::default()
+            };
+        }
+        self.work.editor.clone()
+    }
+
+    fn on_draft_event(
+        &mut self,
+        editor: &Entity<DraftEditor>,
+        event: &DraftEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DraftEvent::Changed => {
+                let Some(project_id) = self.work.project.clone() else { return };
+                let draft = json::save(&editor.read(cx).state.doc);
+                if let Some(project) = self.projects.items.iter_mut().find(|p| p.id == project_id) {
+                    project.draft = Some(draft.clone());
+                }
+                self.work.pending_save = Some((project_id, draft));
+                self.work._save_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
+                    this.update(cx, |this, cx| this.flush_draft_save(cx)).ok();
+                }));
+                cx.notify();
+            }
+            DraftEvent::HighlightsChanged => {
+                if self
+                    .work
+                    .active
+                    .as_ref()
+                    .is_some_and(|id| !editor.read(cx).state.highlights.iter().any(|h| &h.id == id))
+                {
+                    self.work.active = None;
+                }
+                cx.notify();
+            }
+            DraftEvent::IssueClicked(id) => {
+                let kind = self.work.issues.iter().find(|issue| &issue.id == id).map(|issue| issue.kind);
+                if self.work.filter.is_some() && kind != self.work.filter {
+                    self.work.filter = None;
+                }
+                self.focus_issue(Some(id.clone()), cx);
+            }
+            DraftEvent::SelectionMenuChanged(pos) => {
+                self.work.draft_selection_menu = *pos;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Saves the waiting draft now, in the background.
+    pub fn flush_draft_save(&mut self, cx: &mut Context<Self>) {
+        self.work._save_timer = None;
+        let Some((project_id, draft)) = self.work.pending_save.take() else { return };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.save_draft(&project_id, Some(&draft)) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("Could not save the draft: {error}"));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Saves the waiting draft before the window goes (nothing would finish after).
+    pub fn flush_draft_save_now(&mut self) {
+        self.work._save_timer = None;
+        if let Some((project_id, draft)) = self.work.pending_save.take() {
+            self.client.save_draft(&project_id, Some(&draft)).ok();
+        }
+    }
+
+    fn with_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut DraftEditor, &mut Context<DraftEditor>),
+    ) {
+        if let Some(editor) = self.work.editor.clone() {
+            editor.update(cx, change);
+        }
+    }
+
+    /// Marks an issue in the draft and the panel (`focusIssue`).
+    fn focus_issue(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.work.active = id.clone();
+        if self.sidebar.is_latex_project {
+            self.with_latex_editor(cx, |editor, cx| editor.update_state(cx, |state| state.active = id));
+        } else {
+            self.with_editor(cx, |editor, cx| editor.update_state(cx, |state| state.active = id));
+        }
+        if let Some(index) = self.visible_issue_index(cx) {
+            self.work.feedback_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
+    fn visible_issue_index(&self, cx: &Context<Self>) -> Option<usize> {
+        let active = self.work.active.as_ref()?;
+        let issues = if self.sidebar.is_latex_project {
+            let editor = self.work.latex.as_ref()?.editor.as_ref()?.read(cx);
+            self.work.open_latex_issues(&editor.state.highlights)
+        } else {
+            let editor = self.work.editor.as_ref()?.read(cx);
+            self.work.open_issues(&editor.state)
+        };
+        issues
+            .iter()
+            .filter(|issue| self.work.filter.is_none_or(|f| f == issue.kind))
+            .position(|issue| &issue.id == active)
+    }
+
+    /// A card was picked: mark its issue and bring it into view in the draft.
+    fn select_issue(&mut self, id: String, cx: &mut Context<Self>) {
+        self.focus_issue(Some(id.clone()), cx);
+        if self.sidebar.is_latex_project {
+            self.with_latex_editor(cx, |editor, cx| {
+                if let Some((from, _)) = editor.state.highlight_range(&id) {
+                    editor.reveal(from, cx);
+                }
+            });
+        } else {
+            self.with_editor(cx, |editor, cx| {
+                if let Some((from, _)) = editor.state.highlight_range(&id) {
+                    editor.reveal(from, cx);
+                }
+            });
+        }
+    }
+
+    fn hover_issue(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let shown = id.or_else(|| self.work.active.clone());
+        if self.sidebar.is_latex_project {
+            self.with_latex_editor(cx, |editor, cx| {
+                if editor.state.active != shown {
+                    editor.update_state(cx, |state| state.active = shown);
+                }
+            });
+        } else {
+            self.with_editor(cx, |editor, cx| {
+                if editor.state.active != shown {
+                    editor.update_state(cx, |state| state.active = shown);
+                }
+            });
+        }
+    }
+
+    fn review_latex_range(&mut self, scope: Option<Range<usize>>, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let Some(editor) = self.work.latex.as_ref().and_then(|l| l.editor.clone()) else { return };
+        let Some(project_id) = self.work.latex.as_ref().map(|l| l.project_id.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        self.work.model_menu = None;
+        self.close_selection_menu(cx);
+        let source = editor.read(cx).state.text.clone();
+        let prose = match &scope {
+            Some(range) => latex_prose::extract_range(&source, range.clone()),
+            None => latex_prose::extract_document(&source),
+        };
+        if prose.text.trim().is_empty() {
+            self.work.status = ReviewStatus::Error;
+            self.work.error = Some("Write or select some text before asking for a review.".into());
+            cx.notify();
+            return;
+        }
+        self.work.status = ReviewStatus::Reviewing;
+        self.work.error = None;
+        self.work.active = None;
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: prose.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.proofread(&request) });
+        self.work._review = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.work.latex.as_ref().and_then(|l| l.editor.as_ref()) != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (from, to) = prose.map_utf16_range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, from, to))
+                            })
+                            .collect();
+                        let sources = this.work.source_ids();
+                        let removed_ids: std::collections::HashSet<String> = editor
+                            .read(cx)
+                            .state
+                            .highlights
+                            .iter()
+                            .filter(|h| {
+                                !sources.contains(&h.id)
+                                    && scope.as_ref().is_none_or(|r| h.end > r.start && h.start < r.end)
+                            })
+                            .map(|h| h.id.clone())
+                            .collect();
+                        this.work.issues.retain(|i| !removed_ids.contains(&i.id));
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.essay = result.essay_file.map(|file| (file, result.essay_truncated));
+                        this.work.topic = result.topic;
+                        this.work.status = ReviewStatus::Reviewed;
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| removed_ids.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.status = ReviewStatus::Error;
+                        let text = error.to_string();
+                        this.work.error =
+                            Some(if text.is_empty() { "Could not review the document.".into() } else { text });
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn check_latex_sources_range(&mut self, scope: Option<Range<usize>>, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let Some(editor) = self.work.latex.as_ref().and_then(|l| l.editor.clone()) else { return };
+        let Some(project_id) = self.work.latex.as_ref().map(|l| l.project_id.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        self.work.model_menu = None;
+        self.close_selection_menu(cx);
+        let source = editor.read(cx).state.text.clone();
+        let prose = match &scope {
+            Some(range) => latex_prose::extract_range_for_corroboration(&source, range.clone()),
+            None => latex_prose::extract_document_for_corroboration(&source),
+        };
+        if prose.text.trim().is_empty() {
+            self.work.sources_status = ReviewStatus::Error;
+            self.work.sources_error = Some("Write or select some text before checking it against your sources.".into());
+            cx.notify();
+            return;
+        }
+        self.work.sources_status = ReviewStatus::Reviewing;
+        self.work.sources_error = None;
+        self.work.active = None;
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: prose.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.corroborate(&request) });
+        self.work._sources = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.work.latex.as_ref().and_then(|l| l.editor.as_ref()) != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (from, to) = prose.map_utf16_range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, from, to))
+                            })
+                            .collect();
+                        let previous = this.work.source_ids();
+                        let removed_ids: std::collections::HashSet<String> = editor
+                            .read(cx)
+                            .state
+                            .highlights
+                            .iter()
+                            .filter(|h| {
+                                previous.contains(&h.id)
+                                    && scope.as_ref().is_none_or(|r| h.end > r.start && h.start < r.end)
+                            })
+                            .map(|h| h.id.clone())
+                            .collect();
+                        this.work.issues.retain(|i| !removed_ids.contains(&i.id));
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.sources_note = result.note;
+                        this.work.claims_checked = result.claims_checked;
+                        this.work.sources_status = ReviewStatus::Reviewed;
+                        this.renumber_source_issues();
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| removed_ids.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.sources_status = ReviewStatus::Error;
+                        let text = error.to_string();
+                        this.work.sources_error = Some(if text.is_empty() {
+                            "Could not check claims against your sources.".into()
+                        } else {
+                            text
+                        });
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn review_draft_selection(&mut self, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let (Some(editor), Some(project_id)) = (self.work.editor.clone(), self.work.project.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        let (from, to) = editor.read(cx).state.selection();
+        if from == to {
+            return;
+        }
+        self.work.model_menu = None;
+        self.close_selection_menu(cx);
+        let draft = DraftText::from_range(&editor.read(cx).state.doc, from, to);
+        if draft.text.trim().is_empty() {
+            return;
+        }
+        self.work.status = ReviewStatus::Reviewing;
+        self.work.error = None;
+        self.work.active = None;
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: draft.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.proofread(&request) });
+        self.work._review = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.work.editor.as_ref() != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (f, t) = draft.range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, f, t))
+                            })
+                            .collect();
+                        let sel_start = crate::draft::text::to_linear(&editor.read(cx).state.doc, from);
+                        let sel_end = crate::draft::text::to_linear(&editor.read(cx).state.doc, to);
+                        let sources = this.work.source_ids();
+                        let removed: std::collections::HashSet<String> = editor
+                            .read(cx)
+                            .state
+                            .highlights
+                            .iter()
+                            .filter(|h| !sources.contains(&h.id) && h.end > sel_start && h.start < sel_end)
+                            .map(|h| h.id.clone())
+                            .collect();
+                        this.work.issues.retain(|i| !removed.contains(&i.id));
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.essay = result.essay_file.map(|file| (file, result.essay_truncated));
+                        this.work.topic = result.topic;
+                        this.work.status = ReviewStatus::Reviewed;
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| removed.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.status = ReviewStatus::Error;
+                        this.work.error = Some(error.to_string());
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn check_draft_sources_selection(&mut self, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let (Some(editor), Some(project_id)) = (self.work.editor.clone(), self.work.project.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        let (from, to) = editor.read(cx).state.selection();
+        if from == to {
+            return;
+        }
+        self.work.model_menu = None;
+        self.close_selection_menu(cx);
+        let draft = DraftText::from_range(&editor.read(cx).state.doc, from, to);
+        if draft.text.trim().is_empty() {
+            return;
+        }
+        self.work.sources_status = ReviewStatus::Reviewing;
+        self.work.sources_error = None;
+        self.work.active = None;
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: draft.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.corroborate(&request) });
+        self.work._sources = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.work.editor.as_ref() != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (f, t) = draft.range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, f, t))
+                            })
+                            .collect();
+                        let sel_start = crate::draft::text::to_linear(&editor.read(cx).state.doc, from);
+                        let sel_end = crate::draft::text::to_linear(&editor.read(cx).state.doc, to);
+                        let previous = this.work.source_ids();
+                        let removed: std::collections::HashSet<String> = editor
+                            .read(cx)
+                            .state
+                            .highlights
+                            .iter()
+                            .filter(|h| previous.contains(&h.id) && h.end > sel_start && h.start < sel_end)
+                            .map(|h| h.id.clone())
+                            .collect();
+                        this.work.issues.retain(|i| !removed.contains(&i.id));
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.sources_note = result.note;
+                        this.work.claims_checked = result.claims_checked;
+                        this.work.sources_status = ReviewStatus::Reviewed;
+                        this.renumber_source_issues();
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| removed.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.sources_status = ReviewStatus::Error;
+                        this.work.sources_error = Some(error.to_string());
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn ask_chat_about_selection(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_selection_menu(cx);
+        let quoted = text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+        let prompt = format!("{quoted}\n\n");
+        self.chat.composer.update(cx, |composer, cx| {
+            composer.set_value(prompt, window, cx);
+            composer.focus(window, cx);
+        });
+        self.active_view = ProjectView::Chat;
+        cx.notify();
+    }
+
+    fn dispatch_selection_action(&mut self, id: SelectionActionId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.is_latex_project {
+            let Some(editor) = self.work.latex.as_ref().and_then(|l| l.editor.clone()) else { return };
+            let (s, e) = editor.read(cx).state.selection();
+            if s >= e {
+                return;
+            }
+            match id {
+                SelectionActionId::ReviewSelection => self.review_latex_range(Some(s..e), cx),
+                SelectionActionId::CheckSourcesSelection => self.check_latex_sources_range(Some(s..e), cx),
+                SelectionActionId::AskChatSelection => {
+                    let selected = editor.read(cx).state.selected_text().to_owned();
+                    self.ask_chat_about_selection(selected, window, cx);
+                }
+            }
+        } else {
+            let Some(editor) = self.work.editor.clone() else { return };
+            if editor.read(cx).state.is_collapsed() {
+                return;
+            }
+            match id {
+                SelectionActionId::ReviewSelection => self.review_draft_selection(cx),
+                SelectionActionId::CheckSourcesSelection => self.check_draft_sources_selection(cx),
+                SelectionActionId::AskChatSelection => {
+                    let selected = editor.read(cx).state.selected_text();
+                    self.ask_chat_about_selection(selected, window, cx);
+                }
+            }
+        }
+    }
+
+    fn review_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let (Some(editor), Some(project_id)) = (self.work.editor.clone(), self.work.project.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        self.work.model_menu = None;
+        let draft = editor.read(cx).state.draft_text();
+        if draft.text.trim().is_empty() {
+            self.work.status = ReviewStatus::Error;
+            self.work.error = Some("Write something before asking for a review.".into());
+            cx.notify();
+            return;
+        }
+        self.work.status = ReviewStatus::Reviewing;
+        self.work.error = None;
+        self.work.active = None;
+        // Offsets refer to this exact text, so edits are paused until the review returns.
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: draft.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.proofread(&request) });
+        self.work._review = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                // The project changed meanwhile: this editor is gone.
+                if this.work.editor.as_ref() != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (from, to) = draft.range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, from, to))
+                            })
+                            .collect();
+                        // The source check's findings stay; the last review's go.
+                        let sources = this.work.source_ids();
+                        this.work.issues.retain(|i| i.source.is_some());
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.essay = result.essay_file.map(|file| (file, result.essay_truncated));
+                        this.work.topic = result.topic;
+                        this.work.status = ReviewStatus::Reviewed;
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| !sources.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.status = ReviewStatus::Error;
+                        let text = error.to_string();
+                        this.work.error =
+                            Some(if text.is_empty() { "Could not review the draft.".into() } else { text });
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Whether the open project has a source ready to search.
+    fn has_ready_sources(&self) -> bool {
+        self.docs.project_id() == self.work.project.as_deref()
+            && self.docs.documents.iter().any(|d| d.index_status == crate::api::DocumentIndexStatus::Ready)
+    }
+
+    /// "Check sources": finds the draft's claims that the project's sources back up or contradict.
+    fn check_sources(&mut self, cx: &mut Context<Self>) {
+        let Some((connection_id, provider, model)) = self.model_target() else { return };
+        let (Some(editor), Some(project_id)) = (self.work.editor.clone(), self.work.project.clone()) else { return };
+        if self.work.busy() {
+            return;
+        }
+        self.work.model_menu = None;
+        let draft = editor.read(cx).state.draft_text();
+        if draft.text.trim().is_empty() {
+            self.work.sources_status = ReviewStatus::Error;
+            self.work.sources_error = Some("Write something before checking it against your sources.".into());
+            cx.notify();
+            return;
+        }
+        self.work.sources_status = ReviewStatus::Reviewing;
+        self.work.sources_error = None;
+        self.work.active = None;
+        // Offsets refer to this exact text, so edits are paused until the check returns.
+        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = true));
+        let request = ProofreadRequest { project_id, connection_id, provider, model, text: draft.text.clone() };
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.corroborate(&request) });
+        self.work._sources = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.work.editor.as_ref() != Some(&editor) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        let ranges: Vec<_> = result
+                            .issues
+                            .iter()
+                            .filter_map(|issue| {
+                                let (from, to) = draft.range(issue.start, issue.end)?;
+                                Some((issue.id.clone(), issue.kind, from, to))
+                            })
+                            .collect();
+                        // The review's issues stay; the last check's findings go.
+                        let previous = this.work.source_ids();
+                        this.work.issues.retain(|i| i.source.is_none());
+                        this.work
+                            .issues
+                            .extend(result.issues.into_iter().filter(|i| ranges.iter().any(|r| r.0 == i.id)));
+                        this.work.sources_note = result.note;
+                        this.work.claims_checked = result.claims_checked;
+                        this.work.sources_status = ReviewStatus::Reviewed;
+                        this.renumber_source_issues();
+                        editor.update(cx, |editor, cx| {
+                            editor.update_state(cx, |state| {
+                                state.read_only = false;
+                                state.merge_highlights(|h| previous.contains(&h.id), ranges);
+                            })
+                        });
+                    }
+                    Err(error) => {
+                        this.work.sources_status = ReviewStatus::Error;
+                        let text = error.to_string();
+                        this.work.sources_error = Some(if text.is_empty() {
+                            "Could not check the draft against your sources.".into()
+                        } else {
+                            text
+                        });
+                        editor.update(cx, |editor, cx| editor.update_state(cx, |state| state.read_only = false));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Keeps the "Cite as [n]" of supported claims in step with the project's citations.
+    pub fn renumber_source_issues(&mut self) {
+        if self.citations.project_id() == self.work.project.as_deref() {
+            crate::citations::renumber(&mut self.work.issues, &self.citations.citations);
+        }
+    }
+
+    /// Saves a supported claim's citation, then puts its `[n]` after the claim in the draft.
+    fn cite_issue(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.work.citing.is_some() {
+            return;
+        }
+        let Some(project_id) = self.work.project.clone() else { return };
+        let Some(issue) = self.work.issues.iter().find(|i| i.id == id).cloned() else { return };
+        let Some(source) = issue.source.clone().filter(|s| s.verdict == Verdict::Supports) else { return };
+        self.work.citing = Some(id.clone());
+        let input = NewCitation {
+            document_id: source.document_id,
+            claim: issue.quote.clone(),
+            passage: Some(source.passage.clone()).filter(|p| !p.is_empty()),
+            chunk_id: source.chunk_id,
+            page: source.page,
+        };
+        let client = self.client.clone();
+        let pid = project_id.clone();
+        let task = cx.background_executor().spawn(async move { client.create_citation(&pid, &input) });
+        self.work._cite = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.work.citing = None;
+                match result {
+                    Ok(citation) => {
+                        if this.sidebar.is_latex_project {
+                            let cite_key = citation.cite_key.clone().or_else(|| {
+                                this.citations
+                                    .citations
+                                    .iter()
+                                    .find(|c| c.document_id == citation.document_id && c.cite_key.is_some())
+                                    .and_then(|c| c.cite_key.clone())
+                            });
+                            if this.work.latex.as_ref().is_some_and(|l| l.project_id == project_id) {
+                                this.with_latex_editor(cx, |editor, cx| {
+                                    editor.command(cx, |state| {
+                                        state.insert_citation_for_highlight(&id, citation.number, cite_key.as_deref())
+                                    })
+                                });
+                            }
+                            if let Some(bib_rel) = citation.bib_file.clone() {
+                                let reload_target = if let Some(latex) = &mut this.work.latex {
+                                    latex.bib_file = Some(bib_rel.clone());
+                                    if latex.relative_path == bib_rel {
+                                        latex.pending_save = None;
+                                        latex._save_timer = None;
+                                        Some((latex.root_path.clone(), latex.editor.clone()))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some((root, Some(editor))) = reload_target
+                                    && let Ok(content) = crate::project_fs::read_project_file(&root, &bib_rel)
+                                {
+                                    editor.update(cx, |ed, cx| ed.reload_from_disk(content, cx));
+                                }
+                                if citation.bib_registered {
+                                    this.refresh_project_files(cx);
+                                }
+                            }
+                        } else if this.work.project.as_deref() == Some(project_id.as_str()) {
+                            this.with_editor(cx, |editor, cx| {
+                                editor.command(cx, |state| state.insert_citation_for_highlight(&id, citation.number))
+                            });
+                        }
+                        this.citation_added(&project_id, citation);
+                    }
+                    Err(error) => this.error = Some(format!("Could not save the citation: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub fn render_work(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.palette();
+        if self.sidebar.is_latex_project {
+            self.ensure_latex_state(window, cx);
+            let latex_editor = self.work.latex.as_ref().and_then(|l| l.editor.clone());
+            let open_issues = latex_editor
+                .as_ref()
+                .map(|e| self.work.open_latex_issues(&e.read(cx).state.highlights))
+                .unwrap_or_default();
+            let menu = self.work.latex.as_ref().and_then(|l| l.selection_menu).and_then(|pt| {
+                let chars = latex_editor.as_ref().map_or(0, |e| e.read(cx).state.selected_text().chars().count());
+                (chars > 0).then_some((pt, chars))
+            });
+            let toolbar = self.render_latex_toolbar(latex_editor.as_ref(), &palette, cx);
+            let body: AnyElement = if let Some(editor) = latex_editor {
+                editor.into_any_element()
+            } else if let Some(err) = self.work.latex.as_ref().and_then(|l| l.open_error.clone()) {
+                let rel = self.work.latex.as_ref().map(|l| l.relative_path.clone()).unwrap_or_default();
+                let binary = self.work.latex.as_ref().is_some_and(|l| l.binary_file);
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(r(8.))
+                    .px(r(24.))
+                    .text_center()
+                    .child(
+                        div()
+                            .font_family(mono_font(cx))
+                            .text_size(r(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text)
+                            .child(rel),
+                    )
+                    .child(
+                        div()
+                            .text_size(r(12.5))
+                            .text_color(if binary { palette.text_3 } else { palette.danger })
+                            .child(err),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(r(13.))
+                    .text_color(palette.text_3)
+                    .child("Select a file from the Files sidebar to edit.")
+                    .into_any_element()
+            };
+            return div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(div().flex_1().min_w_0().flex().flex_col().child(toolbar).child(body))
+                .child(self.render_feedback(open_issues, &palette, cx))
+                .when_some(menu, |this, (pt, chars)| this.child(self.render_selection_menu(pt, chars, &palette, cx)))
+                .into_any_element();
+        }
+        let Some(editor) = self.work_editor(window, cx) else { return div().into_any_element() };
+        let open_issues = self.work.open_issues(&editor.read(cx).state);
+        let menu = self.work.draft_selection_menu.and_then(|pt| {
+            let chars = editor.read(cx).state.selected_text().chars().count();
+            (chars > 0).then_some((pt, chars))
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_draft_toolbar(&editor, cx))
+                    .child(editor.clone()),
+            )
+            .child(self.render_feedback(open_issues, &palette, cx))
+            .when_some(menu, |this, (pt, chars)| this.child(self.render_selection_menu(pt, chars, &palette, cx)))
+            .into_any_element()
+    }
+
+    fn render_selection_menu(
+        &self,
+        pos: Point<Pixels>,
+        selected_chars: usize,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let ctx = SelectionActionContext {
+            has_model: self.model_target().is_some(),
+            has_ready_sources: self.has_ready_sources(),
+            busy: self.work.busy(),
+            selected_chars,
+        };
+        let specs = selection_actions::selection_actions(&ctx);
+        let bar = div()
+            .id("selection-action-menu")
+            .px(r(4.))
+            .py(r(4.))
+            .flex()
+            .items_center()
+            .gap(r(2.))
+            .rounded(r(RADIUS_MD))
+            .border_1()
+            .border_color(palette.dialog_border)
+            .bg(palette.elevated)
+            .shadow_md()
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(specs.into_iter().map(|spec| {
+                let id = spec.id;
+                let tip = spec.disabled_reason.unwrap_or(spec.description);
+                div()
+                    .id(SharedString::from(format!("sel-action-{}", spec.label)))
+                    .h(r(28.))
+                    .px(r(9.))
+                    .flex()
+                    .items_center()
+                    .gap(r(5.))
+                    .rounded(r(RADIUS_SM))
+                    .text_size(r(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if spec.enabled { palette.text } else { palette.text_3 })
+                    .when(spec.enabled, |this| {
+                        this.cursor_pointer().hover(move |s| s.bg(palette.hover)).on_click(
+                            cx.listener(move |this, _, window, cx| this.dispatch_selection_action(id, window, cx)),
+                        )
+                    })
+                    .when(!spec.enabled, |this| this.opacity(0.55))
+                    .tooltip(Tip::text(tip).build())
+                    .child(icon(spec.icon).size(13.).color(if spec.enabled { palette.accent } else { palette.text_3 }))
+                    .child(spec.label)
+            }));
+        deferred(
+            anchored()
+                .position(pos)
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(12.))
+                .child(crate::motion::pop_in("selection-menu-in", bar)),
+        )
+        .into_any_element()
+    }
+
+    fn render_latex_toolbar(
+        &mut self,
+        editor: Option<&Entity<LatexEditor>>,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let (mode, is_tex, words, dirty) = match editor {
+            Some(e) => {
+                let ed = e.read(cx);
+                (ed.mode, ed.is_tex, ed.state.word_count(), ed.state.is_dirty())
+            }
+            None => (LatexViewMode::Source, false, 0, false),
+        };
+        let rel = self.work.latex.as_ref().map(|l| l.relative_path.clone()).unwrap_or_default();
+        let mode_btn = |id: &'static str, label: &'static str, target: LatexViewMode, enabled: bool| {
+            let active = mode == target;
+            let ed = editor.cloned();
+            div()
+                .id(id)
+                .h(r(24.))
+                .px(r(10.))
+                .flex()
+                .items_center()
+                .rounded(r(RADIUS_SM))
+                .text_size(r(11.5))
+                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .map(|this| {
+                    if active {
+                        this.bg(palette.elevated).border_1().border_color(palette.border_soft).text_color(palette.text)
+                    } else if enabled {
+                        this.text_color(palette.text_2).cursor_pointer().hover(move |s| s.text_color(palette.text))
+                    } else {
+                        this.text_color(palette.text_3).opacity(0.5)
+                    }
+                })
+                .when(!enabled, |this| this.tooltip(Tip::text("Visual mode is available for .tex files").build()))
+                .when(enabled && ed.is_some(), |this| {
+                    let ed = ed.unwrap();
+                    this.focus_ring().on_click(cx.listener(move |_, _, _, cx| {
+                        ed.update(cx, |e, cx| e.set_mode(target, cx));
+                    }))
+                })
+                .child(label)
+        };
+        let mode_toggle = div()
+            .p(r(2.))
+            .flex()
+            .gap(r(2.))
+            .rounded(r(RADIUS_MD))
+            .border_1()
+            .border_color(palette.border_soft)
+            .bg(palette.sidebar)
+            .child(mode_btn("latex-mode-source", "Source", LatexViewMode::Source, true))
+            .child(mode_btn("latex-mode-visual", "Visual", LatexViewMode::Visual, is_tex));
+
+        let active_fmt = editor.map(|e| e.read(cx).state.active_visual_state()).unwrap_or_default();
+        let fmt_buttons: [LatexFormatButton; 9] = [
+            ("Bold", "B", active_fmt.bold, |s| s.toggle_wrap("\\textbf{", "}")),
+            ("Italic", "I", active_fmt.italic, |s| s.toggle_wrap("\\textit{", "}")),
+            ("Underline", "U", active_fmt.underline, |s| s.toggle_wrap("\\underline{", "}")),
+            ("Heading 1", "H1", active_fmt.heading_level == Some(1), |s| s.set_heading_level(1)),
+            ("Heading 2", "H2", active_fmt.heading_level == Some(2), |s| s.set_heading_level(2)),
+            ("Heading 3", "H3", active_fmt.heading_level == Some(3), |s| s.set_heading_level(3)),
+            ("Bulleted list", "•", active_fmt.bullet_list, |s| s.insert_list("itemize")),
+            ("Numbered list", "1.", active_fmt.ordered_list, |s| s.insert_list("enumerate")),
+            ("Math", "∑", false, |s| s.toggle_wrap("$", "$")),
+        ];
+        let formats = div().flex().gap(r(2.)).children(fmt_buttons.into_iter().map(|(label, glyph, pressed, cmd)| {
+            let ed = editor.cloned();
+            let enabled = ed.is_some() && is_tex;
+            div()
+                .id(SharedString::from(format!("latex-fmt-{label}")))
+                .min_w(r(28.))
+                .h(r(28.))
+                .px(r(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(r(6.))
+                .text_size(r(12.5))
+                .text_color(if !enabled {
+                    palette.text_3
+                } else if pressed {
+                    palette.text
+                } else {
+                    palette.text_2
+                })
+                .when(enabled && pressed, |this| this.bg(palette.active))
+                .when(!enabled, |this| this.opacity(0.45))
+                .when(enabled, |this| {
+                    this.cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(if pressed { palette.active } else { palette.hover }).text_color(palette.text)
+                        })
+                        .focus_ring()
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            if let Some(ed) = &ed {
+                                ed.update(cx, |e, cx| {
+                                    e.command(cx, cmd);
+                                    e.focus(window, cx);
+                                });
+                            }
+                        }))
+                })
+                .map(|this| match label {
+                    "Bold" | "Heading 1" | "Heading 2" | "Heading 3" => this.font_weight(FontWeight::BOLD),
+                    "Italic" => this.italic(),
+                    "Underline" => this.underline(),
+                    _ => this,
+                })
+                .tooltip(Tip::text(label).build())
+                .child(glyph)
+        }));
+
+        let file_badge = (!rel.is_empty()).then(|| {
+            div()
+                .id("latex-file-badge")
+                .flex()
+                .items_center()
+                .gap(r(6.))
+                .px(r(8.))
+                .h(r(26.))
+                .rounded(r(RADIUS_SM))
+                .bg(palette.sidebar)
+                .border_1()
+                .border_color(palette.border_soft)
+                .font_family(mono_font(cx))
+                .text_size(r(11.))
+                .text_color(palette.text_2)
+                .cursor_pointer()
+                .tooltip(Tip::text("Save now (Ctrl+S)").build())
+                .on_click(cx.listener(|this, _, _, cx| this.flush_latex_save(cx)))
+                .child(div().max_w(r(180.)).truncate().child(rel))
+                .when(dirty, |this| this.child(div().size(r(7.)).rounded_full().bg(palette.status_warning)))
+        });
+
+        let reviewing = self.work.status == ReviewStatus::Reviewing;
+        let checking = self.work.sources_status == ReviewStatus::Reviewing;
+        let busy = self.work.busy();
+        let target = self.model_target();
+        let has_sources = self.has_ready_sources();
+        let can_review = target.is_some() && !busy && editor.is_some();
+        let can_check = target.is_some() && has_sources && !busy && editor.is_some();
+        let check_button =
+            div()
+                .id("latex-check-sources")
+                .h(r(30.))
+                .px(r(12.))
+                .flex()
+                .items_center()
+                .gap(r(6.))
+                .rounded_full()
+                .border_1()
+                .border_color(palette.border)
+                .text_color(palette.text)
+                .text_size(r(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .map(|this| {
+                    if can_check {
+                        this.cursor_pointer().hover(move |s| s.bg(palette.hover))
+                    } else {
+                        this.opacity(0.5)
+                    }
+                })
+                .when(can_check, |this| {
+                    this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.check_latex_sources_range(None, cx)))
+                })
+                .child(if checking {
+                    status_glyph(StatusTone::Running, 12., palette.text_2)
+                } else {
+                    icon("cite").size(13.).color(palette.text_2).into_any_element()
+                })
+                .child(if checking { "Checking…" } else { "Check sources" });
+        let review_button = div()
+            .id("latex-review-doc")
+            .h(r(30.))
+            .px(r(14.))
+            .flex()
+            .items_center()
+            .gap(r(7.))
+            .rounded_full()
+            .bg(palette.accent)
+            .text_color(palette.accent_ink)
+            .text_size(r(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|this| if can_review { this.cursor_pointer() } else { this.opacity(0.5) })
+            .when(can_review, |this| {
+                this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.review_latex_range(None, cx)))
+            })
+            .when(reviewing, |this| this.child(status_glyph(StatusTone::Running, 12., palette.accent_ink)))
+            .child(if reviewing { "Reviewing…" } else { "Review document" });
+
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(r(10.))
+            .gap_y(r(8.))
+            .px(r(16.))
+            .py(r(8.))
+            .border_b_1()
+            .border_color(palette.border_soft)
+            .child(mode_toggle)
+            .children(file_badge)
+            .child(formats)
+            .child(
+                div()
+                    .text_size(r(11.))
+                    .text_color(palette.text_3)
+                    .child(format!("{words} {}", if words == 1 { "word" } else { "words" })),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(r(8.))
+                    .child(self.render_editor_theme_selector(&palette, cx))
+                    .child(self.render_model_selector(busy, &palette, cx))
+                    .child(check_button)
+                    .child(review_button),
+            )
+            .into_any_element()
+    }
+
+    fn render_draft_toolbar(&mut self, editor: &Entity<DraftEditor>, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.palette();
+        let state = &editor.read(cx).state;
+        let marks = state.active_marks();
+        let words = crate::draft::text::word_count(&state.doc);
+        let buttons: [FormatButton; 6] = [
+            ("Bold", "B", marks.contains(Marks::BOLD), |s| s.toggle_mark(Marks::BOLD)),
+            ("Italic", "I", marks.contains(Marks::ITALIC), |s| s.toggle_mark(Marks::ITALIC)),
+            ("Heading", "H", state.is_heading(2), |s| s.toggle_heading(2)),
+            ("Bulleted list", "•", state.is_inside(ContainerKind::BulletList), |s| {
+                s.toggle_list(ContainerKind::BulletList)
+            }),
+            ("Numbered list", "1.", state.is_inside(ContainerKind::OrderedList), |s| {
+                s.toggle_list(ContainerKind::OrderedList)
+            }),
+            ("Quote", "”", state.is_inside(ContainerKind::Blockquote), |s| s.toggle_blockquote()),
+        ];
+        let format_buttons =
+            div().flex().gap(r(2.)).children(buttons.into_iter().map(|(label, glyph, pressed, command)| {
+                let editor = editor.clone();
+                div()
+                    .id(SharedString::from(format!("format-{label}")))
+                    .min_w(r(30.))
+                    .h(r(28.))
+                    .px(r(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(r(6.))
+                    .cursor_pointer()
+                    .text_size(r(13.))
+                    .text_color(if pressed { palette.text } else { palette.text_2 })
+                    .when(pressed, |this| this.bg(palette.active))
+                    .hover(move |s| s.bg(if pressed { palette.active } else { palette.hover }).text_color(palette.text))
+                    .map(|this| match label {
+                        "Bold" => this.font_weight(FontWeight::BOLD),
+                        "Italic" => this.italic(),
+                        _ => this,
+                    })
+                    .tooltip(Tip::text(label).build())
+                    .focus_ring()
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.command(cx, command);
+                            editor.focus(window, cx);
+                        });
+                    }))
+                    .child(glyph)
+            }));
+        let reviewing = self.work.status == ReviewStatus::Reviewing;
+        let checking = self.work.sources_status == ReviewStatus::Reviewing;
+        let busy = self.work.busy();
+        let target = self.model_target();
+        let model_label = target.as_ref().map(|(_, _, model)| {
+            self.models.models.iter().find(|m| &m.id == model).and_then(|m| m.name.clone()).unwrap_or(model.clone())
+        });
+        let can_review = target.is_some() && !busy;
+        let has_sources = self.has_ready_sources();
+        let can_check = target.is_some() && has_sources && !busy;
+        let check_tip = match &model_label {
+            None => "Connect a provider and select a model first".to_owned(),
+            Some(_) if !has_sources => "Add sources in the Documents tab first".to_owned(),
+            Some(label) => format!("Find the claims your sources back up, with {label}"),
+        };
+        let check_button = div()
+            .id("check-sources")
+            .h(r(30.))
+            .px(r(12.))
+            .flex()
+            .items_center()
+            .gap(r(6.))
+            .rounded_full()
+            .border_1()
+            .border_color(palette.border)
+            .text_color(palette.text)
+            .text_size(r(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .tooltip(Tip::text(check_tip).build())
+            .map(
+                |this| {
+                    if can_check {
+                        this.cursor_pointer().hover(move |s| s.bg(palette.hover))
+                    } else {
+                        this.opacity(0.5)
+                    }
+                },
+            )
+            .when(can_check, |this| this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.check_sources(cx))))
+            .child(if checking {
+                status_glyph(StatusTone::Running, 12., palette.text_2)
+            } else {
+                icon("cite").size(13.).color(palette.text_2).into_any_element()
+            })
+            .child(if checking { "Checking…" } else { "Check sources" });
+        let review_tip = match &model_label {
+            Some(label) => format!("Review with {label}"),
+            None => "Connect a provider and select a model first".into(),
+        };
+        let review_button = div()
+            .id("review-draft")
+            .h(r(30.))
+            .px(r(14.))
+            .flex()
+            .items_center()
+            .gap(r(7.))
+            .rounded_full()
+            .bg(palette.accent)
+            .text_color(palette.accent_ink)
+            .text_size(r(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .tooltip(Tip::text(review_tip).build())
+            .map(|this| if can_review { this.cursor_pointer() } else { this.opacity(0.5) })
+            .when(can_review, |this| this.focus_ring().on_click(cx.listener(|this, _, _, cx| this.review_draft(cx))))
+            .when(reviewing, |this| this.child(status_glyph(StatusTone::Running, 12., palette.accent_ink)))
+            .child(if reviewing { "Reviewing…" } else { "Review draft" });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(r(12.))
+            .gap_y(r(8.))
+            .px(r(18.))
+            .py(r(8.))
+            .border_b_1()
+            .border_color(palette.border_soft)
+            .child(format_buttons)
+            .child(
+                div()
+                    .text_size(r(11.))
+                    .text_color(palette.text_3)
+                    .child(format!("{words} {}", if words == 1 { "word" } else { "words" })),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(r(8.))
+                    .child(self.render_editor_theme_selector(&palette, cx))
+                    .child(self.render_model_selector(busy, &palette, cx))
+                    .child(check_button)
+                    .child(review_button),
+            )
+            .into_any_element()
+    }
+
+    fn render_editor_theme_selector(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let current = self.editor_theme_choice();
+        let current_preview = Palette::for_editor(current, palette);
+        let open = self.work.editor_theme_menu;
+        let trigger = div()
+            .id("editor-theme-selector")
+            .h(r(30.))
+            .px(r(9.))
+            .flex()
+            .items_center()
+            .gap(r(6.))
+            .rounded(r(RADIUS_MD))
+            .border_1()
+            .border_color(palette.border_soft)
+            .text_size(r(12.))
+            .text_color(palette.text_2)
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+            .when(!open, |this| this.tooltip(Tip::text("Editor colour scheme").build()))
+            .focus_ring()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.work.model_menu = None;
+                this.work.editor_theme_menu = !this.work.editor_theme_menu;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(r(11.))
+                    .rounded_full()
+                    .bg(current_preview.bg)
+                    .border_1()
+                    .border_color(current_preview.border),
+            )
+            .child(current.short_label())
+            .child(icon("chevron-down").size(12.));
+        if !open {
+            return div().relative().child(trigger).into_any_element();
+        }
+        let items = crate::theme::EditorThemeChoice::ALL.into_iter().map(|choice| {
+            let preview = Palette::for_editor(choice, palette);
+            let selected = choice == current;
+            menu_item(SharedString::from(format!("editor-theme-opt-{}", choice.short_label())), &palette)
+                .focus_ring()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.work.editor_theme_menu = false;
+                    this.set_editor_theme(choice, window, cx);
+                }))
+                .child(div().size(r(12.)).rounded_full().bg(preview.bg).border_1().border_color(preview.border))
+                .child(div().flex_1().child(choice.label()))
+                .when(selected, |this| this.child(icon("check").size(13.).color(palette.accent)))
+        });
+        div()
+            .relative()
+            .child(trigger)
+            .child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window()
+                        .offset(gpui_kit::point(px(0.), px(4.)))
+                        .child(menu_panel(&palette, &self.menu_focus).w(r(176.)).children(items)),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
+    }
+
+    /// `ModelSelector`: the provider and model the review uses (the same choice as the chat's).
+    fn render_model_selector(&self, disabled: bool, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let connections = crate::chat_model::chat_connections(&self.models.providers, &self.models.connections);
+        let provider_name = |provider_id: &str| {
+            self.models
+                .providers
+                .iter()
+                .find(|p| p.id == provider_id)
+                .map_or(provider_id.to_owned(), |p| p.name.clone())
+        };
+        let selected = self.selected_model_id().map(str::to_owned);
+        let selected_model = selected.as_ref().and_then(|id| self.models.models.iter().find(|m| &m.id == id));
+        let loading = self.model_loading();
+        let model_label = selected_model
+            .map(|m| m.name.clone().unwrap_or(m.id.clone()))
+            .unwrap_or_else(|| if loading { "Loading models...".into() } else { "Select model".into() });
+        let no_providers = connections.is_empty();
+        let pane = self.work.model_menu;
+        let trigger = div()
+            .id("model-selector")
+            .h(r(30.))
+            .max_w(r(220.))
+            .px(r(10.))
+            .flex()
+            .items_center()
+            .gap(r(6.))
+            .rounded(r(RADIUS_MD))
+            .border_1()
+            .border_color(palette.border_soft)
+            .text_size(r(12.))
+            .text_color(palette.text_2)
+            .map(
+                |this| {
+                    if disabled {
+                        this.opacity(0.55)
+                    } else {
+                        this.cursor_pointer().hover(move |s| s.bg(palette.hover))
+                    }
+                },
+            )
+            // No tooltip while the menu is open: it would sit on top of the menu.
+            .when(pane.is_none(), |this| {
+                this.tooltip(
+                    Tip::text(if no_providers {
+                        "Open settings to connect a provider".into()
+                    } else {
+                        model_label.clone()
+                    })
+                    .build(),
+                )
+            })
+            .when(!disabled, |this| {
+                this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
+                    if no_providers {
+                        this.open_settings(cx);
+                        return;
+                    }
+                    this.work.editor_theme_menu = false;
+                    this.work.model_menu = if this.work.model_menu.is_some() { None } else { Some(ModelPane::Root) };
+                    cx.notify();
+                }))
+            })
+            .child(div().min_w_0().truncate().child(if no_providers {
+                "Set up provider".into()
+            } else {
+                model_label.clone()
+            }))
+            .child(icon("chevron-down").size(12.));
+        let Some(pane) = pane else { return div().relative().child(trigger).into_any_element() };
+
+        let cell = |id: &'static str, label: &'static str, value: String, next: ModelPane| {
+            menu_item(id, &palette)
+                .focus_ring()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.work.model_menu = Some(next);
+                    cx.notify();
+                }))
+                .child(div().flex_none().child(label))
+                .child(div().flex_1().min_w_0().truncate().text_right().text_color(palette.text_3).child(value))
+                .child(icon("chevron-right").size(14.))
+        };
+        let mut panel =
+            menu_panel(&palette, &self.menu_focus).w(r(280.)).max_h(r(360.)).id("model-menu").overflow_y_scroll();
+        match pane {
+            ModelPane::Root => {
+                let provider =
+                    self.active_connection().map(|c| provider_name(&c.provider_id)).unwrap_or_else(|| "Select".into());
+                panel = panel
+                    .child(cell("model-menu-provider", "Provider", provider, ModelPane::Provider))
+                    .child(cell("model-menu-model", "Model", model_label, ModelPane::Model));
+            }
+            _ => {
+                panel = panel.child(
+                    menu_item("model-menu-back", &palette)
+                        .focus_ring()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.work.model_menu = Some(ModelPane::Root);
+                            cx.notify();
+                        }))
+                        .child(icon("back").size(14.))
+                        .child("Back"),
+                );
+            }
+        }
+        if pane == ModelPane::Provider {
+            let active = self.active_connection_id();
+            for connection in &connections {
+                let id = connection.id;
+                panel = panel.child(
+                    menu_item(SharedString::from(format!("model-menu-connection-{id}")), &palette)
+                        .focus_ring()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_connection(id, cx);
+                            this.work.model_menu = Some(ModelPane::Model);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(provider_name(&connection.provider_id)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(r(11.))
+                                        .text_color(palette.text_3)
+                                        .truncate()
+                                        .child(connection.account_label.clone()),
+                                ),
+                        )
+                        .when(active == Some(id), |this| this.child(icon("check").size(14.))),
+                );
+            }
+        }
+        if pane == ModelPane::Model {
+            let status = |text: String, color| div().px(r(10.)).py(r(6.)).text_color(color).child(text);
+            if loading {
+                panel = panel.child(status("Loading models...".into(), palette.text_3));
+            } else if let Some(error) = &self.models.models_error {
+                panel = panel.child(status(error.clone(), palette.danger));
+            }
+            // As in Settings: the review hands the model tools, so models that can't use them are left out
+            // (unless one is already selected, so the choice stays visible).
+            let groups = crate::providers::group_models(&self.models.models, selected.as_deref());
+            if !loading && self.models.models_error.is_none() {
+                if self.models.models.is_empty() {
+                    panel = panel.child(status("No models available".into(), palette.text_3));
+                } else if groups.shown.is_empty() {
+                    panel = panel.child(status("No model here can use tools".into(), palette.text_3));
+                }
+            }
+            if !loading {
+                for model in groups.shown.iter().copied() {
+                    let id = model.id.clone();
+                    let checked = selected.as_deref() == Some(id.as_str());
+                    panel = panel.child(
+                        menu_item(SharedString::from(format!("model-menu-model-{id}")), &palette)
+                            .focus_ring()
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, _, cx| {
+                                    this.select_model(id.clone(), cx);
+                                    this.work.model_menu = None;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(model.name.clone().unwrap_or(id)))
+                            .when(checked, |this| this.child(icon("check").size(14.))),
+                    );
+                }
+                if !groups.folded.is_empty() {
+                    let count = groups.folded.len();
+                    let text = if count == 1 {
+                        "1 model can't use tools".to_owned()
+                    } else {
+                        format!("{count} models can't use tools")
+                    };
+                    panel = panel.child(status(text, palette.text_3).text_size(r(11.)));
+                }
+            }
+        }
+        let panel = panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.work.model_menu = None;
+            cx.notify();
+        }));
+        div()
+            .relative()
+            .child(trigger)
+            .child(
+                div().absolute().top(r(34.)).right_0().child(deferred(
+                    anchored()
+                        .anchor(gpui_kit::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(crate::motion::pop_in("model-menu-in", panel)),
+                )),
+            )
+            .into_any_element()
+    }
+
+    fn render_feedback(
+        &mut self,
+        issues: Vec<ProofreadIssue>,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let work = &self.work;
+        let status = work.status;
+        let sources_status = work.sources_status;
+        let reviewed = status == ReviewStatus::Reviewed || sources_status == ReviewStatus::Reviewed;
+        let filter = work.filter;
+        let count = |kind: IssueType| issues.iter().filter(|i| i.kind == kind).count();
+        let colors = |kind: IssueType| match kind {
+            IssueType::Spelling => palette.spelling,
+            IssueType::Grammar => palette.grammar,
+            IssueType::Claim => palette.claim,
+            IssueType::Style => palette.style,
+            IssueType::Source => palette.source,
+        };
+
+        let chip = |id: String, label: String, number: usize, active: bool, swatch: Option<gpui_kit::Hsla>| {
+            div()
+                .id(SharedString::from(id))
+                .h(r(24.))
+                .px(r(9.))
+                .flex()
+                .items_center()
+                .gap(r(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(if active { palette.text_3 } else { palette.border_soft })
+                .when(active, |this| this.bg(palette.active))
+                .text_size(r(11.))
+                .text_color(if active { palette.text } else { palette.text_2 })
+                .cursor_pointer()
+                .when_some(swatch, |this, color| this.child(div().size(r(8.)).rounded_full().bg(color)))
+                .child(label)
+                .child(div().text_color(palette.text_3).child(number.to_string()))
+        };
+        let mut filters = div().flex().flex_wrap().gap(r(6.)).px(r(16.)).pb(r(10.)).child(
+            chip("filter-all".into(), "All".into(), issues.len(), filter.is_none(), None).focus_ring().on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.work.filter = None;
+                    cx.notify();
+                }),
+            ),
+        );
+        for kind in IssueType::ALL {
+            let (_, plural, _) = issue_label(kind);
+            filters = filters.child(
+                chip(
+                    format!("filter-{plural}"),
+                    plural.into(),
+                    count(kind),
+                    filter == Some(kind),
+                    Some(colors(kind).ink),
+                )
+                .focus_ring()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.work.filter = if this.work.filter == Some(kind) { None } else { Some(kind) };
+                    cx.notify();
+                })),
+            );
+        }
+
+        let context_line = |content: AnyElement| {
+            div().mx(r(16.)).mb(r(10.)).text_size(r(11.)).line_height(r(16.)).text_color(palette.text_3).child(content)
+        };
+        let mut context = Vec::new();
+        if status == ReviewStatus::Reviewed {
+            if let Some((file, truncated)) = &work.essay {
+                context.push(
+                    context_line(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(r(3.))
+                            .child("Compared with")
+                            .child(
+                                div()
+                                    .font_family(mono_font(cx))
+                                    .text_size(r(10.5))
+                                    .text_color(palette.text_2)
+                                    .child(file.clone()),
+                            )
+                            .when(*truncated, |this| this.child("(only the first part fit; the rest was not checked)"))
+                            .into_any_element(),
+                    )
+                    .into_any_element(),
+                );
+                if let Some(topic) = work.topic.as_ref().filter(|t| !t.on_topic) {
+                    let explanation = if topic.explanation.is_empty() {
+                        "This draft doesn't seem to be about your essay's topic.".to_owned()
+                    } else {
+                        topic.explanation.clone()
+                    };
+                    context.push(
+                        div()
+                            .mx(r(16.))
+                            .mb(r(10.))
+                            .px(r(10.))
+                            .py(r(8.))
+                            .rounded(r(RADIUS_MD))
+                            .border_1()
+                            .border_color(palette.claim.ink)
+                            .bg(palette.claim.background)
+                            .text_size(r(12.))
+                            .line_height(r(17.))
+                            .text_color(palette.text_2)
+                            .child(
+                                div()
+                                    .mb(r(2.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text)
+                                    .child("Off topic"),
+                            )
+                            .child(explanation)
+                            .into_any_element(),
+                    );
+                }
+            } else if self.selected_project().is_some_and(|p| p.path.is_some()) {
+                context.push(
+                    context_line(
+                        "No LaTeX essay found in the project folder, so the draft was not compared with one."
+                            .into_any_element(),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+
+        if sources_status == ReviewStatus::Reviewed {
+            let checked = match work.claims_checked {
+                0 => "No claims to check against your sources were found.".to_owned(),
+                1 => "Checked 1 claim against your sources.".to_owned(),
+                n => format!("Checked {n} claims against your sources."),
+            };
+            context.push(context_line(checked.into_any_element()).into_any_element());
+            if let Some(note) = &work.sources_note {
+                context.push(context_line(note.clone().into_any_element()).into_any_element());
+            }
+        }
+
+        let empty = |content: Vec<AnyElement>| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(r(10.))
+                .px(r(8.))
+                .py(r(28.))
+                .text_size(r(12.))
+                .line_height(r(18.))
+                .text_color(palette.text_3)
+                .text_center()
+                .children(content)
+                .into_any_element()
+        };
+        let mut list: Vec<AnyElement> = Vec::new();
+        let error_box = |text: String| {
+            div()
+                .mb(r(8.))
+                .px(r(12.))
+                .py(r(9.))
+                .rounded(r(RADIUS_MD))
+                .border_1()
+                .border_color(fade(palette.danger, 0.45))
+                .bg(fade(palette.danger, 0.1))
+                .text_size(r(12.))
+                .text_color(palette.danger)
+                .child(text)
+                .into_any_element()
+        };
+        if status == ReviewStatus::Error {
+            list.push(error_box(work.error.clone().unwrap_or_default()));
+        }
+        if sources_status == ReviewStatus::Error {
+            list.push(error_box(work.sources_error.clone().unwrap_or_default()));
+        }
+        if status == ReviewStatus::Reviewing || sources_status == ReviewStatus::Reviewing {
+            let message = if status == ReviewStatus::Reviewing {
+                "Reviewing your draft…"
+            } else {
+                "Checking your claims against your sources…"
+            };
+            list.push(empty(vec![status_glyph(StatusTone::Running, 14., palette.text_3), message.into_any_element()]));
+        } else if !reviewed && list.is_empty() {
+            let legend = IssueType::ALL.into_iter().map(|kind| {
+                let c = colors(kind);
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(r(8.))
+                    .text_left()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(r(3.))
+                            .bg(c.background)
+                            .border_b_2()
+                            .border_color(c.ink)
+                            .text_color(palette.text)
+                            .child(issue_label(kind).0.to_lowercase()),
+                    )
+                    .child(div().flex_1().min_w_0().child(issue_legend(kind)))
+            });
+            list.push(empty(vec![
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(r(4.))
+                    .child("Select")
+                    .child(div().font_weight(FontWeight::BOLD).text_color(palette.text_2).child("Review draft"))
+                    .child("to proofread your writing, or")
+                    .child(div().font_weight(FontWeight::BOLD).text_color(palette.text_2).child("Check sources"))
+                    .child("to find the claims your sources back up.")
+                    .into_any_element(),
+                div().w_full().mt(r(6.)).flex().flex_col().gap(r(8.)).children(legend).into_any_element(),
+            ]));
+        } else if reviewed && issues.is_empty() {
+            list.push(empty(vec!["No open issues. Edit and check again any time.".into_any_element()]));
+        }
+        let visible: Vec<&ProofreadIssue> = issues.iter().filter(|i| filter.is_none_or(|f| f == i.kind)).collect();
+        if reviewed && !issues.is_empty() && visible.is_empty() {
+            list.push(empty(vec!["No issues of this type.".into_any_element()]));
+        }
+        let cards: Vec<AnyElement> =
+            visible.into_iter().map(|issue| self.render_issue_card(issue, &palette, colors(issue.kind), cx)).collect();
+
+        div()
+            .w(r(320.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .border_l_1()
+            .border_color(palette.border_soft)
+            .bg(palette.sidebar)
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .px(r(16.))
+                    .pt(r(14.))
+                    .pb(r(8.))
+                    .child(
+                        div()
+                            .text_size(r(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text)
+                            .child("Feedback"),
+                    )
+                    .when(reviewed, |this| {
+                        this.child(
+                            div().text_size(r(11.)).text_color(palette.text_3).child(format!("{} open", issues.len())),
+                        )
+                    }),
+            )
+            .child(filters)
+            .children(context)
+            .child(
+                div()
+                    .id("feedback-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.work.feedback_scroll)
+                    .px(r(12.))
+                    .pt(r(4.))
+                    .pb(r(24.))
+                    .children(list)
+                    .child(div().flex().flex_col().gap(r(8.)).children(cards)),
+            )
+            .into_any_element()
+    }
+
+    fn render_issue_card(
+        &self,
+        issue: &ProofreadIssue,
+        palette: &Palette,
+        colors: crate::theme::IssueColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let active = self.work.active.as_deref() == Some(issue.id.as_str());
+        let (label, _, mark) = issue_label(issue.kind);
+        let id = issue.id.clone();
+        let small_button = |key: &str, text: SharedString, primary: bool| {
+            div()
+                .id(SharedString::from(format!("{key}-{id}")))
+                .h(r(24.))
+                .px(r(10.))
+                .flex()
+                .items_center()
+                .rounded(r(6.))
+                .text_size(r(11.5))
+                .cursor_pointer()
+                .map(|this| {
+                    if primary {
+                        this.bg(palette.accent).text_color(palette.accent_ink).font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        this.border_1()
+                            .border_color(palette.border)
+                            .text_color(palette.text_2)
+                            .hover(move |s| s.bg(palette.active).text_color(palette.text))
+                    }
+                })
+                .child(text)
+        };
+        let suggestion = issue.suggestion.clone();
+        let source = issue.source.clone();
+        let citing = self.work.citing.as_deref() == Some(id.as_str());
+        let source_name = source.as_ref().map(|source| {
+            let name = self
+                .docs
+                .documents
+                .iter()
+                .find(|d| d.id == source.document_id)
+                .map(crate::sources::source_citation)
+                .unwrap_or_else(|| source.filename.clone());
+            match source.page {
+                Some(page) => format!("{name}, page {page}"),
+                None => name,
+            }
+        });
+        let card = div()
+            .id(SharedString::from(format!("issue-{id}")))
+            .relative()
+            .pl(r(14.))
+            .pr(r(12.))
+            .pt(r(11.))
+            .pb(r(10.))
+            .rounded(r(RADIUS_MD))
+            .overflow_hidden()
+            .border_1()
+            .border_color(if active { palette.border } else { palette.border_soft })
+            .bg(if active { palette.hover } else { palette.elevated })
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).border_color(palette.border))
+            // The issue's colour down the left edge (`border-left: 3px`).
+            .child(div().absolute().left_0().top_0().bottom_0().w(r(3.)).bg(colors.ink))
+            .on_hover(cx.listener({
+                let id = id.clone();
+                move |this, hovered: &bool, _, cx| this.hover_issue(hovered.then(|| id.clone()), cx)
+            }))
+            .focus_ring()
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| this.select_issue(id.clone(), cx)
+            }));
+        card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(r(5.))
+                .text_size(r(10.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(colors.ink)
+                .child(
+                    div()
+                        .min_w(r(17.))
+                        .h(r(17.))
+                        .px(r(3.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(r(4.))
+                        .bg(colors.background)
+                        .text_size(r(9.5))
+                        .child(mark),
+                )
+                .child(label.to_uppercase()),
+        )
+        .child(
+            div()
+                .mt(r(7.))
+                .mb(r(6.))
+                .text_size(r(12.5))
+                .line_height(r(18.))
+                .text_color(palette.text)
+                .child(format!("“{}”", truncate(&issue.quote, 160))),
+        )
+        .when(!issue.explanation.is_empty(), |this| {
+            this.child(
+                div()
+                    .mb(r(6.))
+                    .text_size(r(12.))
+                    .line_height(r(18.))
+                    .text_color(palette.text_2)
+                    .child(issue.explanation.clone()),
+            )
+        })
+        .when_some(source.clone().zip(source_name), |this, (source, name)| {
+            let heading = match source.verdict {
+                Verdict::Supports => "SUPPORTED BY",
+                Verdict::Contradicts => "CONTRADICTED BY",
+            };
+            this.child(
+                div()
+                    .mb(r(6.))
+                    .px(r(8.))
+                    .py(r(6.))
+                    .rounded(r(6.))
+                    .bg(palette.bg)
+                    .flex()
+                    .flex_col()
+                    .gap(r(3.))
+                    .text_size(r(12.))
+                    .line_height(r(17.))
+                    .child(div().text_size(r(10.)).text_color(palette.text_3).child(heading))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.text).child(name))
+                    .when(!source.passage.is_empty(), |this| {
+                        this.child(div().text_color(palette.text_2).child(truncate(&source.passage, 280)))
+                    }),
+            )
+        })
+        .when_some(suggestion.clone(), |this, suggestion| {
+            this.child(
+                div()
+                    .mb(r(6.))
+                    .px(r(8.))
+                    .py(r(6.))
+                    .rounded(r(6.))
+                    .bg(palette.bg)
+                    .flex()
+                    .flex_col()
+                    .gap(r(2.))
+                    .text_size(r(12.))
+                    .line_height(r(17.))
+                    .text_color(palette.text)
+                    .child(div().text_size(r(10.)).text_color(palette.text_3).child("SUGGESTION"))
+                    .child(if suggestion.is_empty() {
+                        div().italic().child("Remove this text")
+                    } else {
+                        div().child(suggestion)
+                    }),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(r(6.))
+                .when_some(source, |this, source| {
+                    let document_id = source.document_id;
+                    let page = source.page.and_then(|page| u32::try_from(page).ok());
+                    this.child(small_button("open-source", "Open source".into(), false).focus_ring().on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_source(document_id, page, window, cx);
+                        }),
+                    ))
+                    .when_some(
+                        source.number.filter(|_| source.verdict == Verdict::Supports),
+                        |this, number| {
+                            let id = id.clone();
+                            let label = if citing {
+                                "Citing…".to_owned()
+                            } else if self.sidebar.is_latex_project {
+                                "Cite".to_owned()
+                            } else {
+                                format!("Cite as [{number}]")
+                            };
+                            this.child(
+                                small_button("cite", label.into(), true)
+                                    .when(citing, |this| this.opacity(0.6))
+                                    .focus_ring()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.cite_issue(id.clone(), cx);
+                                    })),
+                            )
+                        },
+                    )
+                })
+                .when_some(suggestion, |this, suggestion| {
+                    let id = id.clone();
+                    this.child(small_button("apply", "Apply".into(), true).focus_ring().on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let id = id.clone();
+                            let suggestion = suggestion.clone();
+                            if this.sidebar.is_latex_project {
+                                this.with_latex_editor(cx, |editor, cx| {
+                                    editor.command(cx, |s| s.apply_suggestion(&id, &suggestion))
+                                });
+                            } else {
+                                this.with_editor(cx, |editor, cx| {
+                                    editor.command(cx, |s| s.apply_suggestion(&id, &suggestion))
+                                });
+                            }
+                        },
+                    )))
+                })
+                .child(small_button("dismiss", "Dismiss".into(), false).focus_ring().on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let id = id.clone();
+                        if this.sidebar.is_latex_project {
+                            this.with_latex_editor(cx, |editor, cx| {
+                                editor.update_state(cx, |s| s.remove_highlight(&id))
+                            });
+                        } else {
+                            this.with_editor(cx, |editor, cx| editor.update_state(cx, |s| s.remove_highlight(&id)));
+                        }
+                    }
+                }))),
+        )
+        .into_any_element()
+    }
+}
+
+const SCROLL_CORNER_TRANSITION_PX: f32 = 32.0;
+
+fn smoothstep01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(super) fn scroll_edge_corner_radii(scroll_y: f32, max_y: f32, has_layout: bool) -> (f32, f32) {
+    if !has_layout {
+        return (RADIUS_CONTROL, 0.0);
+    }
+    let eps = 0.5;
+    let max_y = max_y.max(0.0);
+    if max_y <= eps {
+        return (RADIUS_CONTROL, RADIUS_CONTROL);
+    }
+    let scroll_y = scroll_y.clamp(0.0, max_y);
+    let span = SCROLL_CORNER_TRANSITION_PX.min(max_y);
+    let top_t = 1.0 - (scroll_y / span).clamp(0.0, 1.0);
+    let bottom_t = 1.0 - ((max_y - scroll_y) / span).clamp(0.0, 1.0);
+    (RADIUS_CONTROL * smoothstep01(top_t), RADIUS_CONTROL * smoothstep01(bottom_t))
+}
+
+pub(super) fn scroll_handle_corner_radii(scroll: &ScrollHandle) -> (f32, f32) {
+    let has_layout = f32::from(scroll.bounds().size.height) > 0.0;
+    let scroll_y = -f32::from(scroll.offset().y);
+    let max_y = f32::from(scroll.max_offset().y);
+    scroll_edge_corner_radii(scroll_y, max_y, has_layout)
+}
+
+pub(super) fn corner_radii_differ(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() > 0.05 || (a.1 - b.1).abs() > 0.05
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scroll_edge_corner_radii;
+    use crate::theme::RADIUS_CONTROL;
+
+    #[test]
+    fn scroll_edge_corner_radii_transitions_smoothly() {
+        assert_eq!(scroll_edge_corner_radii(0.0, 0.0, false), (RADIUS_CONTROL, 0.0));
+        assert_eq!(scroll_edge_corner_radii(0.0, 0.0, true), (RADIUS_CONTROL, RADIUS_CONTROL));
+        assert_eq!(scroll_edge_corner_radii(0.0, 0.4, true), (RADIUS_CONTROL, RADIUS_CONTROL));
+
+        assert_eq!(scroll_edge_corner_radii(0.0, 500.0, true), (RADIUS_CONTROL, 0.0));
+        let top_vals = [0.0, 8.0, 16.0, 24.0, 32.0].map(|y| scroll_edge_corner_radii(y, 500.0, true));
+        assert!((top_vals[2].0 - RADIUS_CONTROL * 0.5).abs() < 1e-4);
+        assert!(top_vals.iter().all(|&(_, br)| br == 0.0));
+        for pair in top_vals.windows(2) {
+            assert!(pair[0].0 > pair[1].0);
+        }
+
+        assert_eq!(scroll_edge_corner_radii(32.0, 500.0, true), (0.0, 0.0));
+        assert_eq!(scroll_edge_corner_radii(250.0, 500.0, true), (0.0, 0.0));
+        assert_eq!(scroll_edge_corner_radii(468.0, 500.0, true), (0.0, 0.0));
+
+        let bottom_vals = [468.0, 476.0, 484.0, 492.0, 500.0].map(|y| scroll_edge_corner_radii(y, 500.0, true));
+        assert!((bottom_vals[2].1 - RADIUS_CONTROL * 0.5).abs() < 1e-4);
+        assert!(bottom_vals.iter().all(|&(tr, _)| tr == 0.0));
+        for pair in bottom_vals.windows(2) {
+            assert!(pair[0].1 < pair[1].1);
+        }
+        assert_eq!(bottom_vals[4], (0.0, RADIUS_CONTROL));
+
+        assert_eq!(scroll_edge_corner_radii(0.0, 16.0, true), (RADIUS_CONTROL, 0.0));
+        let short_mid = scroll_edge_corner_radii(8.0, 16.0, true);
+        assert!((short_mid.0 - RADIUS_CONTROL * 0.5).abs() < 1e-4);
+        assert!((short_mid.1 - RADIUS_CONTROL * 0.5).abs() < 1e-4);
+        assert_eq!(scroll_edge_corner_radii(16.0, 16.0, true), (0.0, RADIUS_CONTROL));
+
+        assert_eq!(scroll_edge_corner_radii(-10.0, 500.0, true), (RADIUS_CONTROL, 0.0));
+        assert_eq!(scroll_edge_corner_radii(520.0, 500.0, true), (0.0, RADIUS_CONTROL));
+    }
+}

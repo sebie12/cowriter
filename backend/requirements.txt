@@ -11,3 +11,11 @@ ollama>=0.6.1
 openai>=1.109.0
 pypandoc_binary>=1.15
 pypdf>=5.0
+# Document indexing: page layout detection (CPU build; the OCR model itself runs in Ollama).
+paddlepaddle>=3.2.1
+paddleocr>=3.8.0,<3.9
+pypdfium2>=5.0
+# Semantic document search (exact cosine over stored vectors); also installed by paddlepaddle.
+numpy>=2.0
+# Paddle imports setuptools at runtime without declaring it.
+setuptools

@@ -1,4 +1,13 @@
 import re
+
+# How each academic level reads in the prompt; "Other" adds no level.
+ACADEMIC_LEVEL_PHRASES = {
+    "Undergraduate": "Write at an undergraduate (bachelor's) level.",
+    "Masters": "Write at a master's level.",
+    "Doctoral": "Write at a doctoral (PhD) level.",
+}
+
+
 class SystemPrompts:
     @staticmethod
     def project_description(
@@ -11,16 +20,17 @@ class SystemPrompts:
     ):
         tone = SystemPrompts._humanize(tone)
         writing_style = SystemPrompts._humanize(writing_style)
-        academic_level = SystemPrompts._humanize(academic_level)
         essay_type = SystemPrompts._humanize(essay_type)
 
         instructions = [
             f"Use {SystemPrompts._article(tone)} {tone} tone.",
             f"Use {SystemPrompts._article(writing_style)} {writing_style} writing style.",
             f"Write in {language.strip()}.",
-            f"Write for {SystemPrompts._article(academic_level)} {academic_level} academic level.",
-            f"Write {SystemPrompts._article(essay_type)} {essay_type} essay.",
         ]
+        level = ACADEMIC_LEVEL_PHRASES.get(academic_level.strip())
+        if level:
+            instructions.append(level)
+        instructions.append(f"Write {SystemPrompts._article(essay_type)} {essay_type} essay.")
         if additional_instructions:
             instructions.append(f"Also: {additional_instructions.strip()}")
         return "\n".join(instructions)
@@ -39,6 +49,8 @@ class SystemPrompts:
         description: str | None = None,
         memories: list[dict] | None = None,
         has_project: bool = False,
+        has_documents: bool = False,
+        has_semantic_search: bool = False,
         overrides: dict[str, str] | None = None,
     ):
         """The chat system prompt.
@@ -70,6 +82,10 @@ class SystemPrompts:
             else:
                 instructions.append("You don't remember anything about this project yet.")
             instructions.append(section("project"))
+            if has_documents:
+                instructions.append(section("sources"))
+                if has_semantic_search:
+                    instructions.append(section("semantic_search"))
 
         instructions.append(section("settings"))
         instructions.append(section("rules"))
@@ -165,6 +181,50 @@ class SystemPrompts:
             "example or section of the same subject is on topic. In topic.explanation, name the essay's "
             "topic and say what the draft is about instead, or why it fits."
         )
+
+    @staticmethod
+    def corroboration_claims(max_claims: int) -> str:
+        """System prompt for picking the draft's claims that a source could back up."""
+        return (
+            "You help an academic writer cite their sources. Find the factual claims in the draft "
+            "the user sends: statements of fact, findings, numbers, definitions or attributions "
+            "that a published source could support or contradict. Leave out opinions, questions, "
+            "plans, transitions and sentences that only describe the essay itself.\n\n"
+            f"Report at most {max_claims} claims, the most important first. Each quote must be "
+            "copied character for character from the draft and cover one claim: usually one "
+            "sentence, or the clause that makes the claim.\n\n"
+            "Respond with JSON only, no prose and no Markdown, in exactly this shape:\n"
+            '{"claims": [{"quote": "<exact text copied from the draft>"}]}\n'
+            'If the draft makes no such claims, respond with {"claims": []}.'
+        )
+
+    @staticmethod
+    def corroboration_claims_message(text: str) -> str:
+        return f"Draft:\n<<<\n{text}\n>>>"
+
+    @staticmethod
+    def corroboration_judge() -> str:
+        """System prompt for deciding whether source passages back up one claim."""
+        return (
+            "You check a writer's claim against passages from their sources. Decide whether one "
+            "passage supports the claim, contradicts it, or whether none of them addresses it.\n\n"
+            "- supports: a passage states the same fact or finding, in any words or language. A "
+            "passage that only discusses the same topic does not support the claim, and neither does "
+            "a reference-list entry, a bibliography item or the title of another work.\n"
+            "- contradicts: a passage gives a different number, result, cause or conclusion for "
+            "the same thing.\n"
+            "- unrelated: no passage supports or contradicts the claim.\n\n"
+            "Respond with JSON only, no prose and no Markdown, in exactly this shape:\n"
+            '{"verdict": "supports|contradicts|unrelated", "passage": <the passage number, or '
+            'null when unrelated>, "explanation": "<one sentence on what the passage says>"}'
+        )
+
+    @staticmethod
+    def corroboration_judge_message(claim: str, passages: list[str]) -> str:
+        listed = "\n\n".join(
+            f"[{index}]\n<<<\n{passage}\n>>>" for index, passage in enumerate(passages, start=1)
+        )
+        return f"Claim:\n<<<\n{claim}\n>>>\n\nPassages:\n\n{listed}"
 
     @staticmethod
     def project_suggestion(options: dict[str, tuple[str, ...]]):
@@ -264,6 +324,41 @@ CHAT_PROMPT_SECTIONS: tuple[dict[str, str], ...] = (
             "4. Answer the user.\n"
             "Also call save_memory when the user tells you a lasting preference or fact about the "
             "project. Don't save details that only matter for the current message."
+        ),
+    },
+    {
+        "key": "sources",
+        "label": "Source documents",
+        "description": (
+            "How to use the papers and notes the user uploaded in the Documents tab. Only "
+            "included when the project has documents."
+        ),
+        "default": (
+            "The user uploaded source documents (papers, notes) to this project; they are "
+            "separate from the project folder and are not the user's essay, so never save what "
+            "a source is about as the essay file or essay subject. When a question is about the "
+            "sources, or a claim "
+            "needs evidence, search them before answering: call find_in_documents with the "
+            "specific words, numbers or names the passage would contain (put an exact quote in "
+            "double quotes), then read_document from a result's offset if you need more context. "
+            "list_documents shows which documents exist. Base your answer on what the passages "
+            "say and cite each source as (filename, p. N). If the documents don't answer the "
+            "question, say so instead of guessing."
+        ),
+    },
+    {
+        "key": "semantic_search",
+        "label": "Searching sources by meaning",
+        "description": (
+            "When to search the documents by meaning instead of keywords. Only included when "
+            "the project has an embedding model set in the Documents tab."
+        ),
+        "default": (
+            "search_documents finds passages by meaning, even when they use other words or "
+            "another language than the question. Use it for ideas, arguments, definitions, "
+            "methods and claims to check, written as a short question or statement. Use "
+            "find_in_documents instead for exact numbers, names, terms and quotes. If one "
+            "finds nothing useful, try the other."
         ),
     },
     {

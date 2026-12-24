@@ -35,6 +35,17 @@ class ChatRequest:
 
 
 @dataclass(frozen=True)
+class ModelDescription:
+    """A model a connection offers, with what the provider says it can do."""
+
+    id: str
+    # Provider-reported abilities, e.g. ("completion", "tools", "vision"); None when the provider doesn't say.
+    capabilities: tuple[str, ...] | None = None
+    # e.g. "4.2B"; None when unknown.
+    parameter_size: str | None = None
+
+
+@dataclass(frozen=True)
 class ChatResult:
     message: str
 
@@ -99,4 +110,15 @@ class LLMProvider(Protocol):
 
     def context_window(self, config: ProviderConfig, model: str) -> int | None:
         """Tokens the model can take in one request, or None if unknown."""
+        ...
+
+
+class EmbeddingProvider(Protocol):
+    """Providers that can also turn text into vectors (for semantic document search)."""
+
+    def list_embedding_models(self, config: ProviderConfig) -> list[str]:
+        ...
+
+    def embed(self, config: ProviderConfig, model: str, texts: list[str]) -> list[list[float]]:
+        """One vector per text, in order. Texts longer than the model's input are truncated."""
         ...

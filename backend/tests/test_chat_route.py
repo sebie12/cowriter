@@ -27,9 +27,13 @@ class FakeChatService:
 class FakeChatHistory:
     def __init__(self):
         self.messages = []
+        self.model_calls = []
 
     def add_message(self, project_id, role, content, created_at=None):
         self.messages.append((project_id, role, content))
+
+    def add_model_call(self, project_id, provider, model, prompt_tokens, completion_tokens):
+        self.model_calls.append((project_id, provider, model, prompt_tokens, completion_tokens))
 
 
 class ChatHistoryRouteTests(unittest.TestCase):
@@ -57,6 +61,22 @@ class ChatHistoryRouteTests(unittest.TestCase):
             (9, "user", "Latest question"),
             (9, "assistant", "provider response"),
         ])
+
+    def test_saves_and_forwards_each_model_calls_usage(self):
+        usage = {"type": "usage", "provider": "ollama", "model": "qwen3.5:4b",
+                 "prompt_tokens": 120, "completion_tokens": 8}
+
+        def stream(_request):
+            yield {"type": "assistant_start", "id": "a", "created_at": "2026-09-19T10:00:00Z"}
+            yield {"type": "assistant_delta", "id": "a", "content": "Hi"}
+            yield {"type": "assistant_end", "id": "a", "finished_at": "2026-09-19T10:00:01Z"}
+            yield usage
+
+        self.service.stream_chat = stream
+        lines = [json.loads(line) for line in self.client.post("/api/chat", json=self.payload).get_data(as_text=True).splitlines()]
+
+        self.assertIn(usage, lines)
+        self.assertEqual(self.history.model_calls, [(9, "ollama", "qwen3.5:4b", 120, 8)])
 
     def test_saves_a_reply_cut_short_by_an_error(self):
         def failing_stream(_request):
@@ -207,9 +227,14 @@ class ChatRouteTests(unittest.TestCase):
 
         self.assertEqual(
             [section["key"] for section in sections],
-            ["assistant", "project", "settings", "rules"],
+            ["assistant", "project", "sources", "semantic_search", "settings", "rules"],
         )
         self.assertIn("helpful and inquisitive", sections[0]["default"])
+        # The tools each section tells the model how to use, so edits that drop them can be flagged.
+        tools = {section["key"]: section["tools"] for section in sections}
+        self.assertEqual(tools["assistant"], [])
+        self.assertIn("find_in_documents", tools["sources"])
+        self.assertEqual(tools["settings"], ["update_project_settings"])
 
     def test_projectless_prompt_has_no_memory_instructions(self):
         self.client.post("/api/chat", json={
