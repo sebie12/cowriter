@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectionNode {
@@ -17,7 +17,7 @@ pub enum SubmenuSide {
     Right,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct RawHeading {
     level: u8,
     starred: bool,
@@ -25,6 +25,213 @@ struct RawHeading {
     relative_path: String,
     heading_end_offset: usize,
     label: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum FileScanItem {
+    Heading(RawHeading),
+    Include(String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileEntry {
+    items: Vec<FileScanItem>,
+    labels: HashSet<String>,
+}
+
+pub struct SectionRegistry {
+    root: String,
+    main_file: Option<String>,
+    active_file: Option<String>,
+    files: HashMap<String, FileEntry>,
+    roots: Vec<SectionNode>,
+}
+
+fn scan_single_file_entry(root: &str, relative_path: &str, source: &str) -> FileEntry {
+    let mut items = Vec::new();
+    let bytes = source.as_bytes();
+    let mut i = body_start_offset(source);
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'%' {
+            in_comment = true;
+            i += 1;
+            continue;
+        }
+        if b != b'\\' {
+            i += 1;
+            continue;
+        }
+        let name_start = i + 1;
+        if name_start >= bytes.len() || !bytes[name_start].is_ascii_alphabetic() {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let mut name_end = name_start;
+        while name_end < bytes.len() && bytes[name_end].is_ascii_alphabetic() {
+            name_end += 1;
+        }
+        let name = &source[name_start..name_end];
+        if name == "input" || name == "include" {
+            let brace = skip_ws_and_comments(source, name_end);
+            if let Some((arg_s, arg_e)) = parse_delimited(source, brace, b'{', b'}') {
+                let target = source[arg_s..arg_e].trim();
+                if let Some(resolved) = crate::project_fs::resolve_included_tex(root, relative_path, target) {
+                    items.push(FileScanItem::Include(resolved));
+                }
+                i = arg_e + 1;
+                continue;
+            }
+        }
+        if let Some(level) = heading_level_for_cmd(name) {
+            let mut pos = name_end;
+            let starred = if pos < bytes.len() && bytes[pos] == b'*' {
+                pos += 1;
+                true
+            } else {
+                false
+            };
+            pos = skip_ws_and_comments(source, pos);
+            if pos < bytes.len()
+                && bytes[pos] == b'['
+                && let Some((_, opt_end)) = parse_delimited(source, pos, b'[', b']')
+            {
+                pos = skip_ws_and_comments(source, opt_end + 1);
+            }
+            if let Some((arg_s, arg_e)) = parse_delimited(source, pos, b'{', b'}') {
+                let heading_end_offset = arg_e + 1;
+                let title = clean_heading_title(&source[arg_s..arg_e]);
+                let label = peek_following_label(source, heading_end_offset);
+                if !title.is_empty() {
+                    items.push(FileScanItem::Heading(RawHeading {
+                        level,
+                        starred,
+                        title,
+                        relative_path: relative_path.to_owned(),
+                        heading_end_offset,
+                        label,
+                    }));
+                }
+                i = heading_end_offset;
+                continue;
+            }
+        }
+        i = name_end;
+    }
+    let mut labels = HashSet::new();
+    collect_all_labels_in_source(source, &mut labels);
+    FileEntry { items, labels }
+}
+
+impl SectionRegistry {
+    pub fn from_project(root: &str) -> Self {
+        let main_file = crate::project_fs::find_main_latex_file(root).ok().flatten();
+        let mut files = HashMap::new();
+        if let Ok(list) = crate::project_fs::list_latex_files(root) {
+            for file in list {
+                if let Ok(source) = crate::project_fs::read_project_file(root, &file.relative_path) {
+                    let entry = scan_single_file_entry(root, &file.relative_path, &source);
+                    files.insert(file.relative_path, entry);
+                }
+            }
+        }
+        let mut reg = Self { root: root.to_owned(), main_file, active_file: None, files, roots: Vec::new() };
+        reg.rebuild_tree();
+        reg
+    }
+
+    pub fn sections(&self) -> &[SectionNode] {
+        &self.roots
+    }
+
+    pub fn all_labels(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for entry in self.files.values() {
+            out.extend(entry.labels.iter().cloned());
+        }
+        out
+    }
+
+    pub fn set_active_file(&mut self, relative_path: &str) {
+        let changed = self.active_file.as_deref() != Some(relative_path);
+        if changed {
+            self.active_file = Some(relative_path.to_owned());
+            self.rebuild_tree();
+        }
+    }
+
+    pub fn update_file(&mut self, relative_path: &str, source: &str) -> bool {
+        if !crate::project_fs::is_tex_file(relative_path) {
+            return false;
+        }
+        let entry = scan_single_file_entry(&self.root, relative_path, source);
+        if self.files.get(relative_path) == Some(&entry) {
+            return false;
+        }
+        self.files.insert(relative_path.to_owned(), entry);
+        if self.main_file.is_none() {
+            self.main_file = crate::project_fs::find_main_latex_file(&self.root).ok().flatten();
+        }
+        self.rebuild_tree();
+        true
+    }
+
+    pub fn remove_path(&mut self, relative_path: &str) {
+        let prefix = format!("{relative_path}/");
+        self.files.retain(|k, _| k != relative_path && !k.starts_with(&prefix));
+        if self.main_file.as_deref().is_some_and(|m| m == relative_path || m.starts_with(&prefix)) {
+            self.main_file = crate::project_fs::find_main_latex_file(&self.root).ok().flatten();
+        }
+        if self.active_file.as_deref().is_some_and(|a| a == relative_path || a.starts_with(&prefix)) {
+            self.active_file = None;
+        }
+        self.rebuild_tree();
+    }
+
+    fn walk_file(&self, rel: &str, depth: usize, visited: &mut HashSet<String>, out: &mut Vec<RawHeading>) {
+        if depth > 6 || !visited.insert(rel.to_owned()) {
+            return;
+        }
+        let Some(entry) = self.files.get(rel) else {
+            return;
+        };
+        for item in &entry.items {
+            match item {
+                FileScanItem::Heading(h) => out.push(h.clone()),
+                FileScanItem::Include(child) => self.walk_file(child, depth + 1, visited, out),
+            }
+        }
+    }
+
+    fn rebuild_tree(&mut self) {
+        let mut visited = HashSet::new();
+        let mut flat = Vec::new();
+        if let Some(main_rel) = self.main_file.as_deref()
+            && self.files.contains_key(main_rel)
+        {
+            self.walk_file(main_rel, 0, &mut visited, &mut flat);
+            if let Some(active_rel) = self.active_file.as_deref()
+                && !visited.contains(active_rel)
+            {
+                self.walk_file(active_rel, 0, &mut visited, &mut flat);
+            }
+        } else {
+            let mut keys: Vec<&str> = self.files.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for key in keys {
+                self.walk_file(key, 0, &mut visited, &mut flat);
+            }
+        }
+        self.roots = build_section_tree(flat);
+    }
 }
 
 fn read_source(root: &str, relative_path: &str, active_file: Option<(&str, &str)>) -> Option<String> {
@@ -583,6 +790,21 @@ pub fn choose_submenu_side(
     }
 }
 
+pub fn compute_stack_push_left(
+    base_left: f32,
+    base_right: f32,
+    open_submenus: usize,
+    submenu_w: f32,
+    window_w: f32,
+    margin: f32,
+) -> f32 {
+    let step = (submenu_w - 1.0).max(0.0);
+    let chain_right = base_right + open_submenus as f32 * step;
+    let overflow = (chain_right - (window_w - margin)).max(0.0);
+    let max_push = (base_left - margin).max(0.0);
+    overflow.min(max_push)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn submenu_origin(
     parent_left: f32,
@@ -759,5 +981,47 @@ mod tests {
         assert!(is_in_aim_corridor((560.0, 290.0), (490.0, 150.0), 600.0, 140.0, 840.0, 420.0, SubmenuSide::Right));
         assert!(!is_in_aim_corridor((495.0, 350.0), (490.0, 150.0), 600.0, 140.0, 840.0, 420.0, SubmenuSide::Right));
         assert!(!is_in_aim_corridor((440.0, 200.0), (490.0, 150.0), 600.0, 140.0, 840.0, 420.0, SubmenuSide::Right));
+    }
+
+    #[test]
+    fn registry_updates_incrementally_on_edit_and_delete() {
+        let root = std::env::temp_dir().join(format!("cowriter-reg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("chapters")).unwrap();
+        fs::write(
+            root.join("main.tex"),
+            "\\documentclass{report}\n\\begin{document}\n\\input{chapters/ch1}\n\\include{chapters/ch2}\n\\end{document}\n",
+        )
+        .unwrap();
+        fs::write(root.join("chapters/ch1.tex"), "\\chapter{One}\n\\label{chap:one}\n\\section{Intro}\n").unwrap();
+        fs::write(root.join("chapters/ch2.tex"), "\\chapter{Two}\n").unwrap();
+
+        let mut reg = SectionRegistry::from_project(root.to_str().unwrap());
+        assert_eq!(reg.sections().len(), 2);
+        assert_eq!(reg.sections()[0].children.len(), 1);
+        assert!(reg.all_labels().contains("chap:one"));
+
+        assert!(
+            !reg.update_file("chapters/ch1.tex", "\\chapter{One}\n\\label{chap:one}\n\\section{Intro}\nJust prose.\n")
+        );
+        assert!(reg.update_file(
+            "chapters/ch1.tex",
+            "\\chapter{One}\n\\label{chap:one}\n\\section{Intro}\n\\subsection{Added}\n\\label{subsec:added}\n",
+        ));
+        assert_eq!(reg.sections()[0].children[0].children.len(), 1);
+        assert_eq!(reg.sections()[0].children[0].children[0].title, "Added");
+        assert!(reg.all_labels().contains("subsec:added"));
+
+        reg.remove_path("chapters/ch2.tex");
+        assert_eq!(reg.sections().len(), 1);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn compute_stack_push_left_shifts_when_levels_exceed_right_edge() {
+        assert_eq!(compute_stack_push_left(200.0, 500.0, 1, 220.0, 1280.0, 12.0), 0.0);
+        assert_eq!(compute_stack_push_left(500.0, 800.0, 2, 220.0, 1200.0, 12.0), 50.0);
+        assert_eq!(compute_stack_push_left(80.0, 400.0, 5, 220.0, 1000.0, 12.0), 68.0);
     }
 }
