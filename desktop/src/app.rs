@@ -148,7 +148,10 @@ impl CowriterApp {
         let weak_app = cx.entity().downgrade();
         let key_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             let handled = weak_app
-                .update(cx, |this, cx| this.handle_selection_menu_keystroke(event, window, cx))
+                .update(cx, |this, cx| {
+                    this.handle_selection_menu_keystroke(event, window, cx)
+                        || this.handle_model_menu_keystroke(event, window, cx)
+                })
                 .unwrap_or(false);
             if handled {
                 cx.stop_propagation();

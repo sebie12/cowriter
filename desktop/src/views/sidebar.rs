@@ -5,9 +5,8 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, BoxShadow, Context, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
-    px,
+    AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 
 use crate::app::{CowriterApp, SidebarMode};
@@ -736,9 +735,9 @@ impl CowriterApp {
             .map(|other| (other.id.clone(), other.title.clone()))
             .collect();
 
-        let mut panel = menu_panel(&palette, &self.menu_focus).w(r(260.));
+        let mut panel_body = menu_scroll_list("switcher-menu-scroll");
         if project.path_missing {
-            panel = panel.child(
+            panel_body = panel_body.child(
                 div()
                     .flex()
                     .flex_col()
@@ -769,19 +768,21 @@ impl CowriterApp {
                     ),
             );
         }
-        panel = panel.child(menu_heading("Recent projects", &palette));
+        panel_body = panel_body.child(menu_category("Recent projects", &palette));
         if recent.is_empty() {
-            panel = panel.child(div().px(r(10.)).py(r(6.)).text_color(palette.text_3).child("No other projects yet"));
+            panel_body = panel_body.child(
+                div().px(r(10.)).py(r(8.)).text_size(r(13.)).text_color(palette.text_3).child("No other projects yet"),
+            );
         }
         for (id, title) in recent {
-            panel = panel.child(
+            panel_body = panel_body.child(
                 menu_item(SharedString::from(format!("switch-{id}")), &palette)
                     .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.select_project(id.clone(), cx)))
                     .child(div().truncate().child(title)),
             );
         }
-        panel = panel
+        panel_body = panel_body
             .child(div().h_px().my(r(4.)).bg(palette.border_soft))
             .child(
                 menu_item("all-projects", &palette)
@@ -798,10 +799,15 @@ impl CowriterApp {
                     .child("New project"),
             );
 
-        let panel = panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.sidebar.switcher_open = false;
-            cx.notify();
-        }));
+        let panel = menu_panel(&palette, &self.menu_focus)
+            .w(r(276.))
+            .max_h(r(320.))
+            .child(menu_header("Switch project", &palette))
+            .child(panel_body)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.sidebar.switcher_open = false;
+                cx.notify();
+            }));
         // Below the switcher, or to the right of the rail.
         let anchor = div().absolute();
         let anchor = if collapsed { anchor.top_0().left(r(46.)) } else { anchor.top(r(52.)).left_0() };
@@ -947,60 +953,64 @@ fn status_dot(color: gpui_kit::Hsla, palette: &Palette) -> Div {
 /// A floating menu. `focus` is the app's menu handle: the menu takes focus when it
 /// opens, so the arrow keys move between its items.
 pub fn menu_panel(palette: &Palette, focus: &gpui_kit::FocusHandle) -> Div {
-    // Menus float over other controls: clicks on them must not reach what is underneath.
     div()
         .track_focus(focus)
         .key_context(crate::actions::MENU_CONTEXT)
         .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .flex()
         .flex_col()
-        .gap(r(1.))
-        .p(r(6.))
+        .overflow_hidden()
         .rounded(r(10.))
         .border_1()
-        .border_color(palette.border)
+        .border_color(palette.dialog_border)
         .bg(palette.elevated)
-        .text_size(r(13.))
-        .shadow(vec![
-            BoxShadow {
-                color: palette.shadow,
-                offset: point(px(0.), px(14.)),
-                blur_radius: px(42.),
-                spread_radius: px(0.),
-                inset: false,
-            },
-            BoxShadow {
-                color: fade(palette.shadow, 1.2),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            },
-        ])
+        .text_size(r(13.5))
+        .shadow_md()
+}
+
+pub fn menu_header(title: impl Into<SharedString>, palette: &Palette) -> Div {
+    div()
+        .h(r(38.))
+        .flex_none()
+        .px(r(12.))
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(palette.border_soft)
+        .text_size(r(12.5))
+        .text_color(palette.text_3)
+        .opacity(0.5)
+        .child(title.into())
+}
+
+pub fn menu_scroll_list(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).flex_1().min_h_0().overflow_y_scroll().p(r(5.)).flex().flex_col().gap(r(2.))
+}
+
+pub fn menu_category(text: &'static str, palette: &Palette) -> Div {
+    div()
+        .px(r(10.))
+        .pt(r(8.))
+        .pb(r(3.))
+        .text_size(r(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.text_3)
+        .child(text)
 }
 
 pub fn menu_item(id: impl Into<ElementId>, palette: &Palette) -> Stateful<Div> {
     let palette = *palette;
     div()
         .id(id)
-        .h(r(32.))
+        .h(r(38.))
         .px(r(10.))
         .flex()
         .items_center()
-        .gap(r(8.))
-        .rounded(r(6.))
+        .gap(r(10.))
+        .rounded(r(7.))
+        .text_size(r(13.5))
         .text_color(palette.text)
         .cursor_pointer()
         .hover(move |style| style.bg(palette.hover))
-}
-
-fn menu_heading(text: &'static str, palette: &Palette) -> Div {
-    div()
-        .px(r(10.))
-        .pt(r(6.))
-        .pb(r(4.))
-        .text_size(r(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.text_3)
-        .child(text)
 }

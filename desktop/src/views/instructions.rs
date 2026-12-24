@@ -33,7 +33,7 @@ use crate::views::controls::{
 use crate::views::memories::error_box;
 use crate::views::project_views::{TabStatus, TabTone};
 use crate::views::settings::{ButtonKind, button};
-use crate::views::sidebar::{menu_item, menu_panel};
+use crate::views::sidebar::{menu_header, menu_item, menu_panel, menu_scroll_list};
 
 /// What the last save changed, so "Saved" can say where it applies.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -644,23 +644,22 @@ impl CowriterApp {
                                 )
                                 .child(div().truncate().child(other.title.clone()))
                         });
+                        let description = div()
+                            .px(r(10.))
+                            .pt(r(6.))
+                            .pb(r(6.))
+                            .text_size(r(12.))
+                            .line_height(r(17.))
+                            .text_color(palette.text_3)
+                            .child(
+                                "Copies its writing settings and chat instructions, not its title. Nothing is \
+                                 saved until you save.",
+                            );
                         let panel = menu_panel(&palette, &self.menu_focus)
                             .w(r(300.))
-                            .max_h(r(360.))
-                            .child(
-                                div()
-                                    .px(r(10.))
-                                    .pt(r(6.))
-                                    .pb(r(6.))
-                                    .text_size(r(12.))
-                                    .line_height(r(17.))
-                                    .text_color(palette.text_3)
-                                    .child(
-                                        "Copies its writing settings and chat instructions, not its title. Nothing is \
-                                         saved until you save.",
-                                    ),
-                            )
-                            .children(items)
+                            .max_h(r(278.))
+                            .child(menu_header("Copy from project", &palette))
+                            .child(menu_scroll_list("instructions-copy-scroll").child(description).children(items))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                 this.instructions.menu = None;
                                 cx.notify();
@@ -815,25 +814,30 @@ impl CowriterApp {
                             }),
                     )
                     .when(open, |this| {
-                        let items = field.choices().iter().map(|choice| {
-                            let value = choice.value;
-                            menu_item(ElementId::Name(format!("setting-{field:?}-{value}").into()), &palette)
-                                .focus_ring()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_settings_menu(form, None);
-                                    this.choose_setting(form, field, value, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .w(r(14.))
-                                        .flex_none()
-                                        .when(current == value, |this| this.child(icon("check").size(14.))),
-                                )
-                                .child(choice.label)
-                        });
+                        let items =
+                            field.choices().iter().map(|choice| {
+                                let value = choice.value;
+                                let checked = current == value;
+                                menu_item(ElementId::Name(format!("setting-{field:?}-{value}").into()), &palette)
+                                    .when(checked, |this| this.bg(fade(palette.active, 0.8)))
+                                    .focus_ring()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_settings_menu(form, None);
+                                        this.choose_setting(form, field, value, cx);
+                                    }))
+                                    .child(div().w(r(16.)).flex_none().when(checked, |this| {
+                                        this.child(icon("check").size(14.).color(palette.accent))
+                                    }))
+                                    .child(choice.label)
+                            });
                         let panel = menu_panel(&palette, &self.menu_focus)
-                            .min_w(r(200.))
-                            .children(items)
+                            .min_w(r(224.))
+                            .max_h(r(268.))
+                            .child(menu_header(field.label(), &palette))
+                            .child(
+                                menu_scroll_list(ElementId::Name(format!("setting-scroll-{field:?}").into()))
+                                    .children(items),
+                            )
                             .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                                 this.set_settings_menu(form, None);
                                 cx.notify();

@@ -32,7 +32,7 @@ use crate::views::controls::{callout, dropdown_button, labelled, link_button};
 use crate::views::markdown::{MarkdownStyle, render_markdown};
 use crate::views::project_views::{ProjectView, TabStatus, TabTone};
 use crate::views::settings::{ButtonKind, button};
-use crate::views::sidebar::{menu_item, menu_panel};
+use crate::views::sidebar::{menu_header, menu_item, menu_panel, menu_scroll_list};
 
 /// How often the list is refreshed while documents are being read.
 const INDEX_POLL: Duration = Duration::from_secs(2);
@@ -1279,16 +1279,33 @@ impl CowriterApp {
 
     fn menu(&self, items: Vec<(String, bool, MenuChoice)>, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
-        let panel = menu_panel(&palette, &self.menu_focus)
-            .min_w(r(180.))
-            .max_h(r(320.))
-            .children(items.into_iter().enumerate().map(|(index, (label, checked, choice))| {
+        let header = match self.docs.menu {
+            Some(Menu::Sort) => "Sort by",
+            Some(Menu::EmbeddingConnection) => "Provider",
+            Some(Menu::EmbeddingModel) => "Embedding model",
+            Some(Menu::Language) => "Language",
+            None => "Options",
+        };
+        let list = menu_scroll_list("docs-menu-scroll").children(items.into_iter().enumerate().map(
+            |(index, (label, checked, choice))| {
                 menu_item(ElementId::Name(format!("menu-choice-{index}").into()), &palette)
+                    .when(checked, |this| this.bg(fade(palette.active, 0.8)))
                     .focus_ring()
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(choice.clone(), cx)))
-                    .child(div().w(r(14.)).flex_none().when(checked, |this| this.child(icon("check").size(14.))))
+                    .child(
+                        div()
+                            .w(r(16.))
+                            .flex_none()
+                            .when(checked, |this| this.child(icon("check").size(14.).color(palette.accent))),
+                    )
                     .child(div().truncate().child(label))
-            }))
+            },
+        ));
+        let panel = menu_panel(&palette, &self.menu_focus)
+            .min_w(r(224.))
+            .max_h(r(268.))
+            .child(menu_header(header, &palette))
+            .child(list)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.docs.menu = None;
                 cx.notify();

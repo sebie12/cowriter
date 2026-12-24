@@ -34,7 +34,7 @@ use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_MD, RADIUS_SM, mo
 use crate::ui::FocusRing as _;
 use crate::ui::{StatusTone, Tip, fade, icon, r, status_glyph};
 use crate::views::project_views::{ProjectView, TabStatus, TabTone};
-use crate::views::sidebar::{menu_item, menu_panel};
+use crate::views::sidebar::{menu_header, menu_item, menu_panel, menu_scroll_list};
 use editor::{DraftEditor, DraftEvent};
 use latex_editor::{LatexEditor, LatexEditorEvent};
 
@@ -291,10 +291,49 @@ pub enum ReviewStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModelPane {
-    Root,
+enum ModelSubmenu {
     Provider,
     Model,
+}
+
+struct ModelMenuState {
+    open_sub: Option<ModelSubmenu>,
+    sub_hovered: bool,
+    sub_anchor: Option<Point<Pixels>>,
+    opened_at: Option<Instant>,
+    cooldown_until: Option<Instant>,
+    active_level: usize,
+    root_selected: usize,
+    sub_selected: usize,
+    opened_by_keyboard: bool,
+    kbd_mouse_origin: Option<Point<Pixels>>,
+    last_mouse_pos: Option<Point<Pixels>>,
+}
+
+impl ModelMenuState {
+    fn new() -> Self {
+        Self {
+            open_sub: None,
+            sub_hovered: false,
+            sub_anchor: None,
+            opened_at: None,
+            cooldown_until: None,
+            active_level: 0,
+            root_selected: 0,
+            sub_selected: 0,
+            opened_by_keyboard: false,
+            kbd_mouse_origin: None,
+            last_mouse_pos: None,
+        }
+    }
+
+    fn in_cooldown(&self) -> bool {
+        self.cooldown_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    fn in_open_grace(&self) -> bool {
+        self.opened_at.is_some_and(|t| t.elapsed() < SUBMENU_OPEN_GRACE)
+    }
 }
 
 #[derive(Clone)]
@@ -369,7 +408,11 @@ pub struct WorkState {
     claims_checked: usize,
     /// The finding whose citation is being saved.
     citing: Option<String>,
-    model_menu: Option<ModelPane>,
+    model_menu: Option<ModelMenuState>,
+    model_root_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    model_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    model_trigger_bounds: [Rc<Cell<Option<Bounds<Pixels>>>>; 2],
+    model_sub_scroll: ScrollHandle,
     editor_theme_menu: bool,
     feedback_scroll: ScrollHandle,
     /// The draft waiting to be saved: project id and ProseMirror JSON.
@@ -421,6 +464,10 @@ impl Default for WorkState {
             claims_checked: 0,
             citing: None,
             model_menu: None,
+            model_root_bounds: Rc::new(Cell::new(None)),
+            model_sub_bounds: Rc::new(Cell::new(None)),
+            model_trigger_bounds: [Rc::new(Cell::new(None)), Rc::new(Cell::new(None))],
+            model_sub_scroll: ScrollHandle::new(),
             editor_theme_menu: false,
             feedback_scroll: ScrollHandle::new(),
             pending_save: None,
@@ -438,8 +485,17 @@ impl WorkState {
         self.model_menu.is_some() || self.editor_theme_menu
     }
 
-    pub fn close_menu(&mut self) {
+    pub fn close_model_menu(&mut self) {
         self.model_menu = None;
+        self.model_root_bounds.set(None);
+        self.model_sub_bounds.set(None);
+        for slot in &self.model_trigger_bounds {
+            slot.set(None);
+        }
+    }
+
+    pub fn close_menu(&mut self) {
+        self.close_model_menu();
         self.editor_theme_menu = false;
     }
 
@@ -1176,7 +1232,7 @@ impl CowriterApp {
         if self.work.busy() {
             return;
         }
-        self.work.model_menu = None;
+        self.work.close_model_menu();
         self.close_selection_menu(cx);
         let source = editor.read(cx).state.text.clone();
         let prose = match &scope {
@@ -1260,7 +1316,7 @@ impl CowriterApp {
         if self.work.busy() {
             return;
         }
-        self.work.model_menu = None;
+        self.work.close_model_menu();
         self.close_selection_menu(cx);
         let source = editor.read(cx).state.text.clone();
         let prose = match &scope {
@@ -1351,7 +1407,7 @@ impl CowriterApp {
         if from == to {
             return;
         }
-        self.work.model_menu = None;
+        self.work.close_model_menu();
         self.close_selection_menu(cx);
         let draft = DraftText::from_range(&editor.read(cx).state.doc, from, to);
         if draft.text.trim().is_empty() {
@@ -1428,7 +1484,7 @@ impl CowriterApp {
         if from == to {
             return;
         }
-        self.work.model_menu = None;
+        self.work.close_model_menu();
         self.close_selection_menu(cx);
         let draft = DraftText::from_range(&editor.read(cx).state.doc, from, to);
         if draft.text.trim().is_empty() {
@@ -1546,7 +1602,7 @@ impl CowriterApp {
         if self.work.busy() {
             return;
         }
-        self.work.model_menu = None;
+        self.work.close_model_menu();
         let draft = editor.read(cx).state.draft_text();
         if draft.text.trim().is_empty() {
             self.work.status = ReviewStatus::Error;
@@ -1623,7 +1679,7 @@ impl CowriterApp {
         if self.work.busy() {
             return;
         }
-        self.work.model_menu = None;
+        self.work.close_model_menu();
         let draft = editor.read(cx).state.draft_text();
         if draft.text.trim().is_empty() {
             self.work.sources_status = ReviewStatus::Error;
@@ -1794,7 +1850,7 @@ impl CowriterApp {
                 let chars = latex_editor.as_ref().map_or(0, |e| e.read(cx).state.selected_text().chars().count());
                 (chars > 0).then_some((pt, chars))
             });
-            let toolbar = self.render_latex_toolbar(latex_editor.as_ref(), &palette, cx);
+            let toolbar = self.render_latex_toolbar(latex_editor.as_ref(), &palette, window, cx);
             let body: AnyElement = if let Some(editor) = latex_editor {
                 editor.into_any_element()
             } else if let Some(err) = self.work.latex.as_ref().and_then(|l| l.open_error.clone()) {
@@ -1933,7 +1989,7 @@ impl CowriterApp {
                     .flex()
                     .flex_col()
                     .child(bounds_probe(self.work.editor_pane_bounds.clone()))
-                    .child(self.render_draft_toolbar(&editor, cx))
+                    .child(self.render_draft_toolbar(&editor, window, cx))
                     .child(editor.clone()),
             )
             .child(self.render_feedback(open_issues, &palette, cx))
@@ -2452,7 +2508,271 @@ impl CowriterApp {
         )
     }
 
+    fn is_aiming_at_model_sub(&self, cursor: Point<Pixels>, prev_cursor: Option<Point<Pixels>>) -> bool {
+        let Some(menu) = self.work.model_menu.as_ref() else {
+            return false;
+        };
+        if menu.sub_hovered || menu.open_sub.is_none() {
+            return false;
+        }
+        let (Some(anchor), Some(root_b), Some(sub_b)) =
+            (menu.sub_anchor, self.work.model_root_bounds.get(), self.work.model_sub_bounds.get())
+        else {
+            return false;
+        };
+        let side =
+            if f32::from(sub_b.left()) < f32::from(root_b.left()) { SubmenuSide::Left } else { SubmenuSide::Right };
+        if let Some(prev) = prev_cursor {
+            let moving_away = match side {
+                SubmenuSide::Left => f32::from(cursor.x) > f32::from(prev.x) + 0.5,
+                SubmenuSide::Right => f32::from(cursor.x) < f32::from(prev.x) - 0.5,
+            };
+            if moving_away {
+                return false;
+            }
+        }
+        sections::is_in_aim_corridor(
+            (f32::from(cursor.x), f32::from(cursor.y)),
+            (f32::from(anchor.x), f32::from(anchor.y)),
+            f32::from(sub_b.left()),
+            f32::from(sub_b.top()),
+            f32::from(sub_b.right()),
+            f32::from(sub_b.bottom()),
+            side,
+        )
+    }
+
+    fn on_model_menu_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let pos = event.position;
+        let Some(open_sub) = self.work.model_menu.as_ref().and_then(|m| m.open_sub) else {
+            return;
+        };
+        let trig_idx = usize::from(open_sub == ModelSubmenu::Model);
+        let root_b = self.work.model_root_bounds.get();
+        let sub_b = self.work.model_sub_bounds.get();
+        let trig_b = self.work.model_trigger_bounds[trig_idx].get();
+        let in_root = root_b.is_some_and(|b| point_in_padded_bounds(pos, b, 2.0));
+        let in_sub = sub_b.is_some_and(|b| point_in_padded_bounds(pos, b, 2.0));
+        let in_trig = trig_b.is_some_and(|b| point_in_padded_bounds(pos, b, 4.0));
+
+        let prev_pos = if let Some(menu) = self.work.model_menu.as_mut() {
+            if menu.opened_by_keyboard && menu.kbd_mouse_origin.is_some() {
+                if let Some(origin) = menu.kbd_mouse_origin {
+                    let dist = (f32::from(pos.x) - f32::from(origin.x)).hypot(f32::from(pos.y) - f32::from(origin.y));
+                    if dist <= 6.0 {
+                        return;
+                    }
+                }
+                menu.kbd_mouse_origin = None;
+            }
+            let prev = menu.last_mouse_pos.replace(pos);
+            if in_sub {
+                menu.sub_hovered = true;
+                menu.opened_by_keyboard = false;
+            } else if in_root {
+                menu.opened_by_keyboard = false;
+            }
+            prev
+        } else {
+            return;
+        };
+
+        let aim = self.is_aiming_at_model_sub(pos, prev_pos);
+        let mut closed = false;
+        if let Some(menu) = self.work.model_menu.as_mut()
+            && !menu.opened_by_keyboard
+            && sub_b.is_some()
+            && !in_sub
+            && (menu.sub_hovered || (!menu.in_open_grace() && !in_trig && !aim))
+        {
+            menu.open_sub = None;
+            menu.sub_hovered = false;
+            menu.sub_anchor = None;
+            menu.opened_at = None;
+            menu.cooldown_until = Some(Instant::now() + SUBMENU_REOPEN_COOLDOWN);
+            menu.active_level = 0;
+            self.work.model_sub_bounds.set(None);
+            closed = true;
+        }
+        if closed {
+            cx.notify();
+        }
+    }
+
+    pub fn handle_model_menu_keystroke(
+        &mut self,
+        event: &gpui_kit::KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.work.model_menu.is_none()
+            || self.settings.is_some()
+            || self.new_project.is_some()
+            || self.confirm.is_some()
+            || self.sidebar.creating.is_some()
+        {
+            return false;
+        }
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        if key == "escape" {
+            self.work.close_model_menu();
+            cx.notify();
+            return true;
+        }
+        let mouse_origin = window.mouse_position();
+        let active_level = self.work.model_menu.as_ref().map_or(0, |m| m.active_level);
+        if active_level == 0 {
+            match key {
+                "up" => {
+                    if let Some(menu) = self.work.model_menu.as_mut() {
+                        menu.root_selected = menu.root_selected.saturating_sub(1);
+                        cx.notify();
+                    }
+                    true
+                }
+                "down" => {
+                    if let Some(menu) = self.work.model_menu.as_mut() {
+                        menu.root_selected = (menu.root_selected + 1).min(1);
+                        cx.notify();
+                    }
+                    true
+                }
+                "left" | "enter" => {
+                    let connections =
+                        crate::chat_model::chat_connections(&self.models.providers, &self.models.connections);
+                    let active_conn = self.active_connection_id();
+                    let selected_model_id = self.selected_model_id().map(str::to_owned);
+                    let groups = crate::providers::group_models(&self.models.models, selected_model_id.as_deref());
+                    let Some(menu) = self.work.model_menu.as_mut() else {
+                        return true;
+                    };
+                    let sub = if menu.root_selected == 0 { ModelSubmenu::Provider } else { ModelSubmenu::Model };
+                    let initial_idx = match sub {
+                        ModelSubmenu::Provider => {
+                            connections.iter().position(|c| Some(c.id) == active_conn).unwrap_or(0)
+                        }
+                        ModelSubmenu::Model => groups
+                            .shown
+                            .iter()
+                            .position(|m| selected_model_id.as_deref() == Some(m.id.as_str()))
+                            .unwrap_or(0),
+                    };
+                    menu.open_sub = Some(sub);
+                    menu.sub_hovered = false;
+                    menu.sub_anchor = None;
+                    menu.opened_at = Some(Instant::now());
+                    menu.cooldown_until = None;
+                    menu.active_level = 1;
+                    menu.sub_selected = initial_idx;
+                    menu.opened_by_keyboard = true;
+                    menu.kbd_mouse_origin = Some(mouse_origin);
+                    self.work.model_sub_bounds.set(None);
+                    self.work.model_sub_scroll.scroll_to_item(initial_idx);
+                    cx.notify();
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            let open_sub = self.work.model_menu.as_ref().and_then(|m| m.open_sub);
+            let connections = crate::chat_model::chat_connections(&self.models.providers, &self.models.connections);
+            let selected_model_id = self.selected_model_id().map(str::to_owned);
+            let groups = crate::providers::group_models(&self.models.models, selected_model_id.as_deref());
+            match key {
+                "up" => {
+                    let mut scroll_idx = None;
+                    if let Some(menu) = self.work.model_menu.as_mut() {
+                        menu.sub_selected = menu.sub_selected.saturating_sub(1);
+                        menu.opened_by_keyboard = true;
+                        menu.kbd_mouse_origin = Some(mouse_origin);
+                        scroll_idx = Some(menu.sub_selected);
+                    }
+                    if let Some(idx) = scroll_idx {
+                        self.work.model_sub_scroll.scroll_to_item(idx);
+                    }
+                    cx.notify();
+                    true
+                }
+                "down" => {
+                    let len = match open_sub {
+                        Some(ModelSubmenu::Provider) => connections.len(),
+                        Some(ModelSubmenu::Model) => groups.shown.len(),
+                        None => 0,
+                    };
+                    let mut scroll_idx = None;
+                    if let Some(menu) = self.work.model_menu.as_mut() {
+                        if len > 0 {
+                            menu.sub_selected = (menu.sub_selected + 1).min(len - 1);
+                            scroll_idx = Some(menu.sub_selected);
+                        }
+                        menu.opened_by_keyboard = true;
+                        menu.kbd_mouse_origin = Some(mouse_origin);
+                    }
+                    if let Some(idx) = scroll_idx {
+                        self.work.model_sub_scroll.scroll_to_item(idx);
+                    }
+                    cx.notify();
+                    true
+                }
+                "right" => {
+                    if let Some(menu) = self.work.model_menu.as_mut() {
+                        menu.open_sub = None;
+                        menu.sub_hovered = false;
+                        menu.sub_anchor = None;
+                        menu.opened_at = None;
+                        menu.active_level = 0;
+                        self.work.model_sub_bounds.set(None);
+                    }
+                    cx.notify();
+                    true
+                }
+                "enter" => {
+                    let idx = self.work.model_menu.as_ref().map_or(0, |m| m.sub_selected);
+                    match open_sub {
+                        Some(ModelSubmenu::Provider) => {
+                            if let Some(conn) = connections.get(idx) {
+                                let id = conn.id;
+                                self.select_connection(id, cx);
+                                if let Some(menu) = self.work.model_menu.as_mut() {
+                                    menu.open_sub = Some(ModelSubmenu::Model);
+                                    menu.root_selected = 1;
+                                    menu.sub_selected = 0;
+                                    menu.sub_hovered = false;
+                                    menu.opened_at = Some(Instant::now());
+                                    menu.cooldown_until = None;
+                                    menu.opened_by_keyboard = true;
+                                    menu.kbd_mouse_origin = Some(mouse_origin);
+                                }
+                                self.work.model_sub_bounds.set(None);
+                                self.work.model_sub_scroll.scroll_to_item(0);
+                                cx.notify();
+                            }
+                        }
+                        Some(ModelSubmenu::Model) => {
+                            if let Some(model) = groups.shown.get(idx) {
+                                let id = model.id.clone();
+                                self.select_model(id, cx);
+                                self.work.close_model_menu();
+                                cx.notify();
+                            }
+                        }
+                        None => {}
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
     fn on_work_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.work.model_menu.is_some() {
+            self.on_model_menu_mouse_move(event, cx);
+        }
         if !self.work_has_selection_menu() {
             return;
         }
@@ -3425,6 +3745,7 @@ impl CowriterApp {
         &mut self,
         editor: Option<&Entity<LatexEditor>>,
         palette: &Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
@@ -3556,14 +3877,19 @@ impl CowriterApp {
                     .items_center()
                     .gap(r(8.))
                     .child(self.render_editor_theme_selector(&palette, cx))
-                    .child(self.render_model_selector(busy, &palette, cx))
+                    .child(self.render_model_selector(busy, &palette, window, cx))
                     .child(check_button)
                     .child(review_button),
             )
             .into_any_element()
     }
 
-    fn render_draft_toolbar(&mut self, editor: &Entity<DraftEditor>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_draft_toolbar(
+        &mut self,
+        editor: &Entity<DraftEditor>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = *cx.palette();
         let state = &editor.read(cx).state;
         let marks = state.active_marks();
@@ -3702,7 +4028,7 @@ impl CowriterApp {
                     .items_center()
                     .gap(r(8.))
                     .child(self.render_editor_theme_selector(&palette, cx))
-                    .child(self.render_model_selector(busy, &palette, cx))
+                    .child(self.render_model_selector(busy, &palette, window, cx))
                     .child(check_button)
                     .child(review_button),
             )
@@ -3731,7 +4057,7 @@ impl CowriterApp {
             .when(!open, |this| this.tooltip(Tip::text("Editor colour scheme").build()))
             .focus_ring()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.work.model_menu = None;
+                this.work.close_model_menu();
                 this.work.editor_theme_menu = !this.work.editor_theme_menu;
                 cx.notify();
             }))
@@ -3752,6 +4078,7 @@ impl CowriterApp {
             let preview = Palette::for_editor(choice, palette);
             let selected = choice == current;
             menu_item(SharedString::from(format!("editor-theme-opt-{}", choice.short_label())), &palette)
+                .when(selected, |this| this.bg(fade(palette.active, 0.8)))
                 .focus_ring()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.work.editor_theme_menu = false;
@@ -3759,8 +4086,17 @@ impl CowriterApp {
                 }))
                 .child(div().size(r(12.)).rounded_full().bg(preview.bg).border_1().border_color(preview.border))
                 .child(div().flex_1().child(choice.label()))
-                .when(selected, |this| this.child(icon("check").size(13.).color(palette.accent)))
+                .when(selected, |this| this.child(icon("check").size(14.).color(palette.accent)))
         });
+        let panel = menu_panel(&palette, &self.menu_focus)
+            .w(r(224.))
+            .max_h(r(268.))
+            .child(menu_header("Editor theme", &palette))
+            .child(menu_scroll_list("editor-theme-scroll").children(items))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.work.editor_theme_menu = false;
+                cx.notify();
+            }));
         div()
             .relative()
             .child(trigger)
@@ -3770,15 +4106,20 @@ impl CowriterApp {
                         .anchor(Anchor::TopRight)
                         .snap_to_window()
                         .offset(gpui_kit::point(px(0.), px(4.)))
-                        .child(menu_panel(&palette, &self.menu_focus).w(r(176.)).children(items)),
+                        .child(crate::motion::pop_in("editor-theme-menu-in", panel)),
                 )
-                .with_priority(1),
+                .with_priority(10),
             )
             .into_any_element()
     }
 
-    /// `ModelSelector`: the provider and model the review uses (the same choice as the chat's).
-    fn render_model_selector(&self, disabled: bool, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_model_selector(
+        &self,
+        disabled: bool,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = *palette;
         let connections = crate::chat_model::chat_connections(&self.models.providers, &self.models.connections);
         let provider_name = |provider_id: &str| {
@@ -3795,190 +4136,379 @@ impl CowriterApp {
             .map(|m| m.name.clone().unwrap_or(m.id.clone()))
             .unwrap_or_else(|| if loading { "Loading models...".into() } else { "Select model".into() });
         let no_providers = connections.is_empty();
-        let pane = self.work.model_menu;
-        let trigger = div()
-            .id("model-selector")
-            .h(r(30.))
-            .max_w(r(220.))
-            .px(r(10.))
-            .flex()
-            .items_center()
-            .gap(r(6.))
-            .rounded(r(RADIUS_MD))
-            .border_1()
-            .border_color(palette.border_soft)
-            .text_size(r(12.))
-            .text_color(palette.text_2)
-            .map(
-                |this| {
+        let is_open = self.work.model_menu.is_some();
+        let trigger =
+            div()
+                .id("model-selector")
+                .h(r(30.))
+                .max_w(r(220.))
+                .px(r(10.))
+                .flex()
+                .items_center()
+                .gap(r(6.))
+                .rounded(r(RADIUS_MD))
+                .border_1()
+                .border_color(palette.border_soft)
+                .text_size(r(12.))
+                .text_color(palette.text_2)
+                .map(|this| {
                     if disabled {
                         this.opacity(0.55)
                     } else {
                         this.cursor_pointer().hover(move |s| s.bg(palette.hover))
                     }
-                },
-            )
-            // No tooltip while the menu is open: it would sit on top of the menu.
-            .when(pane.is_none(), |this| {
-                this.tooltip(
-                    Tip::text(if no_providers {
-                        "Open settings to connect a provider".into()
-                    } else {
-                        model_label.clone()
-                    })
-                    .build(),
-                )
-            })
-            .when(!disabled, |this| {
-                this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
-                    if no_providers {
-                        this.open_settings(cx);
+                })
+                .when(!is_open, |this| {
+                    this.tooltip(
+                        Tip::text(if no_providers {
+                            "Open settings to connect a provider".into()
+                        } else {
+                            model_label.clone()
+                        })
+                        .build(),
+                    )
+                })
+                .when(!disabled, |this| {
+                    this.focus_ring().on_click(cx.listener(move |this, _, _, cx| {
+                        if no_providers {
+                            this.open_settings(cx);
+                            return;
+                        }
+                        this.work.editor_theme_menu = false;
+                        if this.work.model_menu.is_some() {
+                            this.work.close_model_menu();
+                        } else {
+                            this.work.model_menu = Some(ModelMenuState::new());
+                        }
+                        cx.notify();
+                    }))
+                })
+                .child(div().min_w_0().truncate().child(if no_providers {
+                    "Set up provider".into()
+                } else {
+                    model_label.clone()
+                }))
+                .child(icon("chevron-down").size(12.));
+        let Some(menu) = self.work.model_menu.as_ref() else {
+            return div().relative().child(trigger).into_any_element();
+        };
+
+        let open_sub = menu.open_sub;
+        let active_level = menu.active_level;
+        let root_selected = menu.root_selected;
+        let sub_selected = menu.sub_selected;
+        let active_conn = self.active_connection_id();
+        let groups = crate::providers::group_models(&self.models.models, selected.as_deref());
+        let active_provider_idx = connections.iter().position(|c| Some(c.id) == active_conn).unwrap_or(0);
+        let active_model_idx =
+            groups.shown.iter().position(|m| selected.as_deref() == Some(m.id.as_str())).unwrap_or(0);
+        let provider_label =
+            self.active_connection().map(|c| provider_name(&c.provider_id)).unwrap_or_else(|| "Select".into());
+
+        let root_row = |id: &'static str,
+                        idx: usize,
+                        label: &'static str,
+                        value: String,
+                        sub: ModelSubmenu,
+                        init_sub_idx: usize| {
+            let is_expanded = open_sub == Some(sub);
+            let is_kbd = active_level == 0 && root_selected == idx;
+            menu_item(id, &palette)
+                .relative()
+                .when(is_expanded, |this| this.bg(fade(palette.active, 0.85)))
+                .when(is_kbd && !is_expanded, |this| this.bg(palette.hover))
+                .focus_ring()
+                .child(bounds_probe(self.work.model_trigger_bounds[idx].clone()))
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    if !*hovered {
                         return;
                     }
-                    this.work.editor_theme_menu = false;
-                    this.work.model_menu = if this.work.model_menu.is_some() { None } else { Some(ModelPane::Root) };
+                    let cursor = window.mouse_position();
+                    if this.work.model_menu.as_ref().is_some_and(|m| m.open_sub == Some(sub) || m.in_cooldown()) {
+                        return;
+                    }
+                    let prev_pos = this.work.model_menu.as_ref().and_then(|m| m.last_mouse_pos);
+                    if this.is_aiming_at_model_sub(cursor, prev_pos) {
+                        return;
+                    }
+                    if let Some(menu) = this.work.model_menu.as_mut() {
+                        menu.open_sub = Some(sub);
+                        menu.sub_hovered = false;
+                        menu.sub_anchor = Some(cursor);
+                        menu.opened_at = Some(Instant::now());
+                        menu.cooldown_until = None;
+                        menu.opened_by_keyboard = false;
+                        menu.root_selected = idx;
+                        menu.sub_selected = init_sub_idx;
+                        menu.active_level = 0;
+                    }
+                    this.work.model_sub_bounds.set(None);
                     cx.notify();
                 }))
-            })
-            .child(div().min_w_0().truncate().child(if no_providers {
-                "Set up provider".into()
-            } else {
-                model_label.clone()
-            }))
-            .child(icon("chevron-down").size(12.));
-        let Some(pane) = pane else { return div().relative().child(trigger).into_any_element() };
-
-        let cell = |id: &'static str, label: &'static str, value: String, next: ModelPane| {
-            menu_item(id, &palette)
-                .focus_ring()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.work.model_menu = Some(next);
+                    if let Some(menu) = this.work.model_menu.as_mut() {
+                        menu.open_sub = Some(sub);
+                        menu.sub_hovered = false;
+                        menu.opened_at = Some(Instant::now());
+                        menu.cooldown_until = None;
+                        menu.active_level = 1;
+                        menu.root_selected = idx;
+                        menu.sub_selected = init_sub_idx;
+                    }
+                    this.work.model_sub_bounds.set(None);
+                    this.work.model_sub_scroll.scroll_to_item(init_sub_idx);
                     cx.notify();
                 }))
                 .child(div().flex_none().child(label))
-                .child(div().flex_1().min_w_0().truncate().text_right().text_color(palette.text_3).child(value))
-                .child(icon("chevron-right").size(14.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_size(r(12.))
+                        .text_color(palette.text_3)
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(r(12.))
+                        .text_color(if is_expanded { palette.text } else { palette.text_3 })
+                        .child("▸"),
+                )
         };
-        let mut panel =
-            menu_panel(&palette, &self.menu_focus).w(r(280.)).max_h(r(360.)).id("model-menu").overflow_y_scroll();
-        match pane {
-            ModelPane::Root => {
-                let provider =
-                    self.active_connection().map(|c| provider_name(&c.provider_id)).unwrap_or_else(|| "Select".into());
-                panel = panel
-                    .child(cell("model-menu-provider", "Provider", provider, ModelPane::Provider))
-                    .child(cell("model-menu-model", "Model", model_label, ModelPane::Model));
-            }
-            _ => {
-                panel = panel.child(
-                    menu_item("model-menu-back", &palette)
-                        .focus_ring()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.work.model_menu = Some(ModelPane::Root);
-                            cx.notify();
-                        }))
-                        .child(icon("back").size(14.))
-                        .child("Back"),
-                );
-            }
-        }
-        if pane == ModelPane::Provider {
-            let active = self.active_connection_id();
-            for connection in &connections {
-                let id = connection.id;
-                panel = panel.child(
-                    menu_item(SharedString::from(format!("model-menu-connection-{id}")), &palette)
-                        .focus_ring()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_connection(id, cx);
-                            this.work.model_menu = Some(ModelPane::Model);
-                            cx.notify();
-                        }))
-                        .child(
+
+        let root_panel = menu_panel(&palette, &self.menu_focus)
+            .relative()
+            .w(r(260.))
+            .on_mouse_move(cx.listener(Self::on_work_mouse_move))
+            .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                if this.work.model_sub_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0)) {
+                    return;
+                }
+                this.work.close_model_menu();
+                cx.notify();
+            }))
+            .child(bounds_probe(self.work.model_root_bounds.clone()))
+            .child(menu_header("Review model", &palette))
+            .child(
+                menu_scroll_list("model-menu-root-scroll")
+                    .child(root_row(
+                        "model-menu-provider",
+                        0,
+                        "Provider",
+                        provider_label,
+                        ModelSubmenu::Provider,
+                        active_provider_idx,
+                    ))
+                    .child(root_row(
+                        "model-menu-model",
+                        1,
+                        "Model",
+                        model_label,
+                        ModelSubmenu::Model,
+                        active_model_idx,
+                    )),
+            );
+
+        let submenu_el = open_sub.map(|sub| {
+            let scale = window.rem_size() / px(16.);
+            let sub_w = 264.0 * scale;
+            let overlap = SECTION_SUBMENU_GAP * scale;
+            let margin = SECTION_SUBMENU_MARGIN * scale;
+            let vp = window.viewport_size();
+            let sub_rows_count = match sub {
+                ModelSubmenu::Provider => connections.len().max(1),
+                ModelSubmenu::Model => groups.shown.len().max(1),
+            };
+            let sub_h = estimate_submenu_height(sub_rows_count, scale);
+            let (root_left, root_right, root_top) = if let Some(b) = self.work.model_root_bounds.get() {
+                (f32::from(b.left()), f32::from(b.right()), f32::from(b.top()))
+            } else {
+                let right = (f32::from(vp.width) - margin).max(margin + 260.0 * scale);
+                (right - 260.0 * scale, right, 48.0 * scale)
+            };
+            let side =
+                sections::choose_submenu_side(root_left, root_right, sub_w, overlap, f32::from(vp.width), margin, true);
+            let sub_x = match side {
+                SubmenuSide::Left => (root_left - sub_w - overlap).max(margin),
+                SubmenuSide::Right => (root_right + overlap).min((f32::from(vp.width) - margin - sub_w).max(margin)),
+            };
+            let sub_y = root_top.clamp(margin, (f32::from(vp.height) - margin - sub_h).max(margin));
+
+            let mut list = menu_scroll_list("model-menu-sub-scroll").track_scroll(&self.work.model_sub_scroll);
+            let status =
+                |text: String, color| div().px(r(10.)).py(r(8.)).text_size(r(12.5)).text_color(color).child(text);
+            match sub {
+                ModelSubmenu::Provider => {
+                    if connections.is_empty() {
+                        list = list.child(status("No providers connected".into(), palette.text_3));
+                    }
+                    for (idx, connection) in connections.iter().enumerate() {
+                        let id = connection.id;
+                        let is_active = active_conn == Some(id);
+                        let is_kbd = active_level == 1 && sub_selected == idx;
+                        list = list.child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .id(SharedString::from(format!("model-menu-connection-{id}")))
+                                .min_h(r(44.))
+                                .py(r(6.))
+                                .px(r(10.))
                                 .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(provider_name(&connection.provider_id)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(r(11.))
-                                        .text_color(palette.text_3)
-                                        .truncate()
-                                        .child(connection.account_label.clone()),
-                                ),
-                        )
-                        .when(active == Some(id), |this| this.child(icon("check").size(14.))),
-                );
-            }
-        }
-        if pane == ModelPane::Model {
-            let status = |text: String, color| div().px(r(10.)).py(r(6.)).text_color(color).child(text);
-            if loading {
-                panel = panel.child(status("Loading models...".into(), palette.text_3));
-            } else if let Some(error) = &self.models.models_error {
-                panel = panel.child(status(error.clone(), palette.danger));
-            }
-            // As in Settings: the review hands the model tools, so models that can't use them are left out
-            // (unless one is already selected, so the choice stays visible).
-            let groups = crate::providers::group_models(&self.models.models, selected.as_deref());
-            if !loading && self.models.models_error.is_none() {
-                if self.models.models.is_empty() {
-                    panel = panel.child(status("No models available".into(), palette.text_3));
-                } else if groups.shown.is_empty() {
-                    panel = panel.child(status("No model here can use tools".into(), palette.text_3));
-                }
-            }
-            if !loading {
-                for model in groups.shown.iter().copied() {
-                    let id = model.id.clone();
-                    let checked = selected.as_deref() == Some(id.as_str());
-                    panel = panel.child(
-                        menu_item(SharedString::from(format!("model-menu-model-{id}")), &palette)
-                            .focus_ring()
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, _, cx| {
-                                    this.select_model(id.clone(), cx);
-                                    this.work.model_menu = None;
+                                .items_center()
+                                .gap(r(10.))
+                                .rounded(r(7.))
+                                .when(is_active, |this| this.bg(fade(palette.active, 0.8)))
+                                .when(is_kbd && !is_active, |this| this.bg(palette.hover))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(palette.hover))
+                                .focus_ring()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_connection(id, cx);
+                                    if let Some(menu) = this.work.model_menu.as_mut() {
+                                        menu.open_sub = Some(ModelSubmenu::Model);
+                                        menu.root_selected = 1;
+                                        menu.sub_selected = 0;
+                                        menu.sub_hovered = false;
+                                        menu.opened_at = Some(Instant::now());
+                                        menu.cooldown_until = None;
+                                    }
+                                    this.work.model_sub_bounds.set(None);
+                                    this.work.model_sub_scroll.scroll_to_item(0);
                                     cx.notify();
-                                }
-                            }))
-                            .child(div().flex_1().min_w_0().truncate().child(model.name.clone().unwrap_or(id)))
-                            .when(checked, |this| this.child(icon("check").size(14.))),
-                    );
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(r(13.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(palette.text)
+                                                .child(provider_name(&connection.provider_id)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(r(11.5))
+                                                .text_color(palette.text_3)
+                                                .truncate()
+                                                .child(connection.account_label.clone()),
+                                        ),
+                                )
+                                .when(is_active, |this| this.child(icon("check").size(14.).color(palette.accent))),
+                        );
+                    }
                 }
-                if !groups.folded.is_empty() {
-                    let count = groups.folded.len();
-                    let text = if count == 1 {
-                        "1 model can't use tools".to_owned()
-                    } else {
-                        format!("{count} models can't use tools")
-                    };
-                    panel = panel.child(status(text, palette.text_3).text_size(r(11.)));
+                ModelSubmenu::Model => {
+                    if loading {
+                        list = list.child(status("Loading models...".into(), palette.text_3));
+                    } else if let Some(error) = &self.models.models_error {
+                        list = list.child(status(error.clone(), palette.danger));
+                    }
+                    if !loading && self.models.models_error.is_none() {
+                        if self.models.models.is_empty() {
+                            list = list.child(status("No models available".into(), palette.text_3));
+                        } else if groups.shown.is_empty() {
+                            list = list.child(status("No model here can use tools".into(), palette.text_3));
+                        }
+                    }
+                    if !loading {
+                        for (idx, model) in groups.shown.iter().copied().enumerate() {
+                            let id = model.id.clone();
+                            let checked = selected.as_deref() == Some(id.as_str());
+                            let is_kbd = active_level == 1 && sub_selected == idx;
+                            list = list.child(
+                                menu_item(SharedString::from(format!("model-menu-model-{id}")), &palette)
+                                    .when(checked, |this| this.bg(fade(palette.active, 0.8)))
+                                    .when(is_kbd && !checked, |this| this.bg(palette.hover))
+                                    .focus_ring()
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |this, _, _, cx| {
+                                            this.select_model(id.clone(), cx);
+                                            this.work.close_model_menu();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(div().flex_1().min_w_0().truncate().child(model.name.clone().unwrap_or(id)))
+                                    .when(checked, |this| this.child(icon("check").size(14.).color(palette.accent))),
+                            );
+                        }
+                        if !groups.folded.is_empty() {
+                            let count = groups.folded.len();
+                            let text = if count == 1 {
+                                "1 model can't use tools".to_owned()
+                            } else {
+                                format!("{count} models can't use tools")
+                            };
+                            list = list.child(status(text, palette.text_3).text_size(r(11.5)));
+                        }
+                    }
                 }
             }
-        }
-        let panel = panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.work.model_menu = None;
-            cx.notify();
-        }));
+
+            let sub_panel = div()
+                .id("model-menu-sub")
+                .relative()
+                .w(r(264.))
+                .max_h(r(SECTION_SUBMENU_MAX_H))
+                .rounded(r(10.))
+                .border_1()
+                .border_color(palette.dialog_border)
+                .bg(palette.elevated)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(cx.listener(Self::on_work_mouse_move))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                    if this.work.model_root_bounds.get().is_some_and(|b| point_in_padded_bounds(event.position, b, 2.0))
+                    {
+                        return;
+                    }
+                    this.work.close_model_menu();
+                    cx.notify();
+                }))
+                .child(bounds_probe(self.work.model_sub_bounds.clone()))
+                .child(menu_header(if sub == ModelSubmenu::Provider { "Provider" } else { "Model" }, &palette))
+                .child(list);
+
+            let slide_from_x = if side == SubmenuSide::Left { 16.0 } else { -16.0 };
+            deferred(anchored().position(point(px(sub_x), px(sub_y))).anchor(Anchor::TopLeft).child(
+                crate::motion::slide_in(
+                    "model-submenu-in",
+                    sub_panel,
+                    90,
+                    crate::motion::EASE_OUT_QUICK,
+                    slide_from_x,
+                    0.0,
+                ),
+            ))
+            .with_priority(11)
+        });
+
         div()
             .relative()
             .child(trigger)
             .child(
-                div().absolute().top(r(34.)).right_0().child(deferred(
-                    anchored()
-                        .anchor(gpui_kit::Anchor::TopRight)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(crate::motion::pop_in("model-menu-in", panel)),
-                )),
+                div().absolute().top(r(34.)).right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(gpui_kit::Anchor::TopRight)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(crate::motion::pop_in("model-menu-in", root_panel)),
+                    )
+                    .with_priority(10),
+                ),
             )
+            .children(submenu_el)
             .into_any_element()
     }
 
