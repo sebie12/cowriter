@@ -819,13 +819,22 @@ pub fn clamp_menu_origin(
     area_right: f32,
     area_bottom: f32,
     margin: f32,
-) -> (f32, f32) {
+) -> (f32, f32, bool) {
     let min_x = area_left + margin;
     let max_x = (area_right - margin - menu_w).max(min_x);
     let min_y = area_top + margin;
     let max_y = (area_bottom - margin - menu_h).max(min_y);
-    let preferred_y = if anchor_y - menu_h >= min_y { anchor_y - menu_h } else { anchor_y };
-    (anchor_x.clamp(min_x, max_x), preferred_y.clamp(min_y, max_y))
+    let fits_above = anchor_y - menu_h >= min_y;
+    let fits_below = anchor_y + menu_h <= area_bottom - margin;
+    let spawned_above = if fits_above {
+        true
+    } else if fits_below {
+        false
+    } else {
+        (anchor_y - min_y) >= (area_bottom - margin - anchor_y)
+    };
+    let preferred_y = if spawned_above { anchor_y - menu_h } else { anchor_y };
+    (anchor_x.clamp(min_x, max_x), preferred_y.clamp(min_y, max_y), spawned_above)
 }
 
 pub fn compute_cascade_shift(input: CascadeShiftInput) -> (f32, f32) {
@@ -1088,13 +1097,15 @@ mod tests {
 
     #[test]
     fn clamp_menu_origin_stays_inside_editor_bounds_and_away_from_feedback() {
-        let (x, y) = clamp_menu_origin(850.0, 500.0, 260.0, 300.0, 0.0, 0.0, 900.0, 700.0, 12.0);
+        let (x, y, above) = clamp_menu_origin(850.0, 500.0, 260.0, 300.0, 0.0, 0.0, 900.0, 700.0, 12.0);
         assert_eq!(x, 628.0);
         assert_eq!(y, 200.0);
+        assert!(above);
 
-        let (x2, y2) = clamp_menu_origin(-10.0, 100.0, 260.0, 300.0, 0.0, 0.0, 900.0, 700.0, 12.0);
+        let (x2, y2, above2) = clamp_menu_origin(-10.0, 100.0, 260.0, 300.0, 0.0, 0.0, 900.0, 700.0, 12.0);
         assert_eq!(x2, 12.0);
         assert_eq!(y2, 100.0);
+        assert!(!above2);
     }
 
     #[test]
@@ -1156,5 +1167,43 @@ mod tests {
             submenu_h: 220.0,
         });
         assert!(chain_right - clamped.0 <= 888.0 + 1e-4);
+
+        let overlap_fit = compute_cascade_shift(CascadeShiftInput {
+            base_left: 100.0,
+            base_right: 380.0,
+            base_top: 200.0,
+            open_submenus: 2,
+            sub_w: 256.0,
+            gap: -10.0,
+            area_left: 0.0,
+            area_top: 0.0,
+            area_right: 900.0,
+            area_bottom: 700.0,
+            margin: 12.0,
+            mouse: None,
+            first_item_center_y: 63.0,
+            submenu_h: 220.0,
+        });
+        assert_eq!(overlap_fit, (0.0, 0.0));
+
+        let overlap_kbd = compute_cascade_shift(CascadeShiftInput {
+            base_left: 350.0,
+            base_right: 630.0,
+            base_top: 200.0,
+            open_submenus: 2,
+            sub_w: 256.0,
+            gap: -10.0,
+            area_left: 0.0,
+            area_top: 0.0,
+            area_right: 900.0,
+            area_bottom: 700.0,
+            margin: 12.0,
+            mouse: None,
+            first_item_center_y: 63.0,
+            submenu_h: 220.0,
+        });
+        let expected_chain_right = 630.0 + 2.0 * 246.0;
+        assert!((overlap_kbd.0 - (expected_chain_right - 888.0)).abs() < 1e-4);
+        assert_eq!(overlap_kbd.1, 0.0);
     }
 }

@@ -121,6 +121,7 @@ pub struct CowriterApp {
     pub landing_opened: Option<std::time::Instant>,
     /// Focus for whichever menu is open (`views::sidebar::menu_panel`).
     pub menu_focus: gpui_kit::FocusHandle,
+    pub selection_menu_focus: gpui_kit::FocusHandle,
     /// The start screen's project list, a tab group the arrow keys move within.
     pub list_focus: gpui_kit::FocusHandle,
     /// Whether a menu was open last frame, and what had focus before it opened.
@@ -144,6 +145,15 @@ impl CowriterApp {
         cx.set_global(theme::ChosenEditorTheme(prefs.editor_theme));
         theme::sync_appearance(window, cx);
         let landing_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let weak_app = cx.entity().downgrade();
+        let key_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak_app
+                .update(cx, |this, cx| this.handle_selection_menu_keystroke(event, window, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| theme::sync_appearance(window, cx)),
             cx.subscribe_in(&landing_filter, window, |this, _, event: &InputEvent, _, cx| match event {
@@ -156,6 +166,7 @@ impl CowriterApp {
                 }
                 _ => {}
             }),
+            key_interceptor,
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -206,6 +217,7 @@ impl CowriterApp {
             landing_opened: None,
             // Not a Tab stop itself: focus moves from it to the menu's first item.
             menu_focus: cx.focus_handle().tab_stop(false),
+            selection_menu_focus: cx.focus_handle().tab_stop(false),
             list_focus: cx.focus_handle().tab_stop(false),
             menu_was_open: false,
             menu_return: None,

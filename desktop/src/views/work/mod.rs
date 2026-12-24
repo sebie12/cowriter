@@ -43,20 +43,42 @@ type FormatButton = (&'static str, &'static str, bool, fn(&mut EditorState) -> b
 type LatexFormatButton = (&'static str, &'static str, bool, fn(&mut crate::latex::LatexBufferState) -> bool);
 
 const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(800);
-const POPUP_MENU_W: f32 = 264.0;
-const POPUP_MENU_MAX_H: f32 = 380.0;
-const SECTION_SUBMENU_W: f32 = 240.0;
-const SECTION_SUBMENU_MAX_H: f32 = 340.0;
-const SECTION_SUBMENU_GAP: f32 = 3.0;
+const POPUP_MENU_W: f32 = 280.0;
+const POPUP_MENU_MAX_H: f32 = 278.0;
+const SECTION_SUBMENU_W: f32 = 256.0;
+const SECTION_SUBMENU_MAX_H: f32 = 268.0;
+const SECTION_SUBMENU_GAP: f32 = -10.0;
 const SECTION_SUBMENU_MARGIN: f32 = 12.0;
 const STACK_PUSH_SECS: f32 = 0.09;
-const SUBMENU_HEADER_H: f32 = 34.0;
-const MENU_ROW_H: f32 = 32.0;
+const SEARCH_BAR_H: f32 = 40.0;
+const SUBMENU_HEADER_H: f32 = 38.0;
+const MENU_ROW_H: f32 = 38.0;
+const SUBMENU_REOPEN_COOLDOWN: Duration = Duration::from_millis(350);
+const SUBMENU_OPEN_GRACE: Duration = Duration::from_millis(140);
+
+#[derive(Clone)]
+enum PopupMenuItem {
+    ReferenceSection,
+    LatexFormat {
+        label: &'static str,
+        glyph: &'static str,
+        pressed: bool,
+        cmd: fn(&mut crate::latex::LatexBufferState) -> bool,
+        shortcut: Option<String>,
+    },
+    Action(selection_actions::SelectionActionSpec),
+}
+
+enum PopupListRow {
+    Header(&'static str),
+    Item(usize, PopupMenuItem),
+}
 
 struct SectionLevelSpec<'a> {
     level_idx: usize,
     nodes: &'a [SectionNode],
     active_child: Option<usize>,
+    kbd_selected: Option<usize>,
     current_ref_label: Option<&'a str>,
     pos: Point<Pixels>,
     anchor_top_left: bool,
@@ -89,6 +111,11 @@ struct SectionPickerState {
     hovered_l2: Option<usize>,
     level3_anchor: Option<Point<Pixels>>,
     level_hovered: [bool; 3],
+    active_level: usize,
+    selected_row: [usize; 3],
+    opened_by_keyboard: bool,
+    opened_at: [Option<Instant>; 3],
+    reopen_cooldown_until: [Option<Instant>; 3],
     base_left: Option<f32>,
     base_right: Option<f32>,
     base_top: Option<f32>,
@@ -100,6 +127,7 @@ struct SectionPickerState {
 
 impl SectionPickerState {
     fn new(mode: SectionMenuMode, roots: Vec<SectionNode>, level1_open: bool) -> Self {
+        let now = Instant::now();
         Self {
             mode,
             roots,
@@ -110,6 +138,11 @@ impl SectionPickerState {
             hovered_l2: None,
             level3_anchor: None,
             level_hovered: [false; 3],
+            active_level: usize::from(level1_open),
+            selected_row: [0; 3],
+            opened_by_keyboard: false,
+            opened_at: [level1_open.then_some(now), None, None],
+            reopen_cooldown_until: [None; 3],
             base_left: None,
             base_right: None,
             base_top: None,
@@ -118,6 +151,14 @@ impl SectionPickerState {
             shift_y: 0.0,
             push_anim: None,
         }
+    }
+
+    fn in_cooldown(&self, level: usize) -> bool {
+        self.reopen_cooldown_until[level].is_some_and(|t| Instant::now() < t)
+    }
+
+    fn in_open_grace(&self, level: usize) -> bool {
+        self.opened_at[level].is_some_and(|t| t.elapsed() < SUBMENU_OPEN_GRACE)
     }
 
     fn open_submenus(&self) -> usize {
@@ -204,6 +245,7 @@ fn point_in_padded_bounds(pos: Point<Pixels>, bounds: Bounds<Pixels>, pad: f32) 
 }
 
 fn point_in_menu_bridge(pos: Point<Pixels>, a: Bounds<Pixels>, b: Bounds<Pixels>, gap: f32) -> bool {
+    let eff_gap = gap.max(0.0);
     let x = f32::from(pos.x);
     let y = f32::from(pos.y);
     let top = f32::from(a.top()).min(f32::from(b.top())) - 2.0;
@@ -212,18 +254,18 @@ fn point_in_menu_bridge(pos: Point<Pixels>, a: Bounds<Pixels>, b: Bounds<Pixels>
         return false;
     }
     let b_right_of_a = f32::from(b.left()) >= f32::from(a.right()) - 2.0
-        && f32::from(b.left()) - f32::from(a.right()) <= gap + 4.0
+        && f32::from(b.left()) - f32::from(a.right()) <= eff_gap + 4.0
         && x >= f32::from(a.right()) - 2.0
         && x <= f32::from(b.left()) + 2.0;
     let a_right_of_b = f32::from(a.left()) >= f32::from(b.right()) - 2.0
-        && f32::from(a.left()) - f32::from(b.right()) <= gap + 4.0
+        && f32::from(a.left()) - f32::from(b.right()) <= eff_gap + 4.0
         && x >= f32::from(b.right()) - 2.0
         && x <= f32::from(a.left()) + 2.0;
     b_right_of_a || a_right_of_b
 }
 
 fn estimate_submenu_height(count: usize, scale: f32) -> f32 {
-    let body = if count == 0 { 36.0 } else { count as f32 * (MENU_ROW_H + 1.0) + 9.0 };
+    let body = if count == 0 { 42.0 } else { count as f32 * (MENU_ROW_H + 2.0) + 10.0 };
     ((SUBMENU_HEADER_H + 1.0 + body).min(SECTION_SUBMENU_MAX_H)) * scale
 }
 
@@ -300,6 +342,16 @@ pub struct WorkState {
     section_level_bounds: [Rc<Cell<Option<Bounds<Pixels>>>>; 3],
     selection_filter: Option<Entity<InputState>>,
     _selection_filter_sub: Option<Subscription>,
+    selection_menu_spawned_above: Option<bool>,
+    selection_menu_active_idx: usize,
+    selection_menu_reset_active: bool,
+    selection_menu_needs_scroll_init: bool,
+    selection_menu_scroll_to_active: bool,
+    selection_menu_scroll: ScrollHandle,
+    section_level_scrolls: [ScrollHandle; 3],
+    selection_kbd_active: bool,
+    selection_kbd_mouse_origin: Option<Point<Pixels>>,
+    restore_editor_focus: bool,
     issues: Vec<ProofreadIssue>,
     status: ReviewStatus,
     error: Option<String>,
@@ -344,6 +396,16 @@ impl Default for WorkState {
             section_level_bounds: [Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None))],
             selection_filter: None,
             _selection_filter_sub: None,
+            selection_menu_spawned_above: None,
+            selection_menu_active_idx: 0,
+            selection_menu_reset_active: true,
+            selection_menu_needs_scroll_init: true,
+            selection_menu_scroll_to_active: false,
+            selection_menu_scroll: ScrollHandle::new(),
+            section_level_scrolls: [ScrollHandle::new(), ScrollHandle::new(), ScrollHandle::new()],
+            selection_kbd_active: false,
+            selection_kbd_mouse_origin: None,
+            restore_editor_focus: false,
             issues: Vec::new(),
             status: ReviewStatus::Idle,
             error: None,
@@ -468,14 +530,26 @@ impl CowriterApp {
         }
     }
 
-    pub fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
+    fn reset_selection_menu_state(&mut self) {
         self.work.selection_menu_hovered = false;
         self.work.section_picker = None;
         self.work.selection_filter = None;
         self.work._selection_filter_sub = None;
+        self.work.selection_menu_spawned_above = None;
+        self.work.selection_menu_active_idx = 0;
+        self.work.selection_menu_reset_active = true;
+        self.work.selection_menu_needs_scroll_init = true;
+        self.work.selection_menu_scroll_to_active = false;
+        self.work.selection_kbd_active = false;
+        self.work.selection_kbd_mouse_origin = None;
         self.work.popup_bounds.set(None);
         self.work.ref_btn_bounds.set(None);
         self.clear_section_bounds();
+    }
+
+    pub fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
+        self.reset_selection_menu_state();
+        self.work.restore_editor_focus = true;
         if let Some(latex) = &mut self.work.latex {
             latex.selection_menu = None;
             if let Some(editor) = latex.editor.clone() {
@@ -788,33 +862,29 @@ impl CowriterApp {
                 self.focus_issue(Some(id.clone()), cx);
             }
             LatexEditorEvent::SelectionMenuChanged(pos) => {
-                self.work.selection_menu_hovered = false;
-                self.work.section_picker = None;
-                self.work.selection_filter = None;
-                self.work._selection_filter_sub = None;
-                self.work.popup_bounds.set(None);
-                self.work.ref_btn_bounds.set(None);
-                self.clear_section_bounds();
+                self.reset_selection_menu_state();
                 if let Some(latex) = &mut self.work.latex {
                     latex.selection_menu = *pos;
                 }
                 cx.notify();
             }
             LatexEditorEvent::RefEditRequested { source_range, current_label, position } => {
-                self.work.selection_menu_hovered = false;
-                self.work.popup_bounds.set(None);
-                self.work.ref_btn_bounds.set(None);
-                self.clear_section_bounds();
+                self.reset_selection_menu_state();
                 if let Some(latex) = &mut self.work.latex {
                     latex.selection_menu = None;
                 }
                 let roots = self.load_project_sections();
+                let initial_row =
+                    roots.iter().position(|n| sections::node_contains_label(n, current_label)).unwrap_or(0);
                 let mode = SectionMenuMode::ReplaceRef {
                     source_range: source_range.clone(),
                     current_label: current_label.clone(),
                     anchor: *position,
                 };
-                self.work.section_picker = Some(SectionPickerState::new(mode, roots, true));
+                let mut picker = SectionPickerState::new(mode, roots, true);
+                picker.selected_row[0] = initial_row;
+                self.work.section_picker = Some(picker);
+                window.focus(&self.selection_menu_focus, cx);
                 cx.notify();
             }
             LatexEditorEvent::OpenFile(rel) => {
@@ -989,12 +1059,7 @@ impl CowriterApp {
                 self.focus_issue(Some(id.clone()), cx);
             }
             DraftEvent::SelectionMenuChanged(pos) => {
-                self.work.selection_menu_hovered = false;
-                self.work.section_picker = None;
-                self.work.selection_filter = None;
-                self.work._selection_filter_sub = None;
-                self.work.popup_bounds.set(None);
-                self.clear_section_bounds();
+                self.reset_selection_menu_state();
                 self.work.draft_selection_menu = *pos;
                 cx.notify();
             }
@@ -1430,6 +1495,7 @@ impl CowriterApp {
 
     fn ask_chat_about_selection(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close_selection_menu(cx);
+        self.work.restore_editor_focus = false;
         let quoted = text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
         let prompt = format!("{quoted}\n\n");
         self.chat.composer.update(cx, |composer, cx| {
@@ -1710,6 +1776,12 @@ impl CowriterApp {
         let palette = *cx.palette();
         if self.sidebar.is_latex_project {
             self.ensure_latex_state(window, cx);
+            if !self.work_has_selection_menu()
+                && std::mem::take(&mut self.work.restore_editor_focus)
+                && let Some(ed) = self.work.latex.as_ref().and_then(|l| l.editor.clone())
+            {
+                ed.update(cx, |e, cx| e.focus(window, cx));
+            }
             let latex_editor = self.work.latex.as_ref().and_then(|l| l.editor.clone());
             let open_issues = latex_editor
                 .as_ref()
@@ -1783,7 +1855,7 @@ impl CowriterApp {
                     let gap = SECTION_SUBMENU_GAP * scale;
                     let margin = SECTION_SUBMENU_MARGIN * scale;
                     let sub_h = estimate_submenu_height(picker.newest_submenu_count(), scale);
-                    let first_item_center_y = (SUBMENU_HEADER_H + 1.0 + 4.0 + MENU_ROW_H * 0.5) * scale;
+                    let first_item_center_y = (SUBMENU_HEADER_H + 1.0 + 5.0 + MENU_ROW_H * 0.5) * scale;
                     let (target_x, target_y) = sections::compute_cascade_shift(sections::CascadeShiftInput {
                         base_left,
                         base_right,
@@ -1811,6 +1883,7 @@ impl CowriterApp {
             let menu_el = menu.map(|(pt, chars)| self.render_selection_menu(pt, chars, &palette, window, cx));
             let submenu_els = self.render_section_submenus(&palette, window, cx);
             return div()
+                .track_focus(&self.selection_menu_focus)
                 .relative()
                 .flex_1()
                 .min_h_0()
@@ -1828,11 +1901,14 @@ impl CowriterApp {
                         .child(body),
                 )
                 .child(self.render_feedback(open_issues, &palette, cx))
-                .children(submenu_els)
                 .when_some(menu_el, |this, el| this.child(el))
+                .children(submenu_els)
                 .into_any_element();
         }
         let Some(editor) = self.work_editor(window, cx) else { return div().into_any_element() };
+        if !self.work_has_selection_menu() && std::mem::take(&mut self.work.restore_editor_focus) {
+            editor.update(cx, |e, cx| e.focus(window, cx));
+        }
         let open_issues = self.work.open_issues(&editor.read(cx).state);
         let menu = self.work.draft_selection_menu.and_then(|pt| {
             let chars = editor.read(cx).state.selected_text().chars().count();
@@ -1840,6 +1916,7 @@ impl CowriterApp {
         });
         let menu_el = menu.map(|(pt, chars)| self.render_selection_menu(pt, chars, &palette, window, cx));
         div()
+            .track_focus(&self.selection_menu_focus)
             .relative()
             .flex_1()
             .min_h_0()
@@ -1875,11 +1952,14 @@ impl CowriterApp {
             return input;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search actions…"));
-        let sub = cx.subscribe_in(&input, window, |_, _, event: &InputEvent, _, cx| {
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
+                this.work.selection_menu_reset_active = true;
+                this.work.selection_menu_needs_scroll_init = true;
                 cx.notify();
             }
         });
+        input.update(cx, |s, cx| s.focus(window, cx));
         self.work.selection_filter = Some(input.clone());
         self.work._selection_filter_sub = Some(sub);
         input
@@ -1887,6 +1967,413 @@ impl CowriterApp {
 
     fn load_project_sections(&self) -> Vec<SectionNode> {
         self.work.latex.as_ref().map(|l| l.section_registry.sections().to_vec()).unwrap_or_default()
+    }
+
+    fn open_section_level1_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let popup_b = self.work.popup_bounds.get();
+        if self.work.section_picker.is_none() {
+            let roots = self.load_project_sections();
+            self.work.section_picker = Some(SectionPickerState::new(SectionMenuMode::InsertAside, roots, false));
+        }
+        let mouse_origin = window.mouse_position();
+        if let Some(picker) = self.work.section_picker.as_mut() {
+            if picker.base_left.is_none()
+                && let Some(b) = popup_b
+            {
+                picker.base_left = Some(f32::from(b.left()));
+                picker.base_right = Some(f32::from(b.right()));
+                picker.base_top = Some(f32::from(b.top()));
+            }
+            picker.level1_open = true;
+            picker.active_level = 1;
+            picker.selected_row[0] = 0;
+            picker.opened_by_keyboard = true;
+            picker.overflow_mouse = None;
+            picker.opened_at[0] = Some(Instant::now());
+            picker.reopen_cooldown_until[0] = None;
+        }
+        self.work.selection_kbd_active = true;
+        self.work.selection_kbd_mouse_origin = Some(mouse_origin);
+        window.focus(&self.selection_menu_focus, cx);
+        self.work.section_level_scrolls[0].scroll_to_item(0);
+        self.retarget_stack_push(window, cx);
+        cx.notify();
+    }
+
+    fn current_popup_selected_chars(&self, cx: &App) -> usize {
+        if self.sidebar.is_latex_project {
+            self.work
+                .latex
+                .as_ref()
+                .and_then(|l| l.editor.as_ref())
+                .map_or(0, |e| e.read(cx).state.selected_text().chars().count())
+        } else {
+            self.work.editor.as_ref().map_or(0, |e| e.read(cx).state.selected_text().chars().count())
+        }
+    }
+
+    fn active_visual_latex_editor(&self, cx: &App) -> Option<Entity<LatexEditor>> {
+        self.sidebar.is_latex_project.then(|| self.work.latex.as_ref().and_then(|l| l.editor.clone())).flatten().filter(
+            |ed| {
+                let state = ed.read(cx);
+                state.is_tex && state.mode == LatexViewMode::Visual
+            },
+        )
+    }
+
+    fn build_popup_rows(
+        &self,
+        query: &str,
+        selected_chars: usize,
+        spawned_above: bool,
+        cx: &App,
+    ) -> (Vec<PopupMenuItem>, Vec<PopupListRow>) {
+        let matches_query = |label: &str, cat: &str| {
+            query.is_empty() || label.to_lowercase().contains(query) || cat.to_lowercase().contains(query)
+        };
+        let visual_latex_ed = self.active_visual_latex_editor(cx);
+        let mod_hint = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
+
+        let mut ref_items: Vec<PopupMenuItem> = Vec::new();
+        let mut fmt_items: Vec<PopupMenuItem> = Vec::new();
+        if let Some(ed) = visual_latex_ed {
+            if matches_query("Reference section", "reference") {
+                ref_items.push(PopupMenuItem::ReferenceSection);
+            }
+            let active_fmt = ed.read(cx).state.active_visual_state();
+            let fmt_buttons: [(LatexFormatButton, Option<String>); 9] = [
+                (("Bold", "B", active_fmt.bold, |s| s.toggle_wrap("\\textbf{", "}")), Some(format!("{mod_hint}B"))),
+                (("Italic", "I", active_fmt.italic, |s| s.toggle_wrap("\\textit{", "}")), Some(format!("{mod_hint}I"))),
+                (("Underline", "U", active_fmt.underline, |s| s.toggle_wrap("\\underline{", "}")), None),
+                (("Heading 1", "H1", active_fmt.heading_level == Some(1), |s| s.set_heading_level(1)), None),
+                (("Heading 2", "H2", active_fmt.heading_level == Some(2), |s| s.set_heading_level(2)), None),
+                (("Heading 3", "H3", active_fmt.heading_level == Some(3), |s| s.set_heading_level(3)), None),
+                (("Bulleted list", "•", active_fmt.bullet_list, |s| s.insert_list("itemize")), None),
+                (("Numbered list", "1.", active_fmt.ordered_list, |s| s.insert_list("enumerate")), None),
+                (("Inline math", "∑", false, |s| s.toggle_wrap("$", "$")), Some(format!("{mod_hint}M"))),
+            ];
+            for ((label, glyph, pressed, cmd), shortcut) in fmt_buttons {
+                if matches_query(label, "styling") {
+                    fmt_items.push(PopupMenuItem::LatexFormat { label, glyph, pressed, cmd, shortcut });
+                }
+            }
+        }
+
+        let ctx = SelectionActionContext {
+            has_model: self.model_target().is_some(),
+            has_ready_sources: self.has_ready_sources(),
+            busy: self.work.busy(),
+            selected_chars,
+        };
+        let action_items: Vec<PopupMenuItem> = selection_actions::selection_actions(&ctx)
+            .into_iter()
+            .filter(|spec| matches_query(spec.label, "feedback review"))
+            .map(PopupMenuItem::Action)
+            .collect();
+
+        let mut items: Vec<PopupMenuItem> = Vec::new();
+        let mut rows: Vec<PopupListRow> = Vec::new();
+        if !spawned_above {
+            for (header, bucket) in [("Reference", ref_items), ("Styling", fmt_items), ("Feedback", action_items)] {
+                if bucket.is_empty() {
+                    continue;
+                }
+                if query.is_empty() {
+                    rows.push(PopupListRow::Header(header));
+                }
+                for item in bucket {
+                    let idx = items.len();
+                    rows.push(PopupListRow::Item(idx, item.clone()));
+                    items.push(item);
+                }
+            }
+        } else if !query.is_empty() {
+            let mut combined: Vec<PopupMenuItem> = Vec::new();
+            combined.extend(ref_items);
+            combined.extend(fmt_items);
+            combined.extend(action_items);
+            combined.reverse();
+            for item in combined {
+                let idx = items.len();
+                rows.push(PopupListRow::Item(idx, item.clone()));
+                items.push(item);
+            }
+        } else {
+            for (header, mut bucket) in [("Feedback", action_items), ("Styling", fmt_items), ("Reference", ref_items)] {
+                if bucket.is_empty() {
+                    continue;
+                }
+                bucket.reverse();
+                rows.push(PopupListRow::Header(header));
+                for item in bucket {
+                    let idx = items.len();
+                    rows.push(PopupListRow::Item(idx, item.clone()));
+                    items.push(item);
+                }
+            }
+        }
+        (items, rows)
+    }
+
+    pub fn handle_selection_menu_keystroke(
+        &mut self,
+        event: &gpui_kit::KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.work_has_selection_menu()
+            || self.settings.is_some()
+            || self.new_project.is_some()
+            || self.confirm.is_some()
+            || self.sidebar.creating.is_some()
+        {
+            return false;
+        }
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        if key == "escape" {
+            self.close_selection_menu(cx);
+            return true;
+        }
+        let active_level = self.work.section_picker.as_ref().filter(|p| p.level1_open).map_or(0, |p| p.active_level);
+        let mouse_origin = window.mouse_position();
+
+        if active_level == 0 {
+            let query = self
+                .work
+                .selection_filter
+                .as_ref()
+                .map(|f| f.read(cx).value().trim().to_lowercase())
+                .unwrap_or_default();
+            let selected_chars = self.current_popup_selected_chars(cx);
+            let spawned_above = self.work.selection_menu_spawned_above.unwrap_or(false);
+            let (items, _) = self.build_popup_rows(&query, selected_chars, spawned_above, cx);
+            match key {
+                "up" => {
+                    if !items.is_empty() {
+                        self.work.selection_menu_active_idx = self.work.selection_menu_active_idx.saturating_sub(1);
+                        self.work.selection_menu_scroll_to_active = true;
+                        self.work.selection_kbd_active = true;
+                        self.work.selection_kbd_mouse_origin = Some(mouse_origin);
+                        cx.notify();
+                    }
+                    true
+                }
+                "down" => {
+                    if !items.is_empty() {
+                        self.work.selection_menu_active_idx =
+                            (self.work.selection_menu_active_idx + 1).min(items.len() - 1);
+                        self.work.selection_menu_scroll_to_active = true;
+                        self.work.selection_kbd_active = true;
+                        self.work.selection_kbd_mouse_origin = Some(mouse_origin);
+                        cx.notify();
+                    }
+                    true
+                }
+                "right" => {
+                    if matches!(items.get(self.work.selection_menu_active_idx), Some(PopupMenuItem::ReferenceSection)) {
+                        self.open_section_level1_keyboard(window, cx);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "enter" => {
+                    match items.get(self.work.selection_menu_active_idx).cloned() {
+                        Some(PopupMenuItem::ReferenceSection) => {
+                            self.open_section_level1_keyboard(window, cx);
+                        }
+                        Some(PopupMenuItem::LatexFormat { cmd, .. }) => {
+                            if let Some(ed) = self.active_visual_latex_editor(cx) {
+                                ed.update(cx, |e, cx| e.command_keeping_selection_menu(cx, cmd));
+                            }
+                            if let Some(f) = self.work.selection_filter.clone() {
+                                f.update(cx, |s, cx| s.focus(window, cx));
+                            }
+                        }
+                        Some(PopupMenuItem::Action(spec)) if spec.enabled => {
+                            self.dispatch_selection_action(spec.id, window, cx);
+                        }
+                        _ => {}
+                    }
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            let mut do_retarget = false;
+            let mut refocus_filter = false;
+            let mut apply_node: Option<SectionNode> = None;
+            let mut scroll_level: Option<(usize, usize)> = None;
+            let mut clear_l2_l3 = false;
+            let mut clear_l3 = false;
+            let mut clear_all = false;
+            let mut mark_kbd = false;
+            let mut changed = false;
+
+            if let Some(picker) = self.work.section_picker.as_mut() {
+                match key {
+                    "up" => {
+                        let lvl = active_level - 1;
+                        picker.selected_row[lvl] = picker.selected_row[lvl].saturating_sub(1);
+                        scroll_level = Some((lvl, picker.selected_row[lvl]));
+                        mark_kbd = true;
+                        changed = true;
+                    }
+                    "down" => {
+                        let lvl = active_level - 1;
+                        let len = match active_level {
+                            1 => picker.roots.len(),
+                            2 => picker.hovered_l1.and_then(|i| picker.roots.get(i)).map_or(0, |n| n.children.len()),
+                            _ => picker
+                                .hovered_l1
+                                .and_then(|i| picker.roots.get(i))
+                                .and_then(|n| picker.hovered_l2.and_then(|j| n.children.get(j)))
+                                .map_or(0, |n| n.children.len()),
+                        };
+                        if len > 0 {
+                            picker.selected_row[lvl] = (picker.selected_row[lvl] + 1).min(len - 1);
+                            scroll_level = Some((lvl, picker.selected_row[lvl]));
+                            changed = true;
+                        }
+                        mark_kbd = true;
+                    }
+                    "right" => {
+                        mark_kbd = true;
+                        if active_level == 1 {
+                            let row = picker.selected_row[0];
+                            if picker.roots.get(row).is_some_and(|n| !n.children.is_empty()) {
+                                picker.hovered_l1 = Some(row);
+                                picker.hovered_l2 = None;
+                                picker.level2_anchor = None;
+                                picker.level3_anchor = None;
+                                picker.active_level = 2;
+                                picker.selected_row[1] = 0;
+                                picker.opened_by_keyboard = true;
+                                picker.overflow_mouse = None;
+                                picker.opened_at[1] = Some(Instant::now());
+                                picker.reopen_cooldown_until[1] = None;
+                                clear_l2_l3 = true;
+                                scroll_level = Some((1, 0));
+                                do_retarget = true;
+                                changed = true;
+                            }
+                        } else if active_level == 2 {
+                            let row = picker.selected_row[1];
+                            let has_grand = picker
+                                .hovered_l1
+                                .and_then(|i| picker.roots.get(i))
+                                .and_then(|n| n.children.get(row))
+                                .is_some_and(|n| !n.children.is_empty());
+                            if has_grand {
+                                picker.hovered_l2 = Some(row);
+                                picker.level3_anchor = None;
+                                picker.active_level = 3;
+                                picker.selected_row[2] = 0;
+                                picker.opened_by_keyboard = true;
+                                picker.overflow_mouse = None;
+                                picker.opened_at[2] = Some(Instant::now());
+                                picker.reopen_cooldown_until[2] = None;
+                                clear_l3 = true;
+                                scroll_level = Some((2, 0));
+                                do_retarget = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                    "left" => {
+                        mark_kbd = true;
+                        if active_level == 3 {
+                            picker.hovered_l2 = None;
+                            picker.level_hovered[2] = false;
+                            picker.level3_anchor = None;
+                            picker.opened_at[2] = None;
+                            picker.active_level = 2;
+                            clear_l3 = true;
+                            do_retarget = true;
+                            changed = true;
+                        } else if active_level == 2 {
+                            picker.hovered_l1 = None;
+                            picker.hovered_l2 = None;
+                            picker.level_hovered[1] = false;
+                            picker.level_hovered[2] = false;
+                            picker.level2_anchor = None;
+                            picker.level3_anchor = None;
+                            picker.opened_at[1] = None;
+                            picker.opened_at[2] = None;
+                            picker.active_level = 1;
+                            clear_l2_l3 = true;
+                            do_retarget = true;
+                            changed = true;
+                        } else if active_level == 1 && matches!(picker.mode, SectionMenuMode::InsertAside) {
+                            picker.level1_open = false;
+                            picker.level_hovered = [false; 3];
+                            picker.level1_anchor = None;
+                            picker.overflow_mouse = None;
+                            picker.opened_at = [None; 3];
+                            picker.active_level = 0;
+                            clear_all = true;
+                            do_retarget = true;
+                            refocus_filter = true;
+                            changed = true;
+                        }
+                    }
+                    "enter" => {
+                        apply_node = match active_level {
+                            1 => picker.roots.get(picker.selected_row[0]).cloned(),
+                            2 => picker
+                                .hovered_l1
+                                .and_then(|i| picker.roots.get(i))
+                                .and_then(|n| n.children.get(picker.selected_row[1]))
+                                .cloned(),
+                            _ => picker
+                                .hovered_l1
+                                .and_then(|i| picker.roots.get(i))
+                                .and_then(|n| picker.hovered_l2.and_then(|j| n.children.get(j)))
+                                .and_then(|n| n.children.get(picker.selected_row[2]))
+                                .cloned(),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+
+            if clear_all {
+                self.clear_section_bounds();
+            } else if clear_l2_l3 {
+                self.work.section_level_bounds[1].set(None);
+                self.work.section_level_bounds[2].set(None);
+                self.work.active_trigger_bounds[0].set(None);
+                self.work.active_trigger_bounds[1].set(None);
+            } else if clear_l3 {
+                self.work.section_level_bounds[2].set(None);
+                self.work.active_trigger_bounds[1].set(None);
+            }
+            if mark_kbd {
+                self.work.selection_kbd_active = true;
+                self.work.selection_kbd_mouse_origin = Some(mouse_origin);
+            }
+            if let Some((lvl, row)) = scroll_level {
+                self.work.section_level_scrolls[lvl].scroll_to_item(row);
+            }
+            if let Some(node) = apply_node {
+                self.apply_section_reference(node, window, cx);
+                return true;
+            }
+            if do_retarget {
+                self.retarget_stack_push(window, cx);
+            }
+            if refocus_filter && let Some(f) = self.work.selection_filter.clone() {
+                f.update(cx, |s, cx| s.focus(window, cx));
+            }
+            if changed {
+                cx.notify();
+            }
+            true
+        }
     }
 
     fn retarget_stack_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1901,7 +2388,7 @@ impl CowriterApp {
             let gap = SECTION_SUBMENU_GAP * scale;
             let margin = SECTION_SUBMENU_MARGIN * scale;
             let sub_h = estimate_submenu_height(picker.newest_submenu_count(), scale);
-            let first_item_center_y = (SUBMENU_HEADER_H + 1.0 + 4.0 + MENU_ROW_H * 0.5) * scale;
+            let first_item_center_y = (SUBMENU_HEADER_H + 1.0 + 5.0 + MENU_ROW_H * 0.5) * scale;
             let (target_x, target_y) = sections::compute_cascade_shift(sections::CascadeShiftInput {
                 base_left,
                 base_right,
@@ -1953,10 +2440,20 @@ impl CowriterApp {
         if !self.work_has_selection_menu() {
             return;
         }
+        let pos = event.position;
+        if self.work.selection_kbd_active {
+            if let Some(origin) = self.work.selection_kbd_mouse_origin {
+                let dist = (f32::from(pos.x) - f32::from(origin.x)).hypot(f32::from(pos.y) - f32::from(origin.y));
+                if dist <= 6.0 {
+                    return;
+                }
+            }
+            self.work.selection_kbd_active = false;
+            self.work.selection_kbd_mouse_origin = None;
+        }
         if self.work.section_picker.as_ref().is_some_and(SectionPickerState::is_pushing) {
             return;
         }
-        let pos = event.position;
         let popup_b = self.work.popup_bounds.get();
         let ref_b = self.work.ref_btn_bounds.get();
         let l1_b = self
@@ -1986,12 +2483,23 @@ impl CowriterApp {
 
         if in_any {
             self.work.selection_menu_hovered = true;
+            if let Some(picker) = self.work.section_picker.as_mut() {
+                picker.opened_by_keyboard = false;
+            }
         }
         if (in_l1 || in_l2 || in_l3)
             && self.work.selection_filter.as_ref().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window))
-            && let Some(ed) = self.work.latex.as_ref().and_then(|l| l.editor.clone())
         {
-            ed.update(cx, |e, cx| e.focus(window, cx));
+            window.focus(&self.selection_menu_focus, cx);
+        } else if in_popup
+            && !in_l1
+            && !in_l2
+            && !in_l3
+            && !self.work.section_picker.as_ref().is_some_and(|p| p.level1_open)
+            && let Some(f) = self.work.selection_filter.clone()
+            && !f.read(cx).focus_handle(cx).is_focused(window)
+        {
+            f.update(cx, |s, cx| s.focus(window, cx));
         }
 
         let gap = SECTION_SUBMENU_GAP * (window.rem_size() / px(16.));
@@ -2013,6 +2521,8 @@ impl CowriterApp {
         let trig1 = self.work.active_trigger_bounds[1].get().is_some_and(|b| point_in_padded_bounds(pos, b, 4.0));
 
         let mut closed_any = false;
+        let mut refocus_filter = false;
+        let now = Instant::now();
         if let Some(picker) = self.work.section_picker.as_mut() {
             if in_l1 {
                 picker.level_hovered[0] = true;
@@ -2024,39 +2534,77 @@ impl CowriterApp {
                 picker.level_hovered[2] = true;
             }
 
-            if picker.hovered_l2.is_some() && !in_l3 && !trig1 && !aim2 && !in_bridge {
-                picker.hovered_l2 = None;
-                picker.level_hovered[2] = false;
-                picker.level3_anchor = None;
-                self.work.section_level_bounds[2].set(None);
-                self.work.active_trigger_bounds[1].set(None);
-                closed_any = true;
-            }
+            if !picker.opened_by_keyboard {
+                if picker.hovered_l2.is_some()
+                    && l3_b.is_some()
+                    && !picker.in_open_grace(2)
+                    && !in_l3
+                    && !trig1
+                    && !aim2
+                    && !in_bridge
+                {
+                    picker.hovered_l2 = None;
+                    picker.level_hovered[2] = false;
+                    picker.level3_anchor = None;
+                    picker.opened_at[2] = None;
+                    picker.reopen_cooldown_until[2] = Some(now + SUBMENU_REOPEN_COOLDOWN);
+                    if picker.active_level == 3 {
+                        picker.active_level = 2;
+                    }
+                    self.work.section_level_bounds[2].set(None);
+                    self.work.active_trigger_bounds[1].set(None);
+                    closed_any = true;
+                }
 
-            if picker.hovered_l1.is_some() && picker.hovered_l2.is_none() && !in_l2 && !trig0 && !aim1 && !in_bridge {
-                picker.hovered_l1 = None;
-                picker.level_hovered[1] = false;
-                picker.level2_anchor = None;
-                self.work.section_level_bounds[1].set(None);
-                self.work.active_trigger_bounds[0].set(None);
-                closed_any = true;
-            }
+                if picker.hovered_l1.is_some()
+                    && picker.hovered_l2.is_none()
+                    && l2_b.is_some()
+                    && !picker.in_open_grace(1)
+                    && !in_l2
+                    && !trig0
+                    && !aim1
+                    && !in_bridge
+                {
+                    picker.hovered_l1 = None;
+                    picker.level_hovered[1] = false;
+                    picker.level2_anchor = None;
+                    picker.opened_at[1] = None;
+                    picker.reopen_cooldown_until[1] = Some(now + SUBMENU_REOPEN_COOLDOWN);
+                    if picker.active_level >= 2 {
+                        picker.active_level = 1;
+                    }
+                    self.work.section_level_bounds[1].set(None);
+                    self.work.active_trigger_bounds[0].set(None);
+                    closed_any = true;
+                }
 
-            if matches!(picker.mode, SectionMenuMode::InsertAside)
-                && picker.level1_open
-                && picker.hovered_l1.is_none()
-                && !in_l1
-                && !ref_b.is_some_and(|b| point_in_padded_bounds(pos, b, 3.0))
-                && !aim0
-                && !in_bridge
-            {
-                picker.level1_open = false;
-                picker.level_hovered[0] = false;
-                picker.level1_anchor = None;
-                picker.overflow_mouse = None;
-                self.work.section_level_bounds[0].set(None);
-                closed_any = true;
+                if matches!(picker.mode, SectionMenuMode::InsertAside)
+                    && picker.level1_open
+                    && picker.hovered_l1.is_none()
+                    && l1_b.is_some()
+                    && !picker.in_open_grace(0)
+                    && !in_l1
+                    && !ref_b.is_some_and(|b| point_in_padded_bounds(pos, b, 3.0))
+                    && !aim0
+                    && !in_bridge
+                {
+                    picker.level1_open = false;
+                    picker.level_hovered[0] = false;
+                    picker.level1_anchor = None;
+                    picker.overflow_mouse = None;
+                    picker.opened_at[0] = None;
+                    picker.reopen_cooldown_until[0] = Some(now + SUBMENU_REOPEN_COOLDOWN);
+                    picker.active_level = 0;
+                    self.work.section_level_bounds[0].set(None);
+                    if in_popup {
+                        refocus_filter = true;
+                    }
+                    closed_any = true;
+                }
             }
+        }
+        if refocus_filter && let Some(f) = self.work.selection_filter.clone() {
+            f.update(cx, |s, cx| s.focus(window, cx));
         }
         if closed_any {
             self.retarget_stack_push(window, cx);
@@ -2065,7 +2613,8 @@ impl CowriterApp {
         if in_any || in_bridge || aim0 || aim1 || aim2 {
             return;
         }
-        if self.work.selection_menu_hovered {
+        if self.work.selection_menu_hovered && !self.work.section_picker.as_ref().is_some_and(|p| p.opened_by_keyboard)
+        {
             self.close_selection_menu(cx);
         }
     }
@@ -2134,6 +2683,7 @@ impl CowriterApp {
             level_idx,
             nodes,
             active_child,
+            kbd_selected,
             current_ref_label,
             pos,
             anchor_top_left,
@@ -2145,8 +2695,8 @@ impl CowriterApp {
             vec![
                 div()
                     .px(r(10.))
-                    .py(r(8.))
-                    .text_size(r(12.))
+                    .py(r(10.))
+                    .text_size(r(13.))
                     .text_color(palette.text_3)
                     .child("No sections found")
                     .into_any_element(),
@@ -2158,6 +2708,7 @@ impl CowriterApp {
                 .map(|(idx, node)| {
                     let has_children = !node.children.is_empty() && level_idx < 2;
                     let is_expanded = active_child == Some(idx);
+                    let is_kbd_selected = kbd_selected == Some(idx);
                     let is_exact_ref = current_ref_label.is_some() && node.label.as_deref() == current_ref_label;
                     let contains_ref =
                         !is_exact_ref && current_ref_label.is_some_and(|lbl| sections::node_contains_label(node, lbl));
@@ -2170,12 +2721,12 @@ impl CowriterApp {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .px(r(8.))
+                        .px(r(10.))
                         .flex()
                         .items_center()
-                        .gap(r(8.))
+                        .gap(r(10.))
                         .cursor_pointer()
-                        .rounded(r(6.))
+                        .rounded(r(7.))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.apply_section_reference(node_for_click.clone(), window, cx);
                         }))
@@ -2184,7 +2735,7 @@ impl CowriterApp {
                                 div()
                                     .flex_none()
                                     .font_family(mono_font(cx))
-                                    .text_size(r(11.))
+                                    .text_size(r(12.))
                                     .text_color(palette.text_3)
                                     .child(n),
                             )
@@ -2194,7 +2745,7 @@ impl CowriterApp {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(r(12.5))
+                                .text_size(r(13.5))
                                 .font_weight(if is_exact_ref { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                 .text_color(if is_exact_ref { palette.accent } else { palette.text })
                                 .child(title),
@@ -2207,12 +2758,14 @@ impl CowriterApp {
                             }))
                         });
                     div()
+                        .id(SharedString::from(format!("sec-ref-row-l{level_idx}-{idx}")))
                         .w_full()
                         .h(r(MENU_ROW_H))
                         .flex()
                         .items_center()
-                        .rounded(r(6.))
-                        .when(is_expanded || is_exact_ref, |this| this.bg(fade(palette.active, 0.78)))
+                        .rounded(r(7.))
+                        .when(is_expanded || is_exact_ref, |this| this.bg(fade(palette.active, 0.8)))
+                        .when(is_kbd_selected && !(is_expanded || is_exact_ref), |this| this.bg(palette.hover))
                         .hover(move |s| s.bg(palette.hover))
                         .child(main_btn)
                         .when(has_children, |this| {
@@ -2220,14 +2773,14 @@ impl CowriterApp {
                                 div()
                                     .id(SharedString::from(format!("sec-ref-end-l{level_idx}-{idx}")))
                                     .relative()
-                                    .w(r(28.))
+                                    .w(r(32.))
                                     .h_full()
                                     .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(r(6.))
-                                    .text_size(r(12.))
+                                    .rounded(r(7.))
+                                    .text_size(r(13.))
                                     .text_color(if is_expanded { palette.text } else { palette.text_3 })
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(palette.active).text_color(palette.text))
@@ -2241,14 +2794,30 @@ impl CowriterApp {
                                         if !*hovered {
                                             return;
                                         }
+                                        let target_level = level_idx + 1;
+                                        if this.work.section_picker.as_ref().is_some_and(|p| {
+                                            let already_open = if level_idx == 0 {
+                                                p.hovered_l1 == Some(idx)
+                                            } else {
+                                                p.hovered_l2 == Some(idx)
+                                            };
+                                            already_open || p.in_cooldown(target_level)
+                                        }) {
+                                            return;
+                                        }
                                         let cursor = window.mouse_position();
-                                        if this.is_aiming_at_open_child(cursor, level_idx + 1) {
+                                        if this.is_aiming_at_open_child(cursor, target_level) {
                                             return;
                                         }
                                         let Some(picker) = this.work.section_picker.as_mut() else {
                                             return;
                                         };
+                                        picker.opened_by_keyboard = false;
                                         picker.overflow_mouse = Some(cursor);
+                                        picker.opened_at[target_level] = Some(Instant::now());
+                                        picker.reopen_cooldown_until[target_level] = None;
+                                        picker.selected_row[target_level] = 0;
+                                        picker.active_level = target_level + 1;
                                         if level_idx == 0 {
                                             picker.hovered_l1 = Some(idx);
                                             picker.level2_anchor = Some(cursor);
@@ -2256,6 +2825,7 @@ impl CowriterApp {
                                             picker.level3_anchor = None;
                                             picker.level_hovered[1] = false;
                                             picker.level_hovered[2] = false;
+                                            picker.opened_at[2] = None;
                                             this.work.section_level_bounds[1].set(None);
                                             this.work.section_level_bounds[2].set(None);
                                             this.work.active_trigger_bounds[1].set(None);
@@ -2284,22 +2854,25 @@ impl CowriterApp {
             .border_1()
             .border_color(palette.dialog_border)
             .bg(palette.elevated)
-            .shadow_md()
+            .shadow_lg()
             .flex()
             .flex_col()
             .overflow_hidden()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(Self::on_work_mouse_move))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(bounds_probe(self.work.section_level_bounds[level_idx].clone()))
             .child(
                 div()
                     .h(r(SUBMENU_HEADER_H))
                     .flex_none()
-                    .px(r(10.))
+                    .px(r(12.))
                     .flex()
                     .items_center()
                     .border_b_1()
                     .border_color(palette.border_soft)
-                    .text_size(r(12.))
+                    .text_size(r(12.5))
                     .text_color(palette.text_3)
                     .opacity(0.5)
                     .child(header_label),
@@ -2310,10 +2883,11 @@ impl CowriterApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(r(4.))
+                    .track_scroll(&self.work.section_level_scrolls[level_idx])
+                    .p(r(5.))
                     .flex()
                     .flex_col()
-                    .gap(r(1.))
+                    .gap(r(2.))
                     .children(rows),
             );
         let anchor = if anchor_top_left { Anchor::TopLeft } else { Anchor::BottomLeft };
@@ -2335,7 +2909,7 @@ impl CowriterApp {
         if snap_to_window {
             anchored_el = anchored_el.snap_to_window_with_margin(px(SECTION_SUBMENU_MARGIN));
         }
-        deferred(anchored_el.child(child_el)).into_any_element()
+        deferred(anchored_el.child(child_el)).with_priority(11 + level_idx).into_any_element()
     }
 
     fn render_section_submenus(&self, palette: &Palette, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2367,7 +2941,7 @@ impl CowriterApp {
                         .clamp(area_top + margin, (area_bottom - margin - l1_h).max(area_top + margin));
                     (point(px(x), px(y)), true, false, x, y)
                 } else {
-                    let (x, y) = sections::clamp_menu_origin(
+                    let (x, y, _) = sections::clamp_menu_origin(
                         f32::from(anchor.x),
                         f32::from(anchor.y),
                         sub_w,
@@ -2400,6 +2974,7 @@ impl CowriterApp {
                 level_idx: 0,
                 nodes: &picker.roots,
                 active_child: picker.hovered_l1,
+                kbd_selected: (picker.active_level == 1).then_some(picker.selected_row[0]),
                 current_ref_label,
                 pos: l1_pos,
                 anchor_top_left: l1_top_left,
@@ -2422,6 +2997,7 @@ impl CowriterApp {
                     level_idx: 1,
                     nodes: &ch.children,
                     active_child: picker.hovered_l2,
+                    kbd_selected: (picker.active_level == 2).then_some(picker.selected_row[1]),
                     current_ref_label,
                     pos: point(px(x2), px(y2)),
                     anchor_top_left: true,
@@ -2444,6 +3020,7 @@ impl CowriterApp {
                         level_idx: 2,
                         nodes: &sec.children,
                         active_child: None,
+                        kbd_selected: (picker.active_level == 3).then_some(picker.selected_row[2]),
                         current_ref_label,
                         pos: point(px(x3), px(y3)),
                         anchor_top_left: true,
@@ -2456,13 +3033,13 @@ impl CowriterApp {
             }
         }
         let mut out = Vec::with_capacity(3);
-        if let Some(el) = l3_el {
-            out.push(el);
-        }
+        out.push(l1_el);
         if let Some(el) = l2_el {
             out.push(el);
         }
-        out.push(l1_el);
+        if let Some(el) = l3_el {
+            out.push(el);
+        }
         out
     }
 
@@ -2477,266 +3054,294 @@ impl CowriterApp {
         let palette = *palette;
         let filter = self.ensure_selection_filter(window, cx);
         let query = filter.read(cx).value().trim().to_lowercase();
-        let traveling_submenus = self
-            .work
-            .section_picker
-            .as_ref()
-            .is_some_and(|p| p.level1_open && (p.level_hovered[0] || p.level_hovered[1] || p.level_hovered[2]));
-        let ctx = SelectionActionContext {
-            has_model: self.model_target().is_some(),
-            has_ready_sources: self.has_ready_sources(),
-            busy: self.work.busy(),
-            selected_chars,
+        let scale = window.rem_size() / px(16.);
+        let margin = SECTION_SUBMENU_MARGIN * scale;
+        let (area_left, area_top, area_right, area_bottom) = self.editor_menu_area(window);
+        let spawned_above = if let Some(v) = self.work.selection_menu_spawned_above {
+            v
+        } else {
+            let (_, _, above) = sections::clamp_menu_origin(
+                f32::from(pos.x),
+                f32::from(pos.y),
+                POPUP_MENU_W * scale,
+                POPUP_MENU_MAX_H * scale,
+                area_left,
+                area_top,
+                area_right,
+                area_bottom,
+                margin,
+            );
+            self.work.selection_menu_spawned_above = Some(above);
+            above
         };
-        let specs = selection_actions::selection_actions(&ctx);
+
+        let (items, rows) = self.build_popup_rows(&query, selected_chars, spawned_above, cx);
+        if std::mem::take(&mut self.work.selection_menu_reset_active) {
+            self.work.selection_menu_active_idx = if spawned_above { items.len().saturating_sub(1) } else { 0 };
+        } else if !items.is_empty() {
+            self.work.selection_menu_active_idx = self.work.selection_menu_active_idx.min(items.len() - 1);
+        } else {
+            self.work.selection_menu_active_idx = 0;
+        }
+        let active_idx = self.work.selection_menu_active_idx;
+        let traveling_submenus = self.work.section_picker.as_ref().is_some_and(|p| {
+            p.level1_open && (p.active_level > 0 || p.level_hovered[0] || p.level_hovered[1] || p.level_hovered[2])
+        });
         let section_open = self.work.section_picker.as_ref().is_some_and(|p| p.level1_open);
-        let visual_latex_ed = self
-            .sidebar
-            .is_latex_project
-            .then(|| self.work.latex.as_ref().and_then(|l| l.editor.clone()))
-            .flatten()
-            .filter(|ed| {
-                let state = ed.read(cx);
-                state.is_tex && state.mode == LatexViewMode::Visual
-            });
-        let matches_query = |label: &str, cat: &str| {
-            query.is_empty() || label.to_lowercase().contains(&query) || cat.to_lowercase().contains(&query)
-        };
-        let mod_hint = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
+        let visual_latex_ed = self.active_visual_latex_editor(cx);
+
         let category_header = |name: &'static str| {
             div()
-                .px(r(8.))
-                .pt(r(6.))
-                .pb(r(2.))
-                .text_size(r(10.5))
+                .px(r(10.))
+                .pt(r(8.))
+                .pb(r(3.))
+                .text_size(r(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_3)
                 .child(name)
                 .into_any_element()
         };
 
-        let mut list_items: Vec<AnyElement> = Vec::new();
-        let mut estimated_rows = 0usize;
+        let mut list_items: Vec<AnyElement> = Vec::with_capacity(rows.len());
+        let mut active_child_index: Option<usize> = None;
+        let estimated_rows = rows.len().max(1);
 
-        if let Some(ed) = visual_latex_ed.clone() {
-            let show_ref = matches_query("Reference section", "reference");
-            if show_ref {
-                if query.is_empty() {
-                    list_items.push(category_header("Reference"));
-                    estimated_rows += 1;
-                }
-                estimated_rows += 1;
-                list_items.push(
-                    div()
-                        .id("sel-fmt-ref-section")
-                        .relative()
-                        .w_full()
-                        .h(r(MENU_ROW_H))
-                        .px(r(8.))
-                        .flex()
-                        .items_center()
-                        .gap(r(8.))
-                        .rounded(r(6.))
-                        .when(section_open, |this| this.bg(fade(palette.active, 0.8)))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(palette.hover))
-                        .child(bounds_probe(self.work.ref_btn_bounds.clone()))
-                        .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                            if !*hovered {
-                                return;
-                            }
-                            this.work.selection_menu_hovered = true;
-                            let cursor = window.mouse_position();
-                            let popup_b = this.work.popup_bounds.get();
-                            if this.work.section_picker.is_none() {
-                                let roots = this.load_project_sections();
-                                this.work.section_picker =
-                                    Some(SectionPickerState::new(SectionMenuMode::InsertAside, roots, false));
-                            }
-                            let Some(picker) = this.work.section_picker.as_mut() else {
-                                return;
-                            };
-                            if picker.base_left.is_none()
-                                && let Some(b) = popup_b
-                            {
-                                picker.base_left = Some(f32::from(b.left()));
-                                picker.base_right = Some(f32::from(b.right()));
-                                picker.base_top = Some(f32::from(b.top()));
-                            }
-                            picker.level1_open = true;
-                            picker.level1_anchor = Some(cursor);
-                            picker.overflow_mouse = Some(cursor);
-                            this.retarget_stack_push(window, cx);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(r(18.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(r(13.))
-                                .text_color(if section_open { palette.text } else { palette.text_2 })
-                                .child("§"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(r(12.5))
-                                .text_color(palette.text)
-                                .child("Reference section"),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(r(11.))
-                                .text_color(if section_open { palette.text } else { palette.text_3 })
-                                .child("▸"),
-                        )
-                        .into_any_element(),
-                );
-            }
-
-            let active_fmt = ed.read(cx).state.active_visual_state();
-            let fmt_buttons: [(LatexFormatButton, Option<String>); 9] = [
-                (("Bold", "B", active_fmt.bold, |s| s.toggle_wrap("\\textbf{", "}")), Some(format!("{mod_hint}B"))),
-                (("Italic", "I", active_fmt.italic, |s| s.toggle_wrap("\\textit{", "}")), Some(format!("{mod_hint}I"))),
-                (("Underline", "U", active_fmt.underline, |s| s.toggle_wrap("\\underline{", "}")), None),
-                (("Heading 1", "H1", active_fmt.heading_level == Some(1), |s| s.set_heading_level(1)), None),
-                (("Heading 2", "H2", active_fmt.heading_level == Some(2), |s| s.set_heading_level(2)), None),
-                (("Heading 3", "H3", active_fmt.heading_level == Some(3), |s| s.set_heading_level(3)), None),
-                (("Bulleted list", "•", active_fmt.bullet_list, |s| s.insert_list("itemize")), None),
-                (("Numbered list", "1.", active_fmt.ordered_list, |s| s.insert_list("enumerate")), None),
-                (("Inline math", "∑", false, |s| s.toggle_wrap("$", "$")), Some(format!("{mod_hint}M"))),
-            ];
-            let matched_fmt: Vec<_> =
-                fmt_buttons.into_iter().filter(|((label, _, _, _), _)| matches_query(label, "styling")).collect();
-            if !matched_fmt.is_empty() {
-                if query.is_empty() {
-                    list_items.push(category_header("Styling"));
-                    estimated_rows += 1;
-                }
-                for ((label, glyph, pressed, cmd), shortcut) in matched_fmt {
-                    estimated_rows += 1;
-                    let ed = ed.clone();
-                    list_items.push(
-                        div()
-                            .id(SharedString::from(format!("sel-fmt-{label}")))
+        for row in rows {
+            match row {
+                PopupListRow::Header(name) => list_items.push(category_header(name)),
+                PopupListRow::Item(idx, item) => {
+                    let is_active = !traveling_submenus && idx == active_idx;
+                    if is_active {
+                        active_child_index = Some(list_items.len());
+                    }
+                    let el = match item {
+                        PopupMenuItem::ReferenceSection => div()
+                            .id("sel-fmt-ref-section")
+                            .relative()
                             .w_full()
                             .h(r(MENU_ROW_H))
-                            .px(r(8.))
+                            .px(r(10.))
                             .flex()
                             .items_center()
-                            .gap(r(8.))
-                            .rounded(r(6.))
-                            .when(pressed, |this| this.bg(fade(palette.active, 0.8)))
+                            .gap(r(10.))
+                            .rounded(r(7.))
+                            .when(section_open, |this| this.bg(fade(palette.active, 0.85)))
+                            .when(is_active && !section_open, |this| this.bg(palette.hover))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(if pressed { palette.active } else { palette.hover }))
-                            .focus_ring()
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                ed.update(cx, |e, cx| {
-                                    e.command_keeping_selection_menu(cx, cmd);
-                                    e.focus(window, cx);
-                                });
+                            .hover(move |s| s.bg(palette.hover))
+                            .child(bounds_probe(self.work.ref_btn_bounds.clone()))
+                            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                                if !*hovered {
+                                    return;
+                                }
+                                if this.work.section_picker.as_ref().is_some_and(|p| p.level1_open || p.in_cooldown(0))
+                                {
+                                    return;
+                                }
+                                this.work.selection_menu_hovered = true;
+                                let cursor = window.mouse_position();
+                                let popup_b = this.work.popup_bounds.get();
+                                if this.work.section_picker.is_none() {
+                                    let roots = this.load_project_sections();
+                                    this.work.section_picker =
+                                        Some(SectionPickerState::new(SectionMenuMode::InsertAside, roots, false));
+                                }
+                                let Some(picker) = this.work.section_picker.as_mut() else {
+                                    return;
+                                };
+                                if picker.base_left.is_none()
+                                    && let Some(b) = popup_b
+                                {
+                                    picker.base_left = Some(f32::from(b.left()));
+                                    picker.base_right = Some(f32::from(b.right()));
+                                    picker.base_top = Some(f32::from(b.top()));
+                                }
+                                picker.level1_open = true;
+                                picker.opened_by_keyboard = false;
+                                picker.opened_at[0] = Some(Instant::now());
+                                picker.reopen_cooldown_until[0] = None;
+                                picker.active_level = 0;
+                                picker.level1_anchor = Some(cursor);
+                                picker.overflow_mouse = Some(cursor);
+                                this.retarget_stack_push(window, cx);
+                                cx.notify();
                             }))
                             .child(
                                 div()
-                                    .w(r(18.))
+                                    .w(r(20.))
                                     .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(r(12.))
-                                    .text_color(if pressed { palette.accent } else { palette.text_2 })
-                                    .map(|this| match label {
-                                        "Bold" | "Heading 1" | "Heading 2" | "Heading 3" => {
-                                            this.font_weight(FontWeight::BOLD)
-                                        }
-                                        "Italic" => this.italic(),
-                                        "Underline" => this.underline(),
-                                        _ => this,
-                                    })
-                                    .child(glyph),
+                                    .text_size(r(14.5))
+                                    .text_color(if section_open { palette.text } else { palette.text_2 })
+                                    .child("§"),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(r(12.5))
+                                    .text_size(r(13.5))
                                     .text_color(palette.text)
-                                    .child(label),
+                                    .child("Reference section"),
                             )
-                            .when_some(shortcut, |this, sc| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .font_family(mono_font(cx))
-                                        .text_size(r(10.5))
-                                        .text_color(palette.text_3)
-                                        .child(sc),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(r(12.))
+                                    .text_color(if section_open { palette.text } else { palette.text_3 })
+                                    .child("▸"),
+                            )
                             .into_any_element(),
-                    );
+                        PopupMenuItem::LatexFormat { label, glyph, pressed, cmd, shortcut } => {
+                            let ed_opt = visual_latex_ed.clone();
+                            let filter_click = filter.clone();
+                            div()
+                                .id(SharedString::from(format!("sel-fmt-{label}")))
+                                .w_full()
+                                .h(r(MENU_ROW_H))
+                                .px(r(10.))
+                                .flex()
+                                .items_center()
+                                .gap(r(10.))
+                                .rounded(r(7.))
+                                .when(pressed, |this| this.bg(fade(palette.active, 0.85)))
+                                .when(is_active && !pressed, |this| this.bg(palette.hover))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(if pressed { palette.active } else { palette.hover }))
+                                .focus_ring()
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    if let Some(ed) = ed_opt.as_ref() {
+                                        ed.update(cx, |e, cx| e.command_keeping_selection_menu(cx, cmd));
+                                    }
+                                    filter_click.update(cx, |s, cx| s.focus(window, cx));
+                                }))
+                                .child(
+                                    div()
+                                        .w(r(20.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(r(13.))
+                                        .text_color(if pressed { palette.accent } else { palette.text_2 })
+                                        .map(|this| match label {
+                                            "Bold" | "Heading 1" | "Heading 2" | "Heading 3" => {
+                                                this.font_weight(FontWeight::BOLD)
+                                            }
+                                            "Italic" => this.italic(),
+                                            "Underline" => this.underline(),
+                                            _ => this,
+                                        })
+                                        .child(glyph),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(r(13.5))
+                                        .text_color(palette.text)
+                                        .child(label),
+                                )
+                                .when_some(shortcut, |this, sc| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .font_family(mono_font(cx))
+                                            .text_size(r(11.))
+                                            .text_color(palette.text_3)
+                                            .child(sc),
+                                    )
+                                })
+                                .into_any_element()
+                        }
+                        PopupMenuItem::Action(spec) => {
+                            let id = spec.id;
+                            let tip = spec.disabled_reason.unwrap_or(spec.description);
+                            div()
+                                .id(SharedString::from(format!("sel-action-{}", spec.label)))
+                                .w_full()
+                                .h(r(MENU_ROW_H))
+                                .px(r(10.))
+                                .flex()
+                                .items_center()
+                                .gap(r(10.))
+                                .rounded(r(7.))
+                                .text_size(r(13.5))
+                                .text_color(if spec.enabled { palette.text } else { palette.text_3 })
+                                .when(is_active, |this| this.bg(palette.hover))
+                                .when(spec.enabled, |this| {
+                                    this.cursor_pointer().hover(move |s| s.bg(palette.hover)).on_click(cx.listener(
+                                        move |this, _, window, cx| this.dispatch_selection_action(id, window, cx),
+                                    ))
+                                })
+                                .when(!spec.enabled, |this| this.opacity(0.55))
+                                .tooltip(Tip::text(tip).build())
+                                .child(div().w(r(20.)).flex_none().flex().items_center().justify_center().child(
+                                    icon(spec.icon).size(14.5).color(if spec.enabled {
+                                        palette.accent
+                                    } else {
+                                        palette.text_3
+                                    }),
+                                ))
+                                .child(div().flex_1().min_w_0().truncate().child(spec.label))
+                                .into_any_element()
+                        }
+                    };
+                    list_items.push(el);
                 }
             }
         }
 
-        let matched_specs: Vec<_> =
-            specs.into_iter().filter(|spec| matches_query(spec.label, "feedback review")).collect();
-        if !matched_specs.is_empty() {
-            if query.is_empty() {
-                list_items.push(category_header("Feedback"));
-                estimated_rows += 1;
-            }
-            for spec in matched_specs {
-                estimated_rows += 1;
-                let id = spec.id;
-                let tip = spec.disabled_reason.unwrap_or(spec.description);
-                list_items.push(
-                    div()
-                        .id(SharedString::from(format!("sel-action-{}", spec.label)))
-                        .w_full()
-                        .h(r(MENU_ROW_H))
-                        .px(r(8.))
-                        .flex()
-                        .items_center()
-                        .gap(r(8.))
-                        .rounded(r(6.))
-                        .text_size(r(12.5))
-                        .text_color(if spec.enabled { palette.text } else { palette.text_3 })
-                        .when(spec.enabled, |this| {
-                            this.cursor_pointer().hover(move |s| s.bg(palette.hover)).on_click(
-                                cx.listener(move |this, _, window, cx| this.dispatch_selection_action(id, window, cx)),
-                            )
-                        })
-                        .when(!spec.enabled, |this| this.opacity(0.55))
-                        .tooltip(Tip::text(tip).build())
-                        .child(div().w(r(18.)).flex_none().flex().items_center().justify_center().child(
-                            icon(spec.icon).size(13.).color(if spec.enabled { palette.accent } else { palette.text_3 }),
-                        ))
-                        .child(div().flex_1().min_w_0().truncate().child(spec.label))
-                        .into_any_element(),
-                );
-            }
-        }
-
         if list_items.is_empty() {
-            estimated_rows = 1;
             list_items.push(
                 div()
                     .px(r(10.))
-                    .py(r(8.))
-                    .text_size(r(12.))
+                    .py(r(10.))
+                    .text_size(r(13.))
                     .text_color(palette.text_3)
                     .child("No matching actions")
                     .into_any_element(),
             );
         }
+
+        if std::mem::take(&mut self.work.selection_menu_needs_scroll_init) {
+            if spawned_above {
+                self.work.selection_menu_scroll.scroll_to_bottom();
+            } else {
+                self.work.selection_menu_scroll.scroll_to_item(0);
+            }
+        } else if std::mem::take(&mut self.work.selection_menu_scroll_to_active)
+            && let Some(ci) = active_child_index
+        {
+            self.work.selection_menu_scroll.scroll_to_item(ci);
+        }
+
+        let search_bar = div()
+            .h(r(SEARCH_BAR_H))
+            .flex_none()
+            .px(r(10.))
+            .flex()
+            .items_center()
+            .when(!spawned_above, |this| this.border_b_1())
+            .when(spawned_above, |this| this.border_t_1())
+            .border_color(palette.border_soft)
+            .when(traveling_submenus, |this| this.opacity(0.42))
+            .child(Input::new(&filter).appearance(false).bordered(false).disabled(traveling_submenus));
+
+        let scroll_list = div()
+            .id("selection-menu-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.work.selection_menu_scroll)
+            .p(r(5.))
+            .flex()
+            .flex_col()
+            .gap(r(2.))
+            .children(list_items);
 
         let bar = div()
             .id("selection-action-menu")
@@ -2751,45 +3356,29 @@ impl CowriterApp {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(Self::on_work_mouse_move))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(bounds_probe(self.work.popup_bounds.clone()))
-            .child(
-                div()
-                    .h(r(36.))
-                    .flex_none()
-                    .px(r(8.))
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(palette.border_soft)
-                    .when(traveling_submenus, |this| this.opacity(0.42))
-                    .child(Input::new(&filter).appearance(false).bordered(false).disabled(traveling_submenus)),
-            )
-            .child(
-                div()
-                    .id("selection-menu-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(r(4.))
-                    .flex()
-                    .flex_col()
-                    .gap(r(1.))
-                    .children(list_items),
-            );
+            .map(|this| {
+                if spawned_above {
+                    this.child(scroll_list).child(search_bar)
+                } else {
+                    this.child(search_bar).child(scroll_list)
+                }
+            });
 
-        let scale = window.rem_size() / px(16.);
-        let margin = SECTION_SUBMENU_MARGIN * scale;
-        let (area_left, area_top, area_right, area_bottom) = self.editor_menu_area(window);
-        let anchor_pos = if let Some(picker) = self.work.section_picker.as_ref()
+        let (anchor_pos, anchor_corner) = if let Some(picker) = self.work.section_picker.as_ref()
             && matches!(picker.mode, SectionMenuMode::InsertAside)
             && let (Some(base_left), Some(base_top)) = (picker.base_left, picker.base_top)
         {
             let (push_x, shift_y) = picker.current_shift();
-            point(px(base_left - push_x), px(base_top + shift_y))
+            (point(px(base_left - push_x), px(base_top + shift_y)), Anchor::TopLeft)
         } else {
-            let popup_h = (36.0 + estimated_rows as f32 * (MENU_ROW_H + 1.0) + 10.0).min(POPUP_MENU_MAX_H) * scale;
-            let (x, y) = sections::clamp_menu_origin(
+            let popup_h =
+                (SEARCH_BAR_H + 1.0 + estimated_rows as f32 * (MENU_ROW_H + 2.0) + 10.0).min(POPUP_MENU_MAX_H) * scale;
+            let (x, y, _) = sections::clamp_menu_origin(
                 f32::from(pos.x),
                 f32::from(pos.y),
                 POPUP_MENU_W * scale,
@@ -2800,14 +3389,20 @@ impl CowriterApp {
                 area_bottom,
                 margin,
             );
-            point(px(x), px(y))
+            if spawned_above {
+                let bottom_y = f32::from(pos.y).clamp(area_top + margin + popup_h, area_bottom - margin);
+                (point(px(x), px(bottom_y)), Anchor::BottomLeft)
+            } else {
+                (point(px(x), px(y)), Anchor::TopLeft)
+            }
         };
         deferred(
             anchored()
                 .position(anchor_pos)
-                .anchor(Anchor::TopLeft)
+                .anchor(anchor_corner)
                 .child(crate::motion::pop_in("selection-menu-in", bar)),
         )
+        .with_priority(10)
         .into_any_element()
     }
 
