@@ -7,23 +7,18 @@ use gpui_kit::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton
 use crate::app::CowriterApp;
 use crate::theme::{HEADER_HEIGHT, PaletteExt, RADIUS_PANE};
 use crate::ui::r;
-use crate::ui::window_frame::{is_client_decorated, on_drag_press};
+use crate::ui::window_frame::on_drag_press;
 use crate::views::landing::error_banner;
 use crate::views::project_views::ProjectView;
 
 impl CowriterApp {
     pub fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
-        let header = if is_client_decorated(window) {
-            div()
-                .id("workspace-header")
-                .h(r(HEADER_HEIGHT))
-                .flex_none()
-                .on_mouse_down(MouseButton::Left, on_drag_press)
-                .into_any_element()
-        } else {
-            div().h(r(8.)).flex_none().into_any_element()
-        };
+        let header = div()
+            .id("workspace-header")
+            .h(r(HEADER_HEIGHT))
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, on_drag_press);
         let content = if self.active_view == ProjectView::Work {
             div()
                 .flex_1()

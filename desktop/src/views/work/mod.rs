@@ -1934,11 +1934,13 @@ impl CowriterApp {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .rounded(r(RADIUS_PANE))
-                        .border_1()
-                        .border_color(palette.border_soft)
-                        .bg(palette.bg)
-                        .overflow_hidden()
+                        .when(!has_editor, |this| {
+                            this.rounded(r(RADIUS_PANE))
+                                .border_1()
+                                .border_color(palette.border_soft)
+                                .bg(palette.bg)
+                                .overflow_hidden()
+                        })
                         .child(bounds_probe(self.work.editor_pane_bounds.clone()))
                         .child(body)
                         .when_some(toolbar_pill, |this, el| this.child(el)),

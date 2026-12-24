@@ -2800,7 +2800,11 @@ impl Element for FloatingGutterElement {
         cx: &mut App,
     ) {
         let gutter_w = px(GUTTER_WIDTH_PX * self.scale);
-        window.paint_quad(fill(Bounds::new(bounds.origin, size(gutter_w, bounds.size.height)), self.palette.sidebar));
+        let inner_r = (px(RADIUS_PANE * self.scale) - px(1.0)).max(px(0.0));
+        let mut gutter_bg = fill(Bounds::new(bounds.origin, size(gutter_w, bounds.size.height)), self.palette.sidebar);
+        gutter_bg.corner_radii =
+            gpui_kit::Corners { top_left: inner_r, top_right: px(0.0), bottom_right: px(0.0), bottom_left: inner_r };
+        window.paint_quad(gutter_bg);
         window.paint_quad(fill(
             Bounds::new(
                 point(bounds.origin.x + gutter_w - px(1.0), bounds.origin.y),
@@ -2948,6 +2952,7 @@ struct EditorFonts {
 impl Render for LatexEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = *cx.editor_palette();
+        let shell_palette = *cx.palette();
         let fonts = EditorFonts { serif: visual_serif_font(cx), mono: mono_font(cx) };
         let scale = window.rem_size() / px(16.);
         self.last_scale = scale;
@@ -3029,6 +3034,7 @@ impl Render for LatexEditor {
         let read_only = self.state.read_only;
         let (round_top, round_bottom) = super::scroll_handle_corner_radii(&self.scroll);
         self.scroll_corners = (round_top, round_bottom);
+        let inner_r = |rad: f32| (px(rad * scale) - px(1.0)).max(px(0.0));
         let scroll_view = div()
             .id("latex-editor-scroll")
             .key_context(CONTEXT)
@@ -3098,6 +3104,8 @@ impl Render for LatexEditor {
             let (out_x, in_x) = slide_pane_offsets_at(slide.viewport_width, slide.fraction, slide.source_to_visual);
             let (primary_x, secondary_x) = if slide.primary_is_incoming { (in_x, out_x) } else { (out_x, in_x) };
             let (sec_top, sec_bottom) = slide.secondary_corners;
+            let (outer_tr, outer_br) =
+                if primary_x >= secondary_x { (round_top, round_bottom) } else { slide.secondary_corners };
             let primary_pane = div()
                 .relative()
                 .left(px(primary_x))
@@ -3107,8 +3115,10 @@ impl Render for LatexEditor {
                 .flex()
                 .flex_col()
                 .bg(palette.bg)
-                .when(round_top > 0.05, |this| this.rounded_tr(r(round_top)))
-                .when(round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
+                .rounded_tl(inner_r(RADIUS_PANE))
+                .rounded_bl(inner_r(RADIUS_PANE))
+                .when(round_top > 0.05, |this| this.rounded_tr(inner_r(round_top)))
+                .when(round_bottom > 0.05, |this| this.rounded_br(inner_r(round_bottom)))
                 .overflow_hidden()
                 .child(scroll_view);
             let sec_is_source = slide.secondary_mode == LatexViewMode::Source;
@@ -3119,8 +3129,10 @@ impl Render for LatexEditor {
                 .w(px(slide.viewport_width))
                 .h_full()
                 .bg(palette.bg)
-                .when(sec_top > 0.05, |this| this.rounded_tr(r(sec_top)))
-                .when(sec_bottom > 0.05, |this| this.rounded_br(r(sec_bottom)))
+                .rounded_tl(inner_r(RADIUS_PANE))
+                .rounded_bl(inner_r(RADIUS_PANE))
+                .when(sec_top > 0.05, |this| this.rounded_tr(inner_r(sec_top)))
+                .when(sec_bottom > 0.05, |this| this.rounded_br(inner_r(sec_bottom)))
                 .when(sec_is_source, |this| this.border_r_1().border_color(palette.border_soft))
                 .when(!sec_is_source, |this| this.border_l_1().border_color(palette.border_soft))
                 .overflow_hidden()
@@ -3158,6 +3170,13 @@ impl Render for LatexEditor {
                 .w_full()
                 .flex()
                 .flex_col()
+                .bg(shell_palette.sidebar)
+                .border_1()
+                .border_color(shell_palette.border_soft)
+                .rounded_tl(r(RADIUS_PANE))
+                .rounded_bl(r(RADIUS_PANE))
+                .when(outer_tr > 0.05, |this| this.rounded_tr(r(outer_tr)))
+                .when(outer_br > 0.05, |this| this.rounded_br(r(outer_br)))
                 .overflow_hidden()
                 .on_scroll(cx.listener(Self::on_scroll_event))
                 .child(primary_pane)
@@ -3180,6 +3199,10 @@ impl Render for LatexEditor {
             .flex()
             .flex_col()
             .bg(palette.bg)
+            .border_1()
+            .border_color(shell_palette.border_soft)
+            .rounded_tl(r(RADIUS_PANE))
+            .rounded_bl(r(RADIUS_PANE))
             .when(round_top > 0.05, |this| this.rounded_tr(r(round_top)))
             .when(round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
             .overflow_hidden()

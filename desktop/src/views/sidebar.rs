@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::app::{CollapseAnim, CowriterApp, SidebarSectionKey};
 use crate::format::{MOD_KEY, display_path};
 use crate::project_fs::{ManuscriptFile, ManuscriptGroupKind};
-use crate::theme::{Palette, PaletteExt, RADIUS_MD, RADIUS_SM, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH};
+use crate::theme::{HEADER_HEIGHT, Palette, PaletteExt, RADIUS_MD, RADIUS_SM, SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::ui::FocusRing as _;
 use crate::ui::window_frame::on_drag_press;
 use crate::ui::{StatusTone, Tip, fade, icon, mix, r, shortcut, status_glyph};
@@ -129,7 +129,7 @@ impl CowriterApp {
         };
         let switcher_menu = switcher_open.then(|| self.render_switcher_menu(collapsed, path.clone(), cx));
         let header_row = div()
-            .h(r(44.))
+            .h(r(HEADER_HEIGHT))
             .flex_none()
             .flex()
             .items_center()

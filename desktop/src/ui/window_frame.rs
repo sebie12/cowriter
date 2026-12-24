@@ -2,13 +2,12 @@
 //! `services/appWindow.ts`): the app draws its own title bar, so it owns
 //! dragging, double-click to maximize, and the window buttons.
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Decorations, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    RenderOnce, StatefulInteractiveElement, Styled, Window, div,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::theme::{PaletteExt, RADIUS_CONTROL};
+use crate::theme::{HEADER_HEIGHT, PaletteExt, RADIUS_CONTROL};
 use crate::ui::{icon, r};
 
 /// Starts a window move on a left press, or toggles maximize on a double
@@ -22,12 +21,6 @@ pub fn on_drag_press(event: &MouseDownEvent, window: &mut Window, _: &mut App) {
     } else {
         window.start_window_move();
     }
-}
-
-/// Whether the app draws its own frame (client-side decorations). When the
-/// platform kept its own title bar, the app's buttons are hidden.
-pub fn is_client_decorated(window: &Window) -> bool {
-    !cfg!(target_os = "linux") || matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +62,6 @@ impl RenderOnce for WindowControls {
         let palette = *cx.palette();
         let maximized = window.is_maximized();
         let on_close = std::rc::Rc::new(self.on_close);
-        let show = is_client_decorated(window);
 
         let button = |control: Control, glyph: &'static str| {
             let on_close = on_close.clone();
@@ -111,11 +103,10 @@ impl RenderOnce for WindowControls {
         };
 
         div()
-            .when(!show, |this| this.hidden())
             .absolute()
             .top_0()
             .right_0()
-            .h(r(42.))
+            .h(r(HEADER_HEIGHT))
             .px(r(8.))
             .flex()
             .items_center()
