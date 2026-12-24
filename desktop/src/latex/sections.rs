@@ -790,6 +790,67 @@ pub fn choose_submenu_side(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CascadeShiftInput {
+    pub base_left: f32,
+    pub base_right: f32,
+    pub base_top: f32,
+    pub open_submenus: usize,
+    pub sub_w: f32,
+    pub gap: f32,
+    pub area_left: f32,
+    pub area_top: f32,
+    pub area_right: f32,
+    pub area_bottom: f32,
+    pub margin: f32,
+    pub mouse: Option<(f32, f32)>,
+    pub first_item_center_y: f32,
+    pub submenu_h: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn clamp_menu_origin(
+    anchor_x: f32,
+    anchor_y: f32,
+    menu_w: f32,
+    menu_h: f32,
+    area_left: f32,
+    area_top: f32,
+    area_right: f32,
+    area_bottom: f32,
+    margin: f32,
+) -> (f32, f32) {
+    let min_x = area_left + margin;
+    let max_x = (area_right - margin - menu_w).max(min_x);
+    let min_y = area_top + margin;
+    let max_y = (area_bottom - margin - menu_h).max(min_y);
+    let preferred_y = if anchor_y - menu_h >= min_y { anchor_y - menu_h } else { anchor_y };
+    (anchor_x.clamp(min_x, max_x), preferred_y.clamp(min_y, max_y))
+}
+
+pub fn compute_cascade_shift(input: CascadeShiftInput) -> (f32, f32) {
+    let step = input.sub_w + input.gap;
+    let chain_right = input.base_right + input.open_submenus as f32 * step;
+    let max_right = input.area_right - input.margin;
+    if input.open_submenus == 0 || chain_right <= max_right {
+        return (0.0, 0.0);
+    }
+    let min_push = chain_right - max_right;
+    let max_push = (input.base_left - (input.area_left + input.margin)).max(0.0);
+    let newest_center_x = chain_right - input.sub_w * 0.5;
+    let ideal_push = input.mouse.map_or(min_push, |(mx, _)| newest_center_x - mx);
+    let push_x = ideal_push.max(min_push).clamp(0.0, max_push);
+    let shift_y = if let Some((_, my)) = input.mouse {
+        let min_y = input.area_top + input.margin;
+        let max_y = (input.area_bottom - input.margin - input.submenu_h).max(min_y);
+        let target_top = (my - input.first_item_center_y).clamp(min_y, max_y);
+        target_top - input.base_top
+    } else {
+        0.0
+    };
+    (push_x, shift_y)
+}
+
 pub fn compute_stack_push_left(
     base_left: f32,
     base_right: f32,
@@ -1023,5 +1084,77 @@ mod tests {
         assert_eq!(compute_stack_push_left(200.0, 500.0, 1, 220.0, 1280.0, 12.0), 0.0);
         assert_eq!(compute_stack_push_left(500.0, 800.0, 2, 220.0, 1200.0, 12.0), 50.0);
         assert_eq!(compute_stack_push_left(80.0, 400.0, 5, 220.0, 1000.0, 12.0), 68.0);
+    }
+
+    #[test]
+    fn clamp_menu_origin_stays_inside_editor_bounds_and_away_from_feedback() {
+        let (x, y) = clamp_menu_origin(850.0, 500.0, 260.0, 300.0, 0.0, 0.0, 900.0, 700.0, 12.0);
+        assert_eq!(x, 628.0);
+        assert_eq!(y, 200.0);
+
+        let (x2, y2) = clamp_menu_origin(-10.0, 100.0, 260.0, 300.0, 0.0, 0.0, 900.0, 700.0, 12.0);
+        assert_eq!(x2, 12.0);
+        assert_eq!(y2, 100.0);
+    }
+
+    #[test]
+    fn compute_cascade_shift_centers_first_item_under_mouse_on_overflow_and_respects_feedback_edge() {
+        let no_overflow = compute_cascade_shift(CascadeShiftInput {
+            base_left: 100.0,
+            base_right: 364.0,
+            base_top: 200.0,
+            open_submenus: 1,
+            sub_w: 240.0,
+            gap: 3.0,
+            area_left: 0.0,
+            area_top: 0.0,
+            area_right: 900.0,
+            area_bottom: 700.0,
+            margin: 12.0,
+            mouse: Some((350.0, 220.0)),
+            first_item_center_y: 55.0,
+            submenu_h: 220.0,
+        });
+        assert_eq!(no_overflow, (0.0, 0.0));
+
+        let centered = compute_cascade_shift(CascadeShiftInput {
+            base_left: 420.0,
+            base_right: 684.0,
+            base_top: 200.0,
+            open_submenus: 1,
+            sub_w: 240.0,
+            gap: 3.0,
+            area_left: 0.0,
+            area_top: 0.0,
+            area_right: 900.0,
+            area_bottom: 700.0,
+            margin: 12.0,
+            mouse: Some((660.0, 240.0)),
+            first_item_center_y: 55.0,
+            submenu_h: 220.0,
+        });
+        let chain_right = 684.0 + 243.0;
+        let newest_center_x = chain_right - centered.0 - 120.0;
+        assert!((newest_center_x - 660.0).abs() < 1e-4);
+        assert!((200.0 + centered.1 + 55.0 - 240.0).abs() < 1e-4);
+        assert!(chain_right - centered.0 <= 888.0);
+
+        let clamped = compute_cascade_shift(CascadeShiftInput {
+            base_left: 420.0,
+            base_right: 684.0,
+            base_top: 200.0,
+            open_submenus: 1,
+            sub_w: 240.0,
+            gap: 3.0,
+            area_left: 0.0,
+            area_top: 0.0,
+            area_right: 900.0,
+            area_bottom: 700.0,
+            margin: 12.0,
+            mouse: Some((890.0, 240.0)),
+            first_item_center_y: 55.0,
+            submenu_h: 220.0,
+        });
+        assert!(chain_right - clamped.0 <= 888.0 + 1e-4);
     }
 }
