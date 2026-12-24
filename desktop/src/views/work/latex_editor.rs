@@ -176,7 +176,7 @@ struct ModeMetrics {
 }
 
 const MODE_TRANSITION_SECS: f32 = 0.28;
-const MODE_SLIDE_MID_BOOST: f32 = 0.50;
+const MODE_SLIDE_MID_BOOST: f32 = 0.80;
 const GUTTER_WIDTH_PX: f32 = 48.0;
 const GUTTER_SHADOW_PX: f32 = 10.0;
 const GUTTER_MAX_BLUR_PX: f32 = 3.6;
@@ -4110,8 +4110,9 @@ impl LatexEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        centered_scroll_for_span, edit_matches_block, gutter_blur_params, line_number_at, prepare_inline_math_visual,
-        select_row_for_line, should_commit_swipe, slide_ease, slide_pane_offsets, visible_line_span_in_viewport,
+        MODE_SLIDE_MID_BOOST, centered_scroll_for_span, edit_matches_block, gutter_blur_params, line_number_at,
+        prepare_inline_math_visual, select_row_for_line, should_commit_swipe, slide_ease, slide_pane_offsets,
+        visible_line_span_in_viewport,
     };
 
     #[test]
@@ -4232,22 +4233,22 @@ mod tests {
     }
 
     #[test]
-    fn slide_ease_boosts_midpoint_speed_by_fifty_percent() {
-        assert_eq!(slide_ease(0.0, 0.5), 0.0);
-        assert!((slide_ease(0.5, 0.5) - 0.5).abs() < 1e-5);
-        assert_eq!(slide_ease(1.0, 0.5), 1.0);
+    fn slide_ease_boosts_midpoint_speed_by_eighty_percent() {
+        assert_eq!(slide_ease(0.0, MODE_SLIDE_MID_BOOST), 0.0);
+        assert!((slide_ease(0.5, MODE_SLIDE_MID_BOOST) - 0.5).abs() < 1e-5);
+        assert_eq!(slide_ease(1.0, MODE_SLIDE_MID_BOOST), 1.0);
         let mut prev = -1.0;
         for i in 0..=100 {
-            let v = slide_ease(i as f32 / 100.0, 0.5);
+            let v = slide_ease(i as f32 / 100.0, MODE_SLIDE_MID_BOOST);
             assert!(v > prev);
             prev = v;
         }
         let h = 1e-3;
-        let v_start = (slide_ease(h, 0.5) - slide_ease(0.0, 0.5)) / h;
-        let v_mid = (slide_ease(0.5 + h, 0.5) - slide_ease(0.5 - h, 0.5)) / (2.0 * h);
-        let v_end = (slide_ease(1.0, 0.5) - slide_ease(1.0 - h, 0.5)) / h;
-        assert!((v_mid / v_start - 1.5).abs() < 1e-2);
-        assert!((v_mid / v_end - 1.5).abs() < 1e-2);
+        let v_start = (slide_ease(h, MODE_SLIDE_MID_BOOST) - slide_ease(0.0, MODE_SLIDE_MID_BOOST)) / h;
+        let v_mid = (slide_ease(0.5 + h, MODE_SLIDE_MID_BOOST) - slide_ease(0.5 - h, MODE_SLIDE_MID_BOOST)) / (2.0 * h);
+        let v_end = (slide_ease(1.0, MODE_SLIDE_MID_BOOST) - slide_ease(1.0 - h, MODE_SLIDE_MID_BOOST)) / h;
+        assert!((v_mid / v_start - 1.8).abs() < 1e-2);
+        assert!((v_mid / v_end - 1.8).abs() < 1e-2);
     }
 
     #[test]
