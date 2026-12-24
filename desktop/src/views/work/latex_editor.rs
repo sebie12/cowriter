@@ -175,19 +175,19 @@ struct ModeMetrics {
     rows: Vec<CachedRow>,
 }
 
-const MODE_TRANSITION_SECS: f32 = 0.28;
+const MODE_TRANSITION_SECS: f32 = 0.17;
 const MODE_SLIDE_MID_BOOST: f32 = 0.80;
+const TEXT_MAX_MOTION_BLUR_PX: f32 = 8.0;
 const GUTTER_WIDTH_PX: f32 = 48.0;
 const GUTTER_SHADOW_PX: f32 = 10.0;
 const GUTTER_MAX_BLUR_PX: f32 = 3.6;
 const SWIPE_ACTIVATION_PX: f32 = 14.0;
-const SWIPE_COMMIT_RATIO: f32 = 0.28;
-const SWIPE_COMMIT_MAX_PX: f32 = 180.0;
+const SWIPE_COMMIT_RATIO: f32 = 0.50;
 const SWIPE_COMMIT_VELOCITY_PX_S: f32 = 650.0;
 const SWIPE_MIN_FLICK_PX: f32 = 24.0;
-const SWIPE_IDLE_SNAP_SECS: f32 = 0.11;
+const SWIPE_IDLE_SNAP_SECS: f32 = 0.085;
 const SWIPE_VERTICAL_LOCK_MS: u64 = 180;
-const SWIPE_COOLDOWN_MS: u64 = 320;
+const SWIPE_COOLDOWN_MS: u64 = 240;
 
 struct ModeTransition {
     started_at: Instant,
@@ -229,6 +229,7 @@ struct RenderPass {
     scale: f32,
     colors: PaintColors,
     interactive: bool,
+    motion_blur_px: f32,
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -261,7 +262,12 @@ fn slide_pane_offsets(viewport_width: f32, progress: f32, source_to_visual: bool
 }
 
 fn transition_duration_secs(from_progress: f32, to_progress: f32) -> f32 {
-    (MODE_TRANSITION_SECS * (to_progress - from_progress).abs()).clamp(0.10, MODE_TRANSITION_SECS)
+    (MODE_TRANSITION_SECS * (to_progress - from_progress).abs()).clamp(0.065, MODE_TRANSITION_SECS)
+}
+
+fn text_motion_blur_px(progress: f32) -> f32 {
+    let p = progress.clamp(0.0, 1.0);
+    (p * std::f32::consts::PI).sin() * TEXT_MAX_MOTION_BLUR_PX
 }
 
 fn gutter_blur_params(progress: f32) -> (f32, f32, f32, f32) {
@@ -280,8 +286,8 @@ fn should_commit_swipe(drag_px: f32, viewport_width: f32, velocity_px_s: f32) ->
     if velocity_px_s < -250.0 {
         return false;
     }
-    let threshold = (viewport_width * SWIPE_COMMIT_RATIO).clamp(40.0, SWIPE_COMMIT_MAX_PX);
-    drag_px >= threshold || (drag_px >= SWIPE_MIN_FLICK_PX && velocity_px_s >= SWIPE_COMMIT_VELOCITY_PX_S)
+    let midpoint = viewport_width * SWIPE_COMMIT_RATIO;
+    drag_px >= midpoint || (drag_px >= SWIPE_MIN_FLICK_PX && velocity_px_s >= SWIPE_COMMIT_VELOCITY_PX_S)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -754,7 +760,7 @@ impl LatexEditor {
             return;
         };
         let now = Instant::now();
-        self.swipe_cooldown_until = Some(now + Duration::from_millis(220));
+        self.swipe_cooldown_until = Some(now + Duration::from_millis(160));
         let start_p = (swipe.drag_px / swipe.viewport_width).clamp(0.0, 1.0);
         if start_p > 0.005 && !cx.reduce_motion() && swipe.viewport_width > 0.0 {
             self.mode_transition = Some(ModeTransition {
@@ -2017,6 +2023,24 @@ fn hash_svg_key(bytes: &[u8]) -> SharedString {
     SharedString::from(format!("__inline_math_svg__{}", hasher.finish()))
 }
 
+struct MotionBlurLines {
+    radius: f32,
+    center: Vec<WrappedLine>,
+    inner: Vec<WrappedLine>,
+    outer: Vec<WrappedLine>,
+}
+
+fn scale_runs_alpha(runs: &[TextRun], alpha: f32) -> Vec<TextRun> {
+    runs.iter()
+        .cloned()
+        .map(|mut run| {
+            run.color = fade(run.color, alpha);
+            run.background_color = run.background_color.map(|c| fade(c, alpha));
+            run
+        })
+        .collect()
+}
+
 struct LatexTextElement {
     editor: Entity<LatexEditor>,
     src_start: usize,
@@ -2031,6 +2055,7 @@ struct LatexTextElement {
     accept_fallback_input: bool,
     colors: PaintColors,
     interactive: bool,
+    motion_blur_px: f32,
 }
 
 struct PrepaintedText {
@@ -2041,6 +2066,7 @@ struct PrepaintedText {
     math_paints: Vec<(Bounds<Pixels>, SharedString, Arc<crate::math::RenderedMath>, Hsla)>,
     caret: Option<Bounds<Pixels>>,
     placeholder: Option<WrappedLine>,
+    blur: Option<MotionBlurLines>,
 }
 
 fn segments_of(lines: &[WrappedLine], line_height: Pixels) -> Vec<Segment> {
@@ -2134,6 +2160,7 @@ impl Element for LatexTextElement {
             visual: self.visual.clone(),
         };
         let editor = self.editor.read(cx);
+        let viewport = editor.scroll.bounds();
         let state = &editor.state;
         let focused = editor.focus.is_focused(window);
         let (sel_start, sel_end) = state.selection();
@@ -2199,7 +2226,27 @@ impl Element for LatexTextElement {
                 ));
             }
         }
-        PrepaintedText { lines: layout.lines, segments, selection, outlines, math_paints, caret, placeholder }
+        let in_viewport = viewport.size.height <= px(0.)
+            || (bounds.bottom() >= viewport.top() - px(40.) && bounds.top() <= viewport.bottom() + px(40.));
+        let blur = (self.motion_blur_px >= 0.35 && in_viewport && !self.text.is_empty()).then(|| {
+            let center_runs = scale_runs_alpha(&self.runs, 0.36);
+            let inner_runs = scale_runs_alpha(&self.runs, 0.22);
+            let outer_runs = scale_runs_alpha(&self.runs, 0.10);
+            let shape = |runs: &[TextRun]| {
+                window
+                    .text_system()
+                    .shape_text(self.text.clone(), self.font_size, runs, Some(bounds.size.width), None)
+                    .map(|ls| ls.into_iter().collect())
+                    .unwrap_or_default()
+            };
+            MotionBlurLines {
+                radius: self.motion_blur_px,
+                center: shape(&center_runs),
+                inner: shape(&inner_runs),
+                outer: shape(&outer_runs),
+            }
+        });
+        PrepaintedText { lines: layout.lines, segments, selection, outlines, math_paints, caret, placeholder, blur }
     }
 
     fn paint(
@@ -2225,10 +2272,32 @@ impl Element for LatexTextElement {
         if let Some(placeholder) = &prepainted.placeholder {
             placeholder.paint(bounds.origin, self.line_height, TextAlign::Left, None, window, cx).ok();
         }
-        for (line, segment) in prepainted.lines.iter().zip(&prepainted.segments) {
-            let origin = bounds.origin + point(px(0.), segment.top);
-            line.paint_background(origin, self.line_height, TextAlign::Left, None, window, cx).ok();
-            line.paint(origin, self.line_height, TextAlign::Left, None, window, cx).ok();
+        if let Some(blur) = &prepainted.blur {
+            for (line, segment) in prepainted.lines.iter().zip(&prepainted.segments) {
+                let origin = bounds.origin + point(px(0.), segment.top);
+                line.paint_background(origin, self.line_height, TextAlign::Left, None, window, cx).ok();
+            }
+            for ((center, inner), (outer, segment)) in
+                blur.center.iter().zip(&blur.inner).zip(blur.outer.iter().zip(&prepainted.segments))
+            {
+                let origin = bounds.origin + point(px(0.), segment.top);
+                let r = blur.radius;
+                outer.paint(origin + point(px(-r), px(0.)), self.line_height, TextAlign::Left, None, window, cx).ok();
+                outer.paint(origin + point(px(r), px(0.)), self.line_height, TextAlign::Left, None, window, cx).ok();
+                inner
+                    .paint(origin + point(px(-r * 0.5), px(0.)), self.line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+                inner
+                    .paint(origin + point(px(r * 0.5), px(0.)), self.line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+                center.paint(origin, self.line_height, TextAlign::Left, None, window, cx).ok();
+            }
+        } else {
+            for (line, segment) in prepainted.lines.iter().zip(&prepainted.segments) {
+                let origin = bounds.origin + point(px(0.), segment.top);
+                line.paint_background(origin, self.line_height, TextAlign::Left, None, window, cx).ok();
+                line.paint(origin, self.line_height, TextAlign::Left, None, window, cx).ok();
+            }
         }
         for rect in &prepainted.outlines {
             window.paint_quad(quad(
@@ -2241,9 +2310,27 @@ impl Element for LatexTextElement {
             ));
         }
         for (svg_bounds, path, rendered, color) in &prepainted.math_paints {
-            window
-                .paint_svg(*svg_bounds, path.clone(), Some(&rendered.svg), TransformationMatrix::unit(), *color, cx)
-                .ok();
+            if self.motion_blur_px >= 0.35 {
+                let r = self.motion_blur_px;
+                for (dx, weight) in [(-r, 0.10), (-r * 0.5, 0.22), (0.0, 0.36), (r * 0.5, 0.22), (r, 0.10)] {
+                    let mut shifted = *svg_bounds;
+                    shifted.origin.x += px(dx);
+                    window
+                        .paint_svg(
+                            shifted,
+                            path.clone(),
+                            Some(&rendered.svg),
+                            TransformationMatrix::unit(),
+                            fade(*color, weight),
+                            cx,
+                        )
+                        .ok();
+                }
+            } else {
+                window
+                    .paint_svg(*svg_bounds, path.clone(), Some(&rendered.svg), TransformationMatrix::unit(), *color, cx)
+                    .ok();
+            }
         }
         if let Some(caret) = prepainted.caret {
             window.paint_quad(fill(caret, self.colors.caret));
@@ -2842,7 +2929,8 @@ impl Render for LatexEditor {
             tr_slide
         };
         let colors = PaintColors { selection: fade(palette.accent, 0.28), caret: palette.text, outline: palette.focus };
-        let primary_pass = RenderPass { scale, colors, interactive: true };
+        let text_blur_px = active_slide.map_or(0.0, |slide| text_motion_blur_px(slide.fraction) * scale);
+        let primary_pass = RenderPass { scale, colors, interactive: true, motion_blur_px: text_blur_px };
         let content = match self.mode {
             LatexViewMode::Source => self.render_source(&entity, &palette, fonts.mono.clone(), primary_pass),
             LatexViewMode::Visual => self.render_visual(&entity, &palette, fonts.clone(), primary_pass, cx),
@@ -2911,7 +2999,7 @@ impl Render for LatexEditor {
             .on_action(cx.listener(Self::save))
             .child(div().w_full().min_h_full().when(read_only, |this| this.opacity(0.75)).child(content));
         if let Some(slide) = active_slide {
-            let secondary_pass = RenderPass { scale, colors, interactive: false };
+            let secondary_pass = RenderPass { scale, colors, interactive: false, motion_blur_px: text_blur_px };
             let secondary_content = match slide.secondary_mode {
                 LatexViewMode::Source => self.render_source(&entity, &palette, fonts.mono.clone(), secondary_pass),
                 LatexViewMode::Visual => self.render_visual(&entity, &palette, fonts.clone(), secondary_pass, cx),
@@ -3042,6 +3130,7 @@ impl LatexEditor {
                 accept_fallback_input: false,
                 colors,
                 interactive: pass.interactive,
+                motion_blur_px: pass.motion_blur_px,
             };
             rows.push(
                 div()
@@ -3326,6 +3415,7 @@ impl LatexEditor {
                     accept_fallback_input,
                     colors,
                     interactive: pass.interactive,
+                    motion_blur_px: pass.motion_blur_px,
                 });
             }
             if let Some(author) = doc.author {
@@ -3381,6 +3471,7 @@ impl LatexEditor {
                         accept_fallback_input,
                         colors,
                         interactive: pass.interactive,
+                        motion_blur_px: pass.motion_blur_px,
                     };
                     let row = if let Some(num) = number {
                         div()
@@ -3438,6 +3529,7 @@ impl LatexEditor {
                         accept_fallback_input,
                         colors,
                         interactive: pass.interactive,
+                        motion_blur_px: pass.motion_blur_px,
                     };
                     pending_rows.push((line_start, line_end, 3., div().pb(r(14.)).child(elem).into_any_element()));
                 }
@@ -3494,6 +3586,7 @@ impl LatexEditor {
                             accept_fallback_input,
                             colors,
                             interactive: pass.interactive,
+                            motion_blur_px: pass.motion_blur_px,
                         });
                     }
                     pending_rows.push((line_start, line_end, 16., box_el.into_any_element()));
@@ -3529,6 +3622,7 @@ impl LatexEditor {
                         accept_fallback_input,
                         colors,
                         interactive: pass.interactive,
+                        motion_blur_px: pass.motion_blur_px,
                     };
                     pending_rows.push((
                         line_start,
@@ -3591,6 +3685,7 @@ impl LatexEditor {
                         accept_fallback_input,
                         colors,
                         interactive: pass.interactive,
+                        motion_blur_px: pass.motion_blur_px,
                     };
                     pending_rows.push((
                         line_start,
@@ -4069,6 +4164,7 @@ impl LatexEditor {
                 accept_fallback_input: true,
                 colors,
                 interactive: pass.interactive,
+                motion_blur_px: pass.motion_blur_px,
             };
             pending_rows.push((
                 fallback_line,
@@ -4110,9 +4206,9 @@ impl LatexEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        MODE_SLIDE_MID_BOOST, centered_scroll_for_span, edit_matches_block, gutter_blur_params, line_number_at,
-        prepare_inline_math_visual, select_row_for_line, should_commit_swipe, slide_ease, slide_pane_offsets,
-        visible_line_span_in_viewport,
+        MODE_SLIDE_MID_BOOST, TEXT_MAX_MOTION_BLUR_PX, centered_scroll_for_span, edit_matches_block,
+        gutter_blur_params, line_number_at, prepare_inline_math_visual, select_row_for_line, should_commit_swipe,
+        slide_ease, slide_pane_offsets, text_motion_blur_px, visible_line_span_in_viewport,
     };
 
     #[test]
@@ -4277,14 +4373,26 @@ mod tests {
     }
 
     #[test]
+    fn text_motion_blur_peaks_at_midpoint_and_is_zero_at_rest() {
+        assert!(text_motion_blur_px(0.0).abs() < 1e-5);
+        assert!(text_motion_blur_px(1.0).abs() < 1e-5);
+        assert!((text_motion_blur_px(0.5) - TEXT_MAX_MOTION_BLUR_PX).abs() < 1e-5);
+        for p in [0.1, 0.25, 0.4] {
+            assert!((text_motion_blur_px(p) - text_motion_blur_px(1.0 - p)).abs() < 1e-5);
+            assert!(text_motion_blur_px(p) > 0.0 && text_motion_blur_px(p) < TEXT_MAX_MOTION_BLUR_PX);
+        }
+    }
+
+    #[test]
     fn should_commit_swipe_checks_distance_velocity_and_reversal() {
         assert!(!should_commit_swipe(0.0, 800.0, 1000.0));
         assert!(!should_commit_swipe(50.0, 0.0, 1000.0));
-        assert!(!should_commit_swipe(100.0, 800.0, 0.0));
-        assert!(should_commit_swipe(180.0, 800.0, 0.0));
-        assert!(should_commit_swipe(120.0, 400.0, 0.0));
+        assert!(!should_commit_swipe(399.0, 800.0, 0.0));
+        assert!(should_commit_swipe(400.0, 800.0, 0.0));
+        assert!(!should_commit_swipe(599.0, 1200.0, 0.0));
+        assert!(should_commit_swipe(600.0, 1200.0, 0.0));
         assert!(should_commit_swipe(30.0, 800.0, 700.0));
         assert!(!should_commit_swipe(16.0, 800.0, 1200.0));
-        assert!(!should_commit_swipe(250.0, 800.0, -300.0));
+        assert!(!should_commit_swipe(500.0, 800.0, -300.0));
     }
 }
