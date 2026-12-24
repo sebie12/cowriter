@@ -1051,13 +1051,32 @@ impl LatexEditor {
     }
 
     pub fn command(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut LatexBufferState) -> bool) {
+        self.run_command(cx, true, change);
+    }
+
+    pub fn command_keeping_selection_menu(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut LatexBufferState) -> bool,
+    ) {
+        self.run_command(cx, false, change);
+    }
+
+    fn run_command(
+        &mut self,
+        cx: &mut Context<Self>,
+        clear_menu: bool,
+        change: impl FnOnce(&mut LatexBufferState) -> bool,
+    ) {
         let version = self.state.version;
         let highlights = self.state.highlights.clone();
         let active = self.state.active.clone();
         let changed = change(&mut self.state);
         if changed {
             self.editing_block = None;
-            self.clear_selection_menu(cx);
+            if clear_menu {
+                self.clear_selection_menu(cx);
+            }
             self.reveal = Some(Reveal::Cursor);
         }
         self.report(version, highlights, active, cx);

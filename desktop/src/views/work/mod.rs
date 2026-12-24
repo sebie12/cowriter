@@ -90,6 +90,7 @@ pub struct WorkState {
     project: Option<String>,
     latex: Option<LatexWorkState>,
     draft_selection_menu: Option<Point<Pixels>>,
+    selection_menu_hovered: bool,
     issues: Vec<ProofreadIssue>,
     status: ReviewStatus,
     error: Option<String>,
@@ -125,6 +126,7 @@ impl Default for WorkState {
             project: None,
             latex: None,
             draft_selection_menu: None,
+            selection_menu_hovered: false,
             issues: Vec::new(),
             status: ReviewStatus::Idle,
             error: None,
@@ -241,6 +243,7 @@ impl CowriterApp {
     }
 
     pub fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
+        self.work.selection_menu_hovered = false;
         if let Some(latex) = &mut self.work.latex {
             latex.selection_menu = None;
             if let Some(editor) = latex.editor.clone() {
@@ -537,6 +540,7 @@ impl CowriterApp {
                 self.focus_issue(Some(id.clone()), cx);
             }
             LatexEditorEvent::SelectionMenuChanged(pos) => {
+                self.work.selection_menu_hovered = false;
                 if let Some(latex) = &mut self.work.latex {
                     latex.selection_menu = *pos;
                 }
@@ -714,6 +718,7 @@ impl CowriterApp {
                 self.focus_issue(Some(id.clone()), cx);
             }
             DraftEvent::SelectionMenuChanged(pos) => {
+                self.work.selection_menu_hovered = false;
                 self.work.draft_selection_menu = *pos;
                 cx.notify();
             }
@@ -1529,43 +1534,113 @@ impl CowriterApp {
             selected_chars,
         };
         let specs = selection_actions::selection_actions(&ctx);
+        let format_row = self
+            .sidebar
+            .is_latex_project
+            .then(|| self.work.latex.as_ref().and_then(|l| l.editor.clone()))
+            .flatten()
+            .filter(|ed| {
+                let state = ed.read(cx);
+                state.is_tex && state.mode == LatexViewMode::Visual
+            })
+            .map(|ed| {
+                let active_fmt = ed.read(cx).state.active_visual_state();
+                let fmt_buttons: [LatexFormatButton; 9] = [
+                    ("Bold", "B", active_fmt.bold, |s| s.toggle_wrap("\\textbf{", "}")),
+                    ("Italic", "I", active_fmt.italic, |s| s.toggle_wrap("\\textit{", "}")),
+                    ("Underline", "U", active_fmt.underline, |s| s.toggle_wrap("\\underline{", "}")),
+                    ("Heading 1", "H1", active_fmt.heading_level == Some(1), |s| s.set_heading_level(1)),
+                    ("Heading 2", "H2", active_fmt.heading_level == Some(2), |s| s.set_heading_level(2)),
+                    ("Heading 3", "H3", active_fmt.heading_level == Some(3), |s| s.set_heading_level(3)),
+                    ("Bulleted list", "•", active_fmt.bullet_list, |s| s.insert_list("itemize")),
+                    ("Numbered list", "1.", active_fmt.ordered_list, |s| s.insert_list("enumerate")),
+                    ("Math", "∑", false, |s| s.toggle_wrap("$", "$")),
+                ];
+                div().flex().items_center().gap(r(2.)).children(fmt_buttons.into_iter().map(
+                    |(label, glyph, pressed, cmd)| {
+                        let ed = ed.clone();
+                        div()
+                            .id(SharedString::from(format!("sel-fmt-{label}")))
+                            .min_w(r(28.))
+                            .h(r(28.))
+                            .px(r(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(r(RADIUS_SM))
+                            .text_size(r(12.5))
+                            .text_color(if pressed { palette.text } else { palette.text_2 })
+                            .when(pressed, |this| this.bg(palette.active))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(if pressed { palette.active } else { palette.hover }).text_color(palette.text)
+                            })
+                            .focus_ring()
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                ed.update(cx, |e, cx| {
+                                    e.command_keeping_selection_menu(cx, cmd);
+                                    e.focus(window, cx);
+                                });
+                            }))
+                            .map(|this| match label {
+                                "Bold" | "Heading 1" | "Heading 2" | "Heading 3" => this.font_weight(FontWeight::BOLD),
+                                "Italic" => this.italic(),
+                                "Underline" => this.underline(),
+                                _ => this,
+                            })
+                            .tooltip(Tip::text(label).build())
+                            .child(glyph)
+                    },
+                ))
+            });
+        let actions_row = div().flex().items_center().gap(r(2.)).children(specs.into_iter().map(|spec| {
+            let id = spec.id;
+            let tip = spec.disabled_reason.unwrap_or(spec.description);
+            div()
+                .id(SharedString::from(format!("sel-action-{}", spec.label)))
+                .h(r(28.))
+                .px(r(9.))
+                .flex()
+                .items_center()
+                .gap(r(5.))
+                .rounded(r(RADIUS_SM))
+                .text_size(r(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if spec.enabled { palette.text } else { palette.text_3 })
+                .when(spec.enabled, |this| {
+                    this.cursor_pointer().hover(move |s| s.bg(palette.hover)).on_click(
+                        cx.listener(move |this, _, window, cx| this.dispatch_selection_action(id, window, cx)),
+                    )
+                })
+                .when(!spec.enabled, |this| this.opacity(0.55))
+                .tooltip(Tip::text(tip).build())
+                .child(icon(spec.icon).size(13.).color(if spec.enabled { palette.accent } else { palette.text_3 }))
+                .child(spec.label)
+        }));
         let bar = div()
             .id("selection-action-menu")
             .px(r(4.))
             .py(r(4.))
             .flex()
-            .items_center()
-            .gap(r(2.))
+            .flex_col()
+            .items_stretch()
+            .gap(r(4.))
             .rounded(r(RADIUS_MD))
             .border_1()
             .border_color(palette.dialog_border)
             .bg(palette.elevated)
             .shadow_md()
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(specs.into_iter().map(|spec| {
-                let id = spec.id;
-                let tip = spec.disabled_reason.unwrap_or(spec.description);
-                div()
-                    .id(SharedString::from(format!("sel-action-{}", spec.label)))
-                    .h(r(28.))
-                    .px(r(9.))
-                    .flex()
-                    .items_center()
-                    .gap(r(5.))
-                    .rounded(r(RADIUS_SM))
-                    .text_size(r(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if spec.enabled { palette.text } else { palette.text_3 })
-                    .when(spec.enabled, |this| {
-                        this.cursor_pointer().hover(move |s| s.bg(palette.hover)).on_click(
-                            cx.listener(move |this, _, window, cx| this.dispatch_selection_action(id, window, cx)),
-                        )
-                    })
-                    .when(!spec.enabled, |this| this.opacity(0.55))
-                    .tooltip(Tip::text(tip).build())
-                    .child(icon(spec.icon).size(13.).color(if spec.enabled { palette.accent } else { palette.text_3 }))
-                    .child(spec.label)
-            }));
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.work.selection_menu_hovered = true;
+                } else if this.work.selection_menu_hovered {
+                    this.work.selection_menu_hovered = false;
+                    this.close_selection_menu(cx);
+                }
+            }))
+            .when_some(format_row, |this, row| this.child(row).child(div().h(px(1.)).w_full().bg(palette.border_soft)))
+            .child(actions_row);
         deferred(
             anchored()
                 .position(pos)
@@ -1583,14 +1658,13 @@ impl CowriterApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let (mode, is_tex, words, dirty) = match editor {
+        let (mode, is_tex, words) = match editor {
             Some(e) => {
                 let ed = e.read(cx);
-                (ed.mode, ed.is_tex, ed.state.word_count(), ed.state.is_dirty())
+                (ed.mode, ed.is_tex, ed.state.word_count())
             }
-            None => (LatexViewMode::Source, false, 0, false),
+            None => (LatexViewMode::Source, false, 0),
         };
-        let rel = self.work.latex.as_ref().map(|l| l.relative_path.clone()).unwrap_or_default();
         let mode_btn = |id: &'static str, label: &'static str, target: LatexViewMode, enabled: bool| {
             let active = mode == target;
             let ed = editor.cloned();
@@ -1631,87 +1705,6 @@ impl CowriterApp {
             .bg(palette.sidebar)
             .child(mode_btn("latex-mode-source", "Source", LatexViewMode::Source, true))
             .child(mode_btn("latex-mode-visual", "Visual", LatexViewMode::Visual, is_tex));
-
-        let active_fmt = editor.map(|e| e.read(cx).state.active_visual_state()).unwrap_or_default();
-        let fmt_buttons: [LatexFormatButton; 9] = [
-            ("Bold", "B", active_fmt.bold, |s| s.toggle_wrap("\\textbf{", "}")),
-            ("Italic", "I", active_fmt.italic, |s| s.toggle_wrap("\\textit{", "}")),
-            ("Underline", "U", active_fmt.underline, |s| s.toggle_wrap("\\underline{", "}")),
-            ("Heading 1", "H1", active_fmt.heading_level == Some(1), |s| s.set_heading_level(1)),
-            ("Heading 2", "H2", active_fmt.heading_level == Some(2), |s| s.set_heading_level(2)),
-            ("Heading 3", "H3", active_fmt.heading_level == Some(3), |s| s.set_heading_level(3)),
-            ("Bulleted list", "•", active_fmt.bullet_list, |s| s.insert_list("itemize")),
-            ("Numbered list", "1.", active_fmt.ordered_list, |s| s.insert_list("enumerate")),
-            ("Math", "∑", false, |s| s.toggle_wrap("$", "$")),
-        ];
-        let formats = div().flex().gap(r(2.)).children(fmt_buttons.into_iter().map(|(label, glyph, pressed, cmd)| {
-            let ed = editor.cloned();
-            let enabled = ed.is_some() && is_tex;
-            div()
-                .id(SharedString::from(format!("latex-fmt-{label}")))
-                .min_w(r(28.))
-                .h(r(28.))
-                .px(r(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(r(6.))
-                .text_size(r(12.5))
-                .text_color(if !enabled {
-                    palette.text_3
-                } else if pressed {
-                    palette.text
-                } else {
-                    palette.text_2
-                })
-                .when(enabled && pressed, |this| this.bg(palette.active))
-                .when(!enabled, |this| this.opacity(0.45))
-                .when(enabled, |this| {
-                    this.cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if pressed { palette.active } else { palette.hover }).text_color(palette.text)
-                        })
-                        .focus_ring()
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            if let Some(ed) = &ed {
-                                ed.update(cx, |e, cx| {
-                                    e.command(cx, cmd);
-                                    e.focus(window, cx);
-                                });
-                            }
-                        }))
-                })
-                .map(|this| match label {
-                    "Bold" | "Heading 1" | "Heading 2" | "Heading 3" => this.font_weight(FontWeight::BOLD),
-                    "Italic" => this.italic(),
-                    "Underline" => this.underline(),
-                    _ => this,
-                })
-                .tooltip(Tip::text(label).build())
-                .child(glyph)
-        }));
-
-        let file_badge = (!rel.is_empty()).then(|| {
-            div()
-                .id("latex-file-badge")
-                .flex()
-                .items_center()
-                .gap(r(6.))
-                .px(r(8.))
-                .h(r(26.))
-                .rounded(r(RADIUS_SM))
-                .bg(palette.sidebar)
-                .border_1()
-                .border_color(palette.border_soft)
-                .font_family(mono_font(cx))
-                .text_size(r(11.))
-                .text_color(palette.text_2)
-                .cursor_pointer()
-                .tooltip(Tip::text("Save now (Ctrl+S)").build())
-                .on_click(cx.listener(|this, _, _, cx| this.flush_latex_save(cx)))
-                .child(div().max_w(r(180.)).truncate().child(rel))
-                .when(dirty, |this| this.child(div().size(r(7.)).rounded_full().bg(palette.status_warning)))
-        });
 
         let reviewing = self.work.status == ReviewStatus::Reviewing;
         let checking = self.work.sources_status == ReviewStatus::Reviewing;
@@ -1780,8 +1773,6 @@ impl CowriterApp {
             .border_b_1()
             .border_color(palette.border_soft)
             .child(mode_toggle)
-            .children(file_badge)
-            .child(formats)
             .child(
                 div()
                     .text_size(r(11.))
