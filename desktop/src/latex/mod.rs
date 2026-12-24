@@ -3,6 +3,7 @@ pub mod buffer;
 pub mod parser;
 pub mod pgfplots;
 pub mod prose;
+pub mod sections;
 pub mod selection_actions;
 pub mod syntax;
 

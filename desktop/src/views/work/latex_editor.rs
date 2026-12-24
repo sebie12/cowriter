@@ -19,7 +19,8 @@ use gpui_kit::{
 use crate::api::IssueType;
 use crate::latex::buffer::{LatexBufferState, LatexViewMode};
 use crate::latex::parser::{
-    InlineMathSpan, VisualBlock, VisualDoc, VisualMarks, VisualReferenceKind, VisualText, parse_visual,
+    InlineMathSpan, VisualBlock, VisualDoc, VisualMarks, VisualReferenceKind, VisualReferenceSpan, VisualText,
+    parse_visual,
 };
 use crate::latex::syntax::{SyntaxToken, TokenKind, tokenize_lines};
 use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_MD, RADIUS_SM, mono_font, visual_serif_font};
@@ -142,6 +143,7 @@ pub enum LatexEditorEvent {
     SelectionMenuChanged(Option<Point<Pixels>>),
     OpenFile(String),
     ReferenceClicked(VisualReferenceKind),
+    RefEditRequested { source_range: Range<usize>, current_label: String, position: Point<Pixels> },
     ModeChanged,
 }
 
@@ -1050,6 +1052,46 @@ impl LatexEditor {
         cx.notify();
     }
 
+    pub fn insert_or_replace_ref(
+        &mut self,
+        label_insert: Option<(usize, String)>,
+        mut target: Range<usize>,
+        replace: bool,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let version = self.state.version;
+        let highlights = self.state.highlights.clone();
+        let active = self.state.active.clone();
+        if let Some((raw_offset, insertion)) = label_insert {
+            let offset = self.state.text.floor_char_boundary(raw_offset.min(self.state.text.len()));
+            if self.state.replace_range(offset..offset, &insertion) {
+                let delta = insertion.len();
+                if offset <= target.start {
+                    target.start += delta;
+                    target.end += delta;
+                } else if offset <= target.end {
+                    target.end += delta;
+                }
+            }
+        }
+        let max_len = self.state.text.len();
+        let clamped_start = self.state.text.floor_char_boundary(target.start.min(max_len));
+        let clamped_end = self.state.text.floor_char_boundary(target.end.min(max_len)).max(clamped_start);
+        if replace {
+            let replacement = format!("\\ref{{{label}}}");
+            self.state.replace_range(clamped_start..clamped_end, &replacement);
+        } else {
+            let insertion = crate::latex::sections::format_aside_ref(&self.state.text, clamped_end, label);
+            self.state.replace_range(clamped_end..clamped_end, &insertion);
+        }
+        self.editing_block = None;
+        self.clear_selection_menu(cx);
+        self.reveal = Some(Reveal::Cursor);
+        self.report(version, highlights, active, cx);
+        cx.notify();
+    }
+
     pub fn command(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut LatexBufferState) -> bool) {
         self.run_command(cx, true, change);
     }
@@ -1202,7 +1244,7 @@ impl LatexEditor {
         None
     }
 
-    fn visual_reference_at(&self, position: Point<Pixels>) -> Option<VisualReferenceKind> {
+    fn visual_reference_span_at(&self, position: Point<Pixels>) -> Option<(VisualReferenceSpan, Bounds<Pixels>)> {
         if self.mode != LatexViewMode::Visual {
             return None;
         }
@@ -1214,12 +1256,18 @@ impl LatexEditor {
                 continue;
             };
             for span in &visual.references {
-                if layout.rects_display(span.display_range.clone()).iter().any(|rect| rect.contains(&position)) {
-                    return Some(span.kind.clone());
+                if let Some(rect) =
+                    layout.rects_display(span.display_range.clone()).into_iter().find(|rect| rect.contains(&position))
+                {
+                    return Some((span.clone(), rect));
                 }
             }
         }
         None
+    }
+
+    fn visual_reference_at(&self, position: Point<Pixels>) -> Option<VisualReferenceKind> {
+        self.visual_reference_span_at(position).map(|(span, _)| span.kind)
     }
 
     fn scroll_into_view(&self, caret: Bounds<Pixels>, center: bool, window: &Window) -> bool {
@@ -1327,6 +1375,24 @@ impl LatexEditor {
             self.selecting = false;
             self.hovering_reference = false;
             cx.emit(LatexEditorEvent::ReferenceClicked(reference));
+            cx.notify();
+            return;
+        }
+        if self.mode == LatexViewMode::Visual
+            && event.click_count == 1
+            && !self.state.read_only
+            && !event.modifiers.shift
+            && !(event.modifiers.control || event.modifiers.platform)
+            && let Some((span, rect)) = self.visual_reference_span_at(event.position)
+            && let VisualReferenceKind::Ref { label } = span.kind
+        {
+            self.selecting = false;
+            self.selection_menu_open = true;
+            cx.emit(LatexEditorEvent::RefEditRequested {
+                source_range: span.source_range,
+                current_label: label,
+                position: point(rect.origin.x, rect.origin.y - px(6.)),
+            });
             cx.notify();
             return;
         }

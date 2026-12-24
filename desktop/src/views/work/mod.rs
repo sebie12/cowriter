@@ -6,15 +6,17 @@
 pub mod editor;
 pub mod latex_editor;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, anchored, deferred, div, px,
+    Anchor, AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, anchored, canvas, deferred, div, point, px,
 };
 use serde_json::Value;
 
@@ -25,6 +27,7 @@ use crate::draft::text::DraftText;
 use crate::draft::{ContainerKind, EditorState, Marks};
 use crate::latex::buffer::{LatexHighlight, LatexViewMode};
 use crate::latex::prose as latex_prose;
+use crate::latex::sections::{self, SectionNode, SubmenuSide};
 use crate::latex::selection_actions::{self, SelectionActionContext, SelectionActionId};
 use crate::theme::{Palette, PaletteExt, RADIUS_CONTROL, RADIUS_MD, RADIUS_SM, mono_font};
 use crate::ui::FocusRing as _;
@@ -39,6 +42,101 @@ type FormatButton = (&'static str, &'static str, bool, fn(&mut EditorState) -> b
 type LatexFormatButton = (&'static str, &'static str, bool, fn(&mut crate::latex::LatexBufferState) -> bool);
 
 const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(800);
+const SECTION_SUBMENU_W: f32 = 240.0;
+const SECTION_SUBMENU_MAX_H: f32 = 320.0;
+const SECTION_SUBMENU_GAP: f32 = 6.0;
+const SECTION_SUBMENU_MARGIN: f32 = 12.0;
+
+struct SectionLevelSpec<'a> {
+    level_idx: usize,
+    nodes: &'a [SectionNode],
+    active_child: Option<usize>,
+    next_side: SubmenuSide,
+    current_ref_label: Option<&'a str>,
+    pos: Point<Pixels>,
+    anchor_top_left: bool,
+    slide_side: SubmenuSide,
+}
+
+#[derive(Clone)]
+enum SectionMenuMode {
+    InsertAside,
+    ReplaceRef { source_range: Range<usize>, current_label: String, anchor: Point<Pixels> },
+}
+
+struct SectionPickerState {
+    mode: SectionMenuMode,
+    roots: Vec<SectionNode>,
+    level1_open: bool,
+    level1_side: SubmenuSide,
+    level1_trigger_y: f32,
+    level1_anchor: Option<Point<Pixels>>,
+    hovered_l1: Option<usize>,
+    level2_side: SubmenuSide,
+    level2_trigger_y: f32,
+    level2_anchor: Option<Point<Pixels>>,
+    hovered_l2: Option<usize>,
+    level3_side: SubmenuSide,
+    level3_trigger_y: f32,
+    level3_anchor: Option<Point<Pixels>>,
+}
+
+impl SectionPickerState {
+    fn new(mode: SectionMenuMode, roots: Vec<SectionNode>, level1_open: bool) -> Self {
+        Self {
+            mode,
+            roots,
+            level1_open,
+            level1_side: SubmenuSide::Left,
+            level1_trigger_y: 0.0,
+            level1_anchor: None,
+            hovered_l1: None,
+            level2_side: SubmenuSide::Left,
+            level2_trigger_y: 0.0,
+            level2_anchor: None,
+            hovered_l2: None,
+            level3_side: SubmenuSide::Left,
+            level3_trigger_y: 0.0,
+            level3_anchor: None,
+        }
+    }
+}
+
+fn bounds_probe(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> AnyElement {
+    canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| ()).absolute().inset_0().into_any_element()
+}
+
+fn point_in_padded_bounds(pos: Point<Pixels>, bounds: Bounds<Pixels>, pad: f32) -> bool {
+    let x = f32::from(pos.x);
+    let y = f32::from(pos.y);
+    x >= f32::from(bounds.left()) - pad
+        && x <= f32::from(bounds.right()) + pad
+        && y >= f32::from(bounds.top()) - pad
+        && y <= f32::from(bounds.bottom()) + pad
+}
+
+fn point_in_menu_bridge(pos: Point<Pixels>, a: Bounds<Pixels>, b: Bounds<Pixels>, gap: f32) -> bool {
+    let x = f32::from(pos.x);
+    let y = f32::from(pos.y);
+    let top = f32::from(a.top()).min(f32::from(b.top())) - 2.0;
+    let bottom = f32::from(a.bottom()).max(f32::from(b.bottom())) + 2.0;
+    if y < top || y > bottom {
+        return false;
+    }
+    let left_gap_ok = f32::from(a.left()) >= f32::from(b.right()) - 2.0
+        && f32::from(a.left()) - f32::from(b.right()) <= gap + 6.0
+        && x >= f32::from(b.right()) - 2.0
+        && x <= f32::from(a.left()) + 2.0;
+    let right_gap_ok = f32::from(b.left()) >= f32::from(a.right()) - 2.0
+        && f32::from(b.left()) - f32::from(a.right()) <= gap + 6.0
+        && x >= f32::from(a.right()) - 2.0
+        && x <= f32::from(b.left()) + 2.0;
+    left_gap_ok || right_gap_ok
+}
+
+fn estimate_submenu_height(count: usize) -> f32 {
+    if count == 0 { 44.0 } else { (count as f32 * 30.0 + 10.0).min(SECTION_SUBMENU_MAX_H) }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewStatus {
@@ -91,6 +189,9 @@ pub struct WorkState {
     latex: Option<LatexWorkState>,
     draft_selection_menu: Option<Point<Pixels>>,
     selection_menu_hovered: bool,
+    section_picker: Option<SectionPickerState>,
+    popup_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    section_level_bounds: [Rc<Cell<Option<Bounds<Pixels>>>>; 3],
     issues: Vec<ProofreadIssue>,
     status: ReviewStatus,
     error: Option<String>,
@@ -127,6 +228,9 @@ impl Default for WorkState {
             latex: None,
             draft_selection_menu: None,
             selection_menu_hovered: false,
+            section_picker: None,
+            popup_bounds: Rc::new(Cell::new(None)),
+            section_level_bounds: [Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None))],
             issues: Vec::new(),
             status: ReviewStatus::Idle,
             error: None,
@@ -236,14 +340,23 @@ impl CowriterApp {
 
     pub fn work_has_selection_menu(&self) -> bool {
         if self.sidebar.is_latex_project {
-            self.work.latex.as_ref().is_some_and(|l| l.selection_menu.is_some())
+            self.work.latex.as_ref().is_some_and(|l| l.selection_menu.is_some()) || self.work.section_picker.is_some()
         } else {
             self.work.draft_selection_menu.is_some()
         }
     }
 
+    fn clear_section_bounds(&self) {
+        for slot in &self.work.section_level_bounds {
+            slot.set(None);
+        }
+    }
+
     pub fn close_selection_menu(&mut self, cx: &mut Context<Self>) {
         self.work.selection_menu_hovered = false;
+        self.work.section_picker = None;
+        self.work.popup_bounds.set(None);
+        self.clear_section_bounds();
         if let Some(latex) = &mut self.work.latex {
             latex.selection_menu = None;
             if let Some(editor) = latex.editor.clone() {
@@ -541,9 +654,28 @@ impl CowriterApp {
             }
             LatexEditorEvent::SelectionMenuChanged(pos) => {
                 self.work.selection_menu_hovered = false;
+                self.work.section_picker = None;
+                self.work.popup_bounds.set(None);
+                self.clear_section_bounds();
                 if let Some(latex) = &mut self.work.latex {
                     latex.selection_menu = *pos;
                 }
+                cx.notify();
+            }
+            LatexEditorEvent::RefEditRequested { source_range, current_label, position } => {
+                self.work.selection_menu_hovered = false;
+                self.work.popup_bounds.set(None);
+                self.clear_section_bounds();
+                if let Some(latex) = &mut self.work.latex {
+                    latex.selection_menu = None;
+                }
+                let roots = self.load_project_sections(cx);
+                let mode = SectionMenuMode::ReplaceRef {
+                    source_range: source_range.clone(),
+                    current_label: current_label.clone(),
+                    anchor: *position,
+                };
+                self.work.section_picker = Some(SectionPickerState::new(mode, roots, true));
                 cx.notify();
             }
             LatexEditorEvent::OpenFile(rel) => {
@@ -719,6 +851,9 @@ impl CowriterApp {
             }
             DraftEvent::SelectionMenuChanged(pos) => {
                 self.work.selection_menu_hovered = false;
+                self.work.section_picker = None;
+                self.work.popup_bounds.set(None);
+                self.clear_section_bounds();
                 self.work.draft_selection_menu = *pos;
                 cx.notify();
             }
@@ -1489,9 +1624,11 @@ impl CowriterApp {
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .on_mouse_move(cx.listener(Self::on_work_mouse_move))
                 .child(div().flex_1().min_w_0().flex().flex_col().child(toolbar).child(body))
                 .child(self.render_feedback(open_issues, &palette, cx))
                 .when_some(menu, |this, (pt, chars)| this.child(self.render_selection_menu(pt, chars, &palette, cx)))
+                .children(self.render_section_submenus(&palette, window, cx))
                 .into_any_element();
         }
         let Some(editor) = self.work_editor(window, cx) else { return div().into_any_element() };
@@ -1505,6 +1642,7 @@ impl CowriterApp {
             .flex_1()
             .min_h_0()
             .flex()
+            .on_mouse_move(cx.listener(Self::on_work_mouse_move))
             .child(
                 div()
                     .flex_1()
@@ -1517,6 +1655,500 @@ impl CowriterApp {
             .child(self.render_feedback(open_issues, &palette, cx))
             .when_some(menu, |this, (pt, chars)| this.child(self.render_selection_menu(pt, chars, &palette, cx)))
             .into_any_element()
+    }
+
+    fn load_project_sections(&self, cx: &App) -> Vec<SectionNode> {
+        let Some(latex) = self.work.latex.as_ref() else {
+            return Vec::new();
+        };
+        let active_text = latex.editor.as_ref().map(|e| e.read(cx).state.text.clone());
+        let active = active_text.as_deref().map(|t| (latex.relative_path.as_str(), t));
+        sections::collect_project_sections(&latex.root_path, active)
+    }
+
+    fn is_aiming_at_open_child(&self, cursor: Point<Pixels>, parent_level: usize) -> bool {
+        let Some(picker) = self.work.section_picker.as_ref() else {
+            return false;
+        };
+        let (is_open, anchor, bounds_opt, side) = match parent_level {
+            0 => {
+                (picker.level1_open, picker.level1_anchor, self.work.section_level_bounds[0].get(), picker.level1_side)
+            }
+            1 => (
+                picker.hovered_l1.is_some(),
+                picker.level2_anchor,
+                self.work.section_level_bounds[1].get(),
+                picker.level2_side,
+            ),
+            2 => (
+                picker.hovered_l2.is_some(),
+                picker.level3_anchor,
+                self.work.section_level_bounds[2].get(),
+                picker.level3_side,
+            ),
+            _ => return false,
+        };
+        if !is_open {
+            return false;
+        }
+        let (Some(anchor), Some(b)) = (anchor, bounds_opt) else {
+            return false;
+        };
+        sections::is_in_aim_corridor(
+            (f32::from(cursor.x), f32::from(cursor.y)),
+            (f32::from(anchor.x), f32::from(anchor.y)),
+            f32::from(b.left()),
+            f32::from(b.top()),
+            f32::from(b.right()),
+            f32::from(b.bottom()),
+            side,
+        )
+    }
+
+    fn on_work_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.work_has_selection_menu() {
+            return;
+        }
+        let pos = event.position;
+        let popup_b = self.work.popup_bounds.get();
+        let l1_b = self
+            .work
+            .section_picker
+            .as_ref()
+            .filter(|p| p.level1_open)
+            .and_then(|_| self.work.section_level_bounds[0].get());
+        let l2_b = self
+            .work
+            .section_picker
+            .as_ref()
+            .filter(|p| p.hovered_l1.is_some())
+            .and_then(|_| self.work.section_level_bounds[1].get());
+        let l3_b = self
+            .work
+            .section_picker
+            .as_ref()
+            .filter(|p| p.hovered_l2.is_some())
+            .and_then(|_| self.work.section_level_bounds[2].get());
+        let in_any_menu = popup_b.is_some_and(|b| point_in_padded_bounds(pos, b, 2.0))
+            || l1_b.is_some_and(|b| point_in_padded_bounds(pos, b, 2.0))
+            || l2_b.is_some_and(|b| point_in_padded_bounds(pos, b, 2.0))
+            || l3_b.is_some_and(|b| point_in_padded_bounds(pos, b, 2.0));
+        if in_any_menu {
+            self.work.selection_menu_hovered = true;
+            return;
+        }
+        if !self.work.selection_menu_hovered {
+            return;
+        }
+        let in_bridge = matches!(
+            (popup_b, l1_b),
+            (Some(a), Some(b)) if point_in_menu_bridge(pos, a, b, SECTION_SUBMENU_GAP)
+        ) || matches!(
+            (l1_b, l2_b),
+            (Some(a), Some(b)) if point_in_menu_bridge(pos, a, b, SECTION_SUBMENU_GAP)
+        ) || matches!(
+            (l2_b, l3_b),
+            (Some(a), Some(b)) if point_in_menu_bridge(pos, a, b, SECTION_SUBMENU_GAP)
+        );
+        if in_bridge
+            || self.is_aiming_at_open_child(pos, 0)
+            || self.is_aiming_at_open_child(pos, 1)
+            || self.is_aiming_at_open_child(pos, 2)
+        {
+            return;
+        }
+        self.close_selection_menu(cx);
+    }
+
+    fn apply_section_reference(&mut self, node: SectionNode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((root_path, active_rel, ed)) = self
+            .work
+            .latex
+            .as_ref()
+            .and_then(|l| l.editor.clone().map(|ed| (l.root_path.clone(), l.relative_path.clone(), ed)))
+        else {
+            self.close_selection_menu(cx);
+            return;
+        };
+        let mode = self.work.section_picker.as_ref().map(|p| p.mode.clone()).unwrap_or(SectionMenuMode::InsertAside);
+        let (label, same_file_label_insert) = if let Some(existing_label) = node.label {
+            (existing_label, None)
+        } else {
+            let active_text = ed.read(cx).state.text.clone();
+            let existing = sections::collect_all_labels(&root_path, Some((&active_rel, &active_text)));
+            let new_label = sections::slugify_label(node.level, &node.title, &existing);
+            let insertion = sections::label_insertion_text(&new_label);
+            if node.relative_path == active_rel {
+                (new_label, Some((node.heading_end_offset, insertion)))
+            } else {
+                let Ok(mut src) = crate::project_fs::read_project_file(&root_path, &node.relative_path) else {
+                    self.close_selection_menu(cx);
+                    return;
+                };
+                let at = src.floor_char_boundary(node.heading_end_offset.min(src.len()));
+                src.insert_str(at, &insertion);
+                if crate::project_fs::write_project_file(&root_path, &node.relative_path, &src).is_err() {
+                    self.close_selection_menu(cx);
+                    return;
+                }
+                (new_label, None)
+            }
+        };
+        match mode {
+            SectionMenuMode::InsertAside => {
+                let (sel_start, sel_end) = ed.read(cx).state.selection();
+                ed.update(cx, |e, cx| {
+                    e.insert_or_replace_ref(same_file_label_insert, sel_start..sel_end, false, &label, cx);
+                    e.focus(window, cx);
+                });
+            }
+            SectionMenuMode::ReplaceRef { source_range, .. } => {
+                ed.update(cx, |e, cx| {
+                    e.insert_or_replace_ref(same_file_label_insert, source_range, true, &label, cx);
+                    e.focus(window, cx);
+                });
+            }
+        }
+        self.close_selection_menu(cx);
+    }
+
+    fn render_section_level(
+        &self,
+        spec: SectionLevelSpec<'_>,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let SectionLevelSpec {
+            level_idx,
+            nodes,
+            active_child,
+            next_side,
+            current_ref_label,
+            pos,
+            anchor_top_left,
+            slide_side,
+        } = spec;
+        let palette = *palette;
+        let rows: Vec<AnyElement> = if nodes.is_empty() {
+            vec![
+                div()
+                    .px(r(10.))
+                    .py(r(8.))
+                    .text_size(r(12.))
+                    .text_color(palette.text_3)
+                    .child("No sections found")
+                    .into_any_element(),
+            ]
+        } else {
+            nodes
+                .iter()
+                .enumerate()
+                .map(|(idx, node)| {
+                    let has_children = !node.children.is_empty() && level_idx < 2;
+                    let is_expanded = active_child == Some(idx);
+                    let is_exact_ref = current_ref_label.is_some() && node.label.as_deref() == current_ref_label;
+                    let contains_ref =
+                        !is_exact_ref && current_ref_label.is_some_and(|lbl| sections::node_contains_label(node, lbl));
+                    let node_for_click = node.clone();
+                    let node_for_arrow = node.clone();
+                    let chevron = if next_side == SubmenuSide::Left { "‹" } else { "›" };
+                    let num = node.number.clone();
+                    let title = node.title.clone();
+                    let main_btn = div()
+                        .id(SharedString::from(format!("sec-ref-l{level_idx}-{idx}")))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px(r(8.))
+                        .flex()
+                        .items_center()
+                        .gap(r(6.))
+                        .cursor_pointer()
+                        .rounded(r(RADIUS_SM))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_section_reference(node_for_click.clone(), window, cx);
+                        }))
+                        .when_some(num, |this, n| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .font_family(mono_font(cx))
+                                    .text_size(r(10.5))
+                                    .text_color(palette.text_3)
+                                    .child(n),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(r(12.))
+                                .font_weight(if is_exact_ref { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(if is_exact_ref { palette.accent } else { palette.text })
+                                .child(title),
+                        )
+                        .when(is_exact_ref || contains_ref, |this| {
+                            this.child(div().flex_none().size(r(6.)).rounded_full().bg(if is_exact_ref {
+                                palette.accent
+                            } else {
+                                fade(palette.accent, 0.45)
+                            }))
+                        });
+                    div()
+                        .w_full()
+                        .h(r(30.))
+                        .flex()
+                        .items_center()
+                        .rounded(r(RADIUS_SM))
+                        .when(is_expanded || is_exact_ref, |this| this.bg(fade(palette.active, 0.7)))
+                        .hover(move |s| s.bg(palette.hover))
+                        .child(main_btn)
+                        .when(has_children, |this| {
+                            let child_count = node.children.len();
+                            this.child(
+                                div()
+                                    .id(SharedString::from(format!("sec-ref-end-l{level_idx}-{idx}")))
+                                    .w(r(26.))
+                                    .h_full()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(r(RADIUS_SM))
+                                    .text_size(r(13.))
+                                    .text_color(if is_expanded { palette.text } else { palette.text_3 })
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(palette.active).text_color(palette.text))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.apply_section_reference(node_for_arrow.clone(), window, cx);
+                                    }))
+                                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                                        if !*hovered {
+                                            return;
+                                        }
+                                        let cursor = window.mouse_position();
+                                        if this.is_aiming_at_open_child(cursor, level_idx + 1) {
+                                            return;
+                                        }
+                                        let parent_b = this.work.section_level_bounds[level_idx].get();
+                                        let vw = f32::from(window.viewport_size().width);
+                                        let vh = f32::from(window.viewport_size().height);
+                                        let child_h = estimate_submenu_height(child_count);
+                                        let Some(picker) = this.work.section_picker.as_mut() else {
+                                            return;
+                                        };
+                                        let current_side = match level_idx {
+                                            0 => picker.level1_side,
+                                            _ => picker.level2_side,
+                                        };
+                                        let child_side = if let Some(b) = parent_b {
+                                            sections::choose_submenu_side(
+                                                f32::from(b.left()),
+                                                f32::from(b.right()),
+                                                SECTION_SUBMENU_W,
+                                                SECTION_SUBMENU_GAP,
+                                                vw,
+                                                SECTION_SUBMENU_MARGIN,
+                                                current_side == SubmenuSide::Left,
+                                            )
+                                        } else {
+                                            current_side
+                                        };
+                                        let trigger_y = parent_b
+                                            .map(|b| {
+                                                let raw = f32::from(b.top()) + 5.0 + idx as f32 * 30.0;
+                                                raw.clamp(
+                                                    SECTION_SUBMENU_MARGIN,
+                                                    (vh - SECTION_SUBMENU_MARGIN - child_h).max(SECTION_SUBMENU_MARGIN),
+                                                )
+                                            })
+                                            .unwrap_or_else(|| f32::from(cursor.y));
+                                        if level_idx == 0 {
+                                            picker.hovered_l1 = Some(idx);
+                                            picker.level2_side = child_side;
+                                            picker.level2_trigger_y = trigger_y;
+                                            picker.level2_anchor = Some(cursor);
+                                            picker.hovered_l2 = None;
+                                            picker.level3_anchor = None;
+                                            this.work.section_level_bounds[1].set(None);
+                                            this.work.section_level_bounds[2].set(None);
+                                        } else {
+                                            picker.hovered_l2 = Some(idx);
+                                            picker.level3_side = child_side;
+                                            picker.level3_trigger_y = trigger_y;
+                                            picker.level3_anchor = Some(cursor);
+                                            this.work.section_level_bounds[2].set(None);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(chevron),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let card = div()
+            .id(SharedString::from(format!("section-submenu-l{level_idx}")))
+            .relative()
+            .w(r(SECTION_SUBMENU_W))
+            .max_h(r(SECTION_SUBMENU_MAX_H))
+            .overflow_y_scroll()
+            .p(r(4.))
+            .flex()
+            .flex_col()
+            .gap(r(1.))
+            .rounded(r(RADIUS_MD))
+            .border_1()
+            .border_color(palette.dialog_border)
+            .bg(palette.elevated)
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(bounds_probe(self.work.section_level_bounds[level_idx].clone()))
+            .children(rows);
+        let dx = if slide_side == SubmenuSide::Left { 10.0 } else { -10.0 };
+        let anchor = if anchor_top_left { Anchor::TopLeft } else { Anchor::BottomLeft };
+        deferred(anchored().position(pos).anchor(anchor).snap_to_window_with_margin(px(SECTION_SUBMENU_MARGIN)).child(
+            crate::motion::slide_in(
+                SharedString::from(format!("section-submenu-in-l{level_idx}")),
+                card,
+                120,
+                crate::motion::EASE_OUT_QUICK,
+                dx,
+                0.0,
+            ),
+        ))
+        .into_any_element()
+    }
+
+    fn render_section_submenus(&self, palette: &Palette, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(picker) = self.work.section_picker.as_ref() else {
+            return Vec::new();
+        };
+        if !picker.level1_open {
+            return Vec::new();
+        }
+        let current_ref_label = match &picker.mode {
+            SectionMenuMode::InsertAside => None,
+            SectionMenuMode::ReplaceRef { current_label, .. } => Some(current_label.as_str()),
+        };
+        let vw = f32::from(window.viewport_size().width);
+        let vh = f32::from(window.viewport_size().height);
+        let mut out = Vec::new();
+
+        let (l1_pos, l1_top_left) = match &picker.mode {
+            SectionMenuMode::ReplaceRef { anchor, .. } => (*anchor, false),
+            SectionMenuMode::InsertAside => {
+                let l1_h = estimate_submenu_height(picker.roots.len());
+                let (x, y) = if let Some(b) = self.work.popup_bounds.get() {
+                    sections::submenu_origin(
+                        f32::from(b.left()),
+                        f32::from(b.right()),
+                        picker.level1_trigger_y,
+                        SECTION_SUBMENU_W,
+                        l1_h,
+                        SECTION_SUBMENU_GAP,
+                        vw,
+                        vh,
+                        SECTION_SUBMENU_MARGIN,
+                        picker.level1_side,
+                    )
+                } else {
+                    (SECTION_SUBMENU_MARGIN, picker.level1_trigger_y)
+                };
+                (point(px(x), px(y)), true)
+            }
+        };
+        out.push(self.render_section_level(
+            SectionLevelSpec {
+                level_idx: 0,
+                nodes: &picker.roots,
+                active_child: picker.hovered_l1,
+                next_side: picker.level2_side,
+                current_ref_label,
+                pos: l1_pos,
+                anchor_top_left: l1_top_left,
+                slide_side: picker.level1_side,
+            },
+            palette,
+            cx,
+        ));
+
+        if let Some(i1) = picker.hovered_l1
+            && let Some(ch) = picker.roots.get(i1)
+            && !ch.children.is_empty()
+        {
+            let l2_h = estimate_submenu_height(ch.children.len());
+            let (x2, y2) = if let Some(b1) = self.work.section_level_bounds[0].get() {
+                sections::submenu_origin(
+                    f32::from(b1.left()),
+                    f32::from(b1.right()),
+                    picker.level2_trigger_y,
+                    SECTION_SUBMENU_W,
+                    l2_h,
+                    SECTION_SUBMENU_GAP,
+                    vw,
+                    vh,
+                    SECTION_SUBMENU_MARGIN,
+                    picker.level2_side,
+                )
+            } else {
+                (f32::from(l1_pos.x), picker.level2_trigger_y)
+            };
+            out.push(self.render_section_level(
+                SectionLevelSpec {
+                    level_idx: 1,
+                    nodes: &ch.children,
+                    active_child: picker.hovered_l2,
+                    next_side: picker.level3_side,
+                    current_ref_label,
+                    pos: point(px(x2), px(y2)),
+                    anchor_top_left: true,
+                    slide_side: picker.level2_side,
+                },
+                palette,
+                cx,
+            ));
+
+            if let Some(i2) = picker.hovered_l2
+                && let Some(sec) = ch.children.get(i2)
+                && !sec.children.is_empty()
+            {
+                let l3_h = estimate_submenu_height(sec.children.len());
+                let (x3, y3) = if let Some(b2) = self.work.section_level_bounds[1].get() {
+                    sections::submenu_origin(
+                        f32::from(b2.left()),
+                        f32::from(b2.right()),
+                        picker.level3_trigger_y,
+                        SECTION_SUBMENU_W,
+                        l3_h,
+                        SECTION_SUBMENU_GAP,
+                        vw,
+                        vh,
+                        SECTION_SUBMENU_MARGIN,
+                        picker.level3_side,
+                    )
+                } else {
+                    (x2, picker.level3_trigger_y)
+                };
+                out.push(self.render_section_level(
+                    SectionLevelSpec {
+                        level_idx: 2,
+                        nodes: &sec.children,
+                        active_child: None,
+                        next_side: picker.level3_side,
+                        current_ref_label,
+                        pos: point(px(x3), px(y3)),
+                        anchor_top_left: true,
+                        slide_side: picker.level3_side,
+                    },
+                    palette,
+                    cx,
+                ));
+            }
+        }
+        out
     }
 
     fn render_selection_menu(
@@ -1534,6 +2166,7 @@ impl CowriterApp {
             selected_chars,
         };
         let specs = selection_actions::selection_actions(&ctx);
+        let section_open = self.work.section_picker.as_ref().is_some_and(|p| p.level1_open);
         let format_row = self
             .sidebar
             .is_latex_project
@@ -1556,8 +2189,11 @@ impl CowriterApp {
                     ("Numbered list", "1.", active_fmt.ordered_list, |s| s.insert_list("enumerate")),
                     ("Math", "∑", false, |s| s.toggle_wrap("$", "$")),
                 ];
-                div().flex().items_center().gap(r(2.)).children(fmt_buttons.into_iter().map(
-                    |(label, glyph, pressed, cmd)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(r(2.))
+                    .children(fmt_buttons.into_iter().map(|(label, glyph, pressed, cmd)| {
                         let ed = ed.clone();
                         div()
                             .id(SharedString::from(format!("sel-fmt-{label}")))
@@ -1590,8 +2226,72 @@ impl CowriterApp {
                             })
                             .tooltip(Tip::text(label).build())
                             .child(glyph)
-                    },
-                ))
+                    }))
+                    .child(div().w(px(1.)).h(r(16.)).mx(r(2.)).bg(palette.border_soft))
+                    .child(
+                        div()
+                            .id("sel-fmt-ref-section")
+                            .min_w(r(28.))
+                            .h(r(28.))
+                            .px(r(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(r(RADIUS_SM))
+                            .text_size(r(13.))
+                            .text_color(if section_open { palette.text } else { palette.text_2 })
+                            .when(section_open, |this| this.bg(palette.active))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(if section_open { palette.active } else { palette.hover }).text_color(palette.text)
+                            })
+                            .tooltip(Tip::text("Reference section").build())
+                            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                                if !*hovered {
+                                    return;
+                                }
+                                this.work.selection_menu_hovered = true;
+                                let cursor = window.mouse_position();
+                                let popup_b = this.work.popup_bounds.get();
+                                let vw = f32::from(window.viewport_size().width);
+                                let vh = f32::from(window.viewport_size().height);
+                                if this.work.section_picker.is_none() {
+                                    let roots = this.load_project_sections(cx);
+                                    this.work.section_picker =
+                                        Some(SectionPickerState::new(SectionMenuMode::InsertAside, roots, false));
+                                }
+                                let Some(picker) = this.work.section_picker.as_mut() else {
+                                    return;
+                                };
+                                let side = if let Some(b) = popup_b {
+                                    sections::choose_submenu_side(
+                                        f32::from(b.left()),
+                                        f32::from(b.right()),
+                                        SECTION_SUBMENU_W,
+                                        SECTION_SUBMENU_GAP,
+                                        vw,
+                                        SECTION_SUBMENU_MARGIN,
+                                        true,
+                                    )
+                                } else {
+                                    SubmenuSide::Left
+                                };
+                                let l1_h = estimate_submenu_height(picker.roots.len());
+                                let trigger_y =
+                                    popup_b.map(|b| f32::from(b.top())).unwrap_or_else(|| f32::from(cursor.y)).clamp(
+                                        SECTION_SUBMENU_MARGIN,
+                                        (vh - SECTION_SUBMENU_MARGIN - l1_h).max(SECTION_SUBMENU_MARGIN),
+                                    );
+                                picker.level1_open = true;
+                                picker.level1_side = side;
+                                picker.level2_side = side;
+                                picker.level3_side = side;
+                                picker.level1_trigger_y = trigger_y;
+                                picker.level1_anchor = Some(cursor);
+                                cx.notify();
+                            }))
+                            .child("§"),
+                    )
             });
         let actions_row = div().flex().items_center().gap(r(2.)).children(specs.into_iter().map(|spec| {
             let id = spec.id;
@@ -1619,6 +2319,7 @@ impl CowriterApp {
         }));
         let bar = div()
             .id("selection-action-menu")
+            .relative()
             .px(r(4.))
             .py(r(4.))
             .flex()
@@ -1630,15 +2331,8 @@ impl CowriterApp {
             .border_color(palette.dialog_border)
             .bg(palette.elevated)
             .shadow_md()
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.work.selection_menu_hovered = true;
-                } else if this.work.selection_menu_hovered {
-                    this.work.selection_menu_hovered = false;
-                    this.close_selection_menu(cx);
-                }
-            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(bounds_probe(self.work.popup_bounds.clone()))
             .when_some(format_row, |this, row| this.child(row).child(div().h(px(1.)).w_full().bg(palette.border_soft)))
             .child(actions_row);
         deferred(
