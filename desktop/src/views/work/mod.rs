@@ -545,6 +545,7 @@ impl CowriterApp {
             LatexEditorEvent::OpenFile(rel) => {
                 self.open_latex_file(rel.clone(), window, cx);
             }
+            LatexEditorEvent::ModeChanged => cx.notify(),
             LatexEditorEvent::ReferenceClicked(reference) => {
                 let Some(root_path) = self.work.latex.as_ref().map(|l| l.root_path.clone()) else { return };
                 match reference {

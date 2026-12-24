@@ -1,7 +1,7 @@
 use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::input::{InputEditorStyle, Textarea as BaseTextarea};
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -11,9 +11,9 @@ use gpui_kit::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, LayoutId, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Render, Rgba,
-    ScrollHandle, SharedString, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, StyledImage,
-    Subscription, TextAlign, TextRun, TransformationMatrix, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, canvas, div, fill, font, img, point, px, quad, relative, size, svg,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, StrikethroughStyle, Style, Styled,
+    StyledImage, Subscription, TextAlign, TextRun, TouchPhase, TransformationMatrix, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, actions, canvas, div, fill, font, img, point, px, quad, relative, size, svg,
 };
 
 use crate::api::IssueType;
@@ -142,6 +142,7 @@ pub enum LatexEditorEvent {
     SelectionMenuChanged(Option<Point<Pixels>>),
     OpenFile(String),
     ReferenceClicked(VisualReferenceKind),
+    ModeChanged,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +155,7 @@ enum Reveal {
 struct RowAnchor {
     line_start: usize,
     line_end: usize,
+    gutter_pt: f32,
     bounds: Bounds<Pixels>,
 }
 
@@ -174,13 +176,52 @@ struct ModeMetrics {
 }
 
 const MODE_TRANSITION_SECS: f32 = 0.28;
+const MODE_SLIDE_MID_BOOST: f32 = 0.50;
+const GUTTER_WIDTH_PX: f32 = 48.0;
+const GUTTER_SHADOW_PX: f32 = 10.0;
+const GUTTER_MAX_BLUR_PX: f32 = 3.6;
+const SWIPE_ACTIVATION_PX: f32 = 14.0;
+const SWIPE_COMMIT_RATIO: f32 = 0.28;
+const SWIPE_COMMIT_MAX_PX: f32 = 180.0;
+const SWIPE_COMMIT_VELOCITY_PX_S: f32 = 650.0;
+const SWIPE_MIN_FLICK_PX: f32 = 24.0;
+const SWIPE_IDLE_SNAP_SECS: f32 = 0.11;
+const SWIPE_VERTICAL_LOCK_MS: u64 = 180;
+const SWIPE_COOLDOWN_MS: u64 = 320;
 
 struct ModeTransition {
     started_at: Instant,
-    outgoing_mode: LatexViewMode,
-    outgoing_scroll_y: f32,
-    outgoing_corners: (f32, f32),
+    duration_secs: f32,
+    from_progress: f32,
+    to_progress: f32,
+    secondary_mode: LatexViewMode,
+    secondary_scroll_y: f32,
+    secondary_corners: (f32, f32),
     viewport_width: f32,
+    snapping_back: bool,
+}
+
+struct LiveSwipe {
+    target_mode: LatexViewMode,
+    drag_px: f32,
+    viewport_width: f32,
+    anchor_scroll_y: Pixels,
+    preview_scroll_y: f32,
+    preview_corners: (f32, f32),
+    velocity_px_s: f32,
+    last_event_at: Instant,
+    has_touch_phase: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveSlide {
+    fraction: f32,
+    primary_is_incoming: bool,
+    secondary_mode: LatexViewMode,
+    secondary_scroll_y: f32,
+    secondary_corners: (f32, f32),
+    viewport_width: f32,
+    source_to_visual: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -190,13 +231,57 @@ struct RenderPass {
     interactive: bool,
 }
 
-fn slide_pane_offsets(viewport_width: f32, progress: f32, source_to_visual: bool) -> (f32, f32) {
-    let eased = crate::motion::EASE_OUT_QUICK.at(progress);
-    if source_to_visual {
-        (-viewport_width * eased, viewport_width * (1.0 - eased))
-    } else {
-        (viewport_width * eased, -viewport_width * (1.0 - eased))
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() < f32::EPSILON {
+        return if x >= edge1 { 1.0 } else { 0.0 };
     }
+    let u = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+fn slide_ease(t: f32, mid_boost: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let b = mid_boost.max(0.0);
+    let amp = b / (std::f32::consts::TAU * (2.0 + b));
+    (t - amp * (std::f32::consts::TAU * t).sin()).clamp(0.0, 1.0)
+}
+
+fn slide_pane_offsets_at(viewport_width: f32, fraction: f32, source_to_visual: bool) -> (f32, f32) {
+    let f = fraction.clamp(0.0, 1.0);
+    if source_to_visual {
+        (-viewport_width * f, viewport_width * (1.0 - f))
+    } else {
+        (viewport_width * f, -viewport_width * (1.0 - f))
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn slide_pane_offsets(viewport_width: f32, progress: f32, source_to_visual: bool) -> (f32, f32) {
+    slide_pane_offsets_at(viewport_width, slide_ease(progress, MODE_SLIDE_MID_BOOST), source_to_visual)
+}
+
+fn transition_duration_secs(from_progress: f32, to_progress: f32) -> f32 {
+    (MODE_TRANSITION_SECS * (to_progress - from_progress).abs()).clamp(0.10, MODE_TRANSITION_SECS)
+}
+
+fn gutter_blur_params(progress: f32) -> (f32, f32, f32, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let out_alpha = 1.0 - smoothstep(0.0, 0.78, p);
+    let in_alpha = smoothstep(0.22, 1.0, p);
+    let out_blur = smoothstep(0.0, 0.65, p) * GUTTER_MAX_BLUR_PX;
+    let in_blur = (1.0 - smoothstep(0.35, 1.0, p)) * GUTTER_MAX_BLUR_PX;
+    (out_alpha, out_blur, in_alpha, in_blur)
+}
+
+fn should_commit_swipe(drag_px: f32, viewport_width: f32, velocity_px_s: f32) -> bool {
+    if viewport_width <= 0.0 || drag_px <= 0.0 {
+        return false;
+    }
+    if velocity_px_s < -250.0 {
+        return false;
+    }
+    let threshold = (viewport_width * SWIPE_COMMIT_RATIO).clamp(40.0, SWIPE_COMMIT_MAX_PX);
+    drag_px >= threshold || (drag_px >= SWIPE_MIN_FLICK_PX && velocity_px_s >= SWIPE_COMMIT_VELOCITY_PX_S)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,7 +295,9 @@ struct RowProbe {
     editor: Entity<LatexEditor>,
     line_start: usize,
     line_end: usize,
+    gutter_pt: f32,
     is_last: bool,
+    secondary: bool,
 }
 
 impl Element for RowProbe {
@@ -261,9 +348,16 @@ impl Element for RowProbe {
     ) {
         let line_start = self.line_start;
         let line_end = self.line_end;
+        let gutter_pt = self.gutter_pt;
         let is_last = self.is_last;
+        let secondary = self.secondary;
         self.editor.update(cx, |editor, cx| {
-            editor.row_anchors.push(RowAnchor { line_start, line_end, bounds });
+            let anchor = RowAnchor { line_start, line_end, gutter_pt, bounds };
+            if secondary {
+                editor.secondary_row_anchors.push(anchor);
+                return;
+            }
+            editor.row_anchors.push(anchor);
             if is_last {
                 editor.cache_current_mode_metrics();
                 if let Some(Reveal::LineSpan(top_line, bottom_line)) = editor.reveal {
@@ -498,10 +592,15 @@ pub struct LatexEditor {
     marked: Option<Range<usize>>,
     layouts: Vec<LineLayout>,
     row_anchors: Vec<RowAnchor>,
+    secondary_row_anchors: Vec<RowAnchor>,
     source_metrics: ModeMetrics,
     visual_metrics: ModeMetrics,
     last_scale: f32,
     mode_transition: Option<ModeTransition>,
+    swipe: Option<LiveSwipe>,
+    swipe_pending: Option<(f32, Instant)>,
+    vertical_scroll_lock_until: Option<Instant>,
+    swipe_cooldown_until: Option<Instant>,
     cached_tokens: (u64, Vec<TokenizedLine>),
     cached_visual: (u64, VisualDoc),
     editing_block: Option<BlockEditState>,
@@ -554,10 +653,15 @@ impl LatexEditor {
             marked: None,
             layouts: Vec::new(),
             row_anchors: Vec::new(),
+            secondary_row_anchors: Vec::new(),
             source_metrics: ModeMetrics::default(),
             visual_metrics: ModeMetrics::default(),
             last_scale: 1.0,
             mode_transition: None,
+            swipe: None,
+            swipe_pending: None,
+            vertical_scroll_lock_until: None,
+            swipe_cooldown_until: None,
             cached_tokens: (u64::MAX, Vec::new()),
             cached_visual: (u64::MAX, VisualDoc::default()),
             editing_block: None,
@@ -575,32 +679,191 @@ impl LatexEditor {
 
     pub fn set_mode(&mut self, mode: LatexViewMode, cx: &mut Context<Self>) {
         let next = if !self.is_tex { LatexViewMode::Source } else { mode };
+        self.swipe = None;
+        self.swipe_pending = None;
         if self.mode != next {
-            let outgoing_mode = self.mode;
-            let outgoing_scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
-            let outgoing_corners = super::scroll_handle_corner_radii(&self.scroll);
-            let viewport_width = f32::from(self.scroll.bounds().size.width);
-            self.cache_current_mode_metrics();
-            let span = self.visible_line_span();
-            self.mode = next;
-            self.editing_block = None;
-            self.pending_inline_math_edit = None;
-            self.hovering_reference = false;
-            self.clear_selection_menu(cx);
-            self.mode_transition = (viewport_width > 0.0).then(|| ModeTransition {
-                started_at: Instant::now(),
-                outgoing_mode,
-                outgoing_scroll_y,
-                outgoing_corners,
-                viewport_width,
+            self.commit_mode_switch(next, 0.0, cx);
+        }
+    }
+
+    fn commit_mode_switch(&mut self, next: LatexViewMode, start_progress: f32, cx: &mut Context<Self>) {
+        let outgoing_mode = self.mode;
+        let outgoing_scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
+        let outgoing_corners = super::scroll_handle_corner_radii(&self.scroll);
+        let viewport_width = f32::from(self.scroll.bounds().size.width);
+        self.cache_current_mode_metrics();
+        let span = self.visible_line_span();
+        self.mode = next;
+        self.editing_block = None;
+        self.pending_inline_math_edit = None;
+        self.hovering_reference = false;
+        self.clear_selection_menu(cx);
+        self.mode_transition = (viewport_width > 0.0 && start_progress < 0.995).then(|| ModeTransition {
+            started_at: Instant::now(),
+            duration_secs: transition_duration_secs(start_progress, 1.0),
+            from_progress: start_progress,
+            to_progress: 1.0,
+            secondary_mode: outgoing_mode,
+            secondary_scroll_y: outgoing_scroll_y,
+            secondary_corners: outgoing_corners,
+            viewport_width,
+            snapping_back: false,
+        });
+        if let Some((top_line, bottom_line)) = span {
+            self.apply_immediate_mode_scroll(next, top_line, bottom_line);
+            self.reveal = Some(Reveal::LineSpan(top_line, bottom_line));
+        } else {
+            self.reveal = None;
+        }
+        cx.emit(LatexEditorEvent::ModeChanged);
+        cx.notify();
+    }
+
+    fn start_swipe(&mut self, drag_px: f32, has_touch_phase: bool, cx: &mut Context<Self>) {
+        let viewport_width = f32::from(self.scroll.bounds().size.width);
+        if viewport_width <= 0.0 {
+            return;
+        }
+        let target_mode =
+            if self.mode == LatexViewMode::Source { LatexViewMode::Visual } else { LatexViewMode::Source };
+        self.cache_current_mode_metrics();
+        let span = self.visible_line_span();
+        let anchor_scroll_y = self.scroll.offset().y;
+        let (preview_scroll_y, preview_corners) = span
+            .and_then(|(top, bottom)| self.estimate_target_scroll(target_mode, top, bottom))
+            .map(|(y, max_y)| (y, super::scroll_edge_corner_radii(y, max_y, true)))
+            .unwrap_or_else(|| ((-f32::from(anchor_scroll_y)).max(0.0), (RADIUS_CONTROL, 0.0)));
+        self.clear_selection_menu(cx);
+        self.hovering_reference = false;
+        let now = Instant::now();
+        self.swipe = Some(LiveSwipe {
+            target_mode,
+            drag_px: drag_px.clamp(0.0, viewport_width),
+            viewport_width,
+            anchor_scroll_y,
+            preview_scroll_y,
+            preview_corners,
+            velocity_px_s: 0.0,
+            last_event_at: now,
+            has_touch_phase,
+        });
+    }
+
+    fn snap_back_swipe(&mut self, cx: &mut Context<Self>) {
+        let Some(swipe) = self.swipe.take() else {
+            return;
+        };
+        let now = Instant::now();
+        self.swipe_cooldown_until = Some(now + Duration::from_millis(220));
+        let start_p = (swipe.drag_px / swipe.viewport_width).clamp(0.0, 1.0);
+        if start_p > 0.005 && !cx.reduce_motion() && swipe.viewport_width > 0.0 {
+            self.mode_transition = Some(ModeTransition {
+                started_at: now,
+                duration_secs: transition_duration_secs(start_p, 0.0),
+                from_progress: start_p,
+                to_progress: 0.0,
+                secondary_mode: swipe.target_mode,
+                secondary_scroll_y: swipe.preview_scroll_y,
+                secondary_corners: swipe.preview_corners,
+                viewport_width: swipe.viewport_width,
+                snapping_back: true,
             });
-            if let Some((top_line, bottom_line)) = span {
-                self.apply_immediate_mode_scroll(next, top_line, bottom_line);
-                self.reveal = Some(Reveal::LineSpan(top_line, bottom_line));
-            } else {
-                self.reveal = None;
+        }
+        cx.notify();
+    }
+
+    fn finish_swipe(&mut self, cx: &mut Context<Self>) {
+        let Some((target_mode, drag_px, viewport_width, velocity_px_s)) =
+            self.swipe.as_ref().map(|s| (s.target_mode, s.drag_px, s.viewport_width, s.velocity_px_s))
+        else {
+            return;
+        };
+        if should_commit_swipe(drag_px, viewport_width, velocity_px_s) {
+            self.swipe = None;
+            let start_p = (drag_px / viewport_width).clamp(0.0, 1.0);
+            self.swipe_cooldown_until = Some(Instant::now() + Duration::from_millis(SWIPE_COOLDOWN_MS));
+            self.commit_mode_switch(target_mode, start_p, cx);
+        } else {
+            self.snap_back_swipe(cx);
+        }
+    }
+
+    fn on_scroll_event(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if !self.is_tex
+            || self.editing_block.is_some()
+            || self.mode_transition.is_some()
+            || event.modifiers.control
+            || event.modifiers.platform
+            || event.modifiers.alt
+            || event.modifiers.shift
+        {
+            self.swipe_pending = None;
+            return;
+        }
+        let delta = event.delta.pixel_delta(px(22.0 * self.last_scale.max(0.5)));
+        let dx = f32::from(delta.x);
+        let dy = f32::from(delta.y);
+        let now = Instant::now();
+        if event.touch_phase == TouchPhase::Cancelled {
+            self.swipe_pending = None;
+            if self.swipe.is_some() {
+                self.snap_back_swipe(cx);
             }
-            cx.notify();
+            return;
+        }
+        if event.touch_phase == TouchPhase::Ended {
+            self.swipe_pending = None;
+            if self.swipe.is_some() {
+                self.finish_swipe(cx);
+            }
+            return;
+        }
+        let signed_dx = if self.mode == LatexViewMode::Source { -dx } else { dx };
+        if let Some(swipe) = self.swipe.as_mut() {
+            self.scroll.set_offset(point(px(0.), swipe.anchor_scroll_y));
+            swipe.has_touch_phase |= event.touch_phase == TouchPhase::Started;
+            let dt = now.duration_since(swipe.last_event_at).as_secs_f32().clamp(0.004, 0.1);
+            let inst_v = signed_dx / dt;
+            if swipe.velocity_px_s * inst_v < 0.0 {
+                swipe.velocity_px_s = swipe.velocity_px_s * 0.25 + inst_v * 0.75;
+            } else {
+                swipe.velocity_px_s = swipe.velocity_px_s * 0.55 + inst_v * 0.45;
+            }
+            swipe.drag_px = (swipe.drag_px + signed_dx).clamp(0.0, swipe.viewport_width);
+            swipe.last_event_at = now;
+            if swipe.drag_px >= swipe.viewport_width {
+                self.finish_swipe(cx);
+            }
+            return;
+        }
+        if self.swipe_cooldown_until.is_some_and(|until| now < until) && event.touch_phase != TouchPhase::Started {
+            return;
+        }
+        if dy.abs() > dx.abs() * 1.25 && dy.abs() > 1.5 {
+            self.vertical_scroll_lock_until = Some(now + Duration::from_millis(SWIPE_VERTICAL_LOCK_MS));
+            self.swipe_pending = None;
+            return;
+        }
+        if self.vertical_scroll_lock_until.is_some_and(|until| now < until) && event.touch_phase != TouchPhase::Started
+        {
+            return;
+        }
+        if !(dx.abs() > dy.abs() * 1.5 && signed_dx > 0.5) {
+            if dx.abs() > 0.5 && signed_dx < 0.0 {
+                self.swipe_pending = None;
+            }
+            return;
+        }
+        let acc = match self.swipe_pending {
+            Some((prev, prev_at)) if now.duration_since(prev_at).as_millis() <= 120 => prev + signed_dx,
+            _ => signed_dx,
+        };
+        if acc >= SWIPE_ACTIVATION_PX {
+            self.swipe_pending = None;
+            self.start_swipe(acc, event.touch_phase == TouchPhase::Started, cx);
+        } else {
+            self.swipe_pending = Some((acc, now));
         }
     }
 
@@ -643,20 +906,21 @@ impl LatexEditor {
         visible_line_span_in_viewport(&rows, f32::from(viewport.top()), f32::from(viewport.bottom()))
     }
 
-    fn apply_immediate_mode_scroll(&mut self, next: LatexViewMode, top_line: usize, bottom_line: usize) {
+    fn estimate_target_scroll(&self, next: LatexViewMode, top_line: usize, bottom_line: usize) -> Option<(f32, f32)> {
         let viewport = self.scroll.bounds();
         if viewport.size.height <= px(0.) {
-            return;
+            return None;
         }
         let viewport_h = f32::from(viewport.size.height);
         let viewport_w = f32::from(viewport.size.width).round() as i32;
         let metrics = if next == LatexViewMode::Source { &self.source_metrics } else { &self.visual_metrics };
         let cache_fresh =
             !metrics.rows.is_empty() && metrics.version == self.state.version && metrics.viewport_width == viewport_w;
-        let target = if cache_fresh {
+        if cache_fresh {
             let rows: Vec<(usize, usize, f32, f32)> =
                 metrics.rows.iter().map(|r| (r.line_start, r.line_end, r.content_top, r.content_bottom)).collect();
             centered_scroll_for_span(&rows, top_line, bottom_line, viewport_h, metrics.max_scroll)
+                .map(|y| (y, metrics.max_scroll))
         } else if next == LatexViewMode::Source {
             let scale = self.last_scale.max(0.5);
             let line_h = 22.0 * scale;
@@ -666,15 +930,19 @@ impl LatexEditor {
             let y_top = top_pad + top_line.saturating_sub(1) as f32 * line_h;
             let y_bottom = top_pad + bottom_line.max(top_line) as f32 * line_h;
             let est_max = (top_pad + bottom_pad + line_count as f32 * line_h - viewport_h).max(0.0);
-            Some(((y_top + y_bottom) * 0.5 - viewport_h * 0.5).clamp(0.0, est_max))
+            Some((((y_top + y_bottom) * 0.5 - viewport_h * 0.5).clamp(0.0, est_max), est_max))
         } else if !metrics.rows.is_empty() {
             let rows: Vec<(usize, usize, f32, f32)> =
                 metrics.rows.iter().map(|r| (r.line_start, r.line_end, r.content_top, r.content_bottom)).collect();
             centered_scroll_for_span(&rows, top_line, bottom_line, viewport_h, metrics.max_scroll)
+                .map(|y| (y, metrics.max_scroll))
         } else {
             None
-        };
-        if let Some(target_y) = target {
+        }
+    }
+
+    fn apply_immediate_mode_scroll(&mut self, next: LatexViewMode, top_line: usize, bottom_line: usize) {
+        if let Some((target_y, _)) = self.estimate_target_scroll(next, top_line, bottom_line) {
             self.scroll.set_offset(point(px(0.), px(-target_y)));
             self.scroll_corners = super::scroll_handle_corner_radii(&self.scroll);
         }
@@ -2294,54 +2562,194 @@ fn render_pgfplot(
     wrapper.into_any_element()
 }
 
-fn gutter_spacer_row(palette: &Palette, height_px: f32, grow: bool, gutter_right: bool) -> gpui_kit::AnyElement {
-    let row = if gutter_right {
-        div()
-            .w_full()
-            .flex()
-            .items_stretch()
-            .child(div().flex_1())
-            .child(div().w(r(48.)).flex_none().bg(palette.sidebar).border_l_1().border_color(palette.border_soft))
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .items_stretch()
-            .child(div().w(r(48.)).flex_none().bg(palette.sidebar).border_r_1().border_color(palette.border_soft))
-            .child(div().flex_1())
-    };
-    if grow { row.flex_1().min_h(r(height_px)).into_any_element() } else { row.h(r(height_px)).into_any_element() }
+#[derive(Clone, Copy)]
+struct GutterBlend {
+    progress: f32,
+    primary_is_incoming: bool,
 }
 
-fn visual_row(
-    probe: Option<RowProbe>,
-    line_num: Option<usize>,
-    gutter_pt: f32,
-    palette: &Palette,
+struct FloatingGutterElement {
+    editor: Entity<LatexEditor>,
+    palette: Palette,
     mono: SharedString,
-    body: gpui_kit::AnyElement,
-) -> gpui_kit::AnyElement {
+    scale: f32,
+    blend: Option<GutterBlend>,
+    read_only: bool,
+}
+
+impl Element for FloatingGutterElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = px((GUTTER_WIDTH_PX + GUTTER_SHADOW_PX) * self.scale).into();
+        style.size.height = relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let gutter_w = px(GUTTER_WIDTH_PX * self.scale);
+        window.paint_quad(fill(Bounds::new(bounds.origin, size(gutter_w, bounds.size.height)), self.palette.sidebar));
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.origin.x + gutter_w - px(1.0), bounds.origin.y),
+                size(px(1.0), bounds.size.height),
+            ),
+            self.palette.border_soft,
+        ));
+        let base_alpha = match self.blend {
+            None => 0.06,
+            Some(blend) => 0.06 + 0.08 * (blend.progress * std::f32::consts::PI).sin().max(0.25),
+        };
+        let strip_count = 5usize;
+        let strip_w = px((GUTTER_SHADOW_PX / strip_count as f32) * self.scale);
+        for i in 0..strip_count {
+            let frac = i as f32 / strip_count as f32;
+            let strip_alpha = (1.0 - frac).powi(2) * base_alpha;
+            let x = bounds.origin.x + gutter_w + strip_w * i as f32;
+            window.paint_quad(fill(
+                Bounds::new(point(x, bounds.origin.y), size(strip_w, bounds.size.height)),
+                fade(self.palette.text, strip_alpha),
+            ));
+        }
+
+        let (primary, secondary) = {
+            let editor = self.editor.read(cx);
+            (
+                editor.row_anchors.iter().map(|a| (a.line_start, a.gutter_pt, a.bounds.top())).collect::<Vec<_>>(),
+                editor
+                    .secondary_row_anchors
+                    .iter()
+                    .map(|a| (a.line_start, a.gutter_pt, a.bounds.top()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let right_x = bounds.origin.x + gutter_w - px(10.0 * self.scale);
+        let font_size = px(12.0 * self.scale);
+        let line_h = px(22.0 * self.scale);
+        let paint_rows =
+            |rows: &[(usize, f32, Pixels)], alpha: f32, blur_sigma: f32, window: &mut Window, cx: &mut App| {
+                if alpha <= 0.01 {
+                    return;
+                }
+                let effective_alpha = if self.read_only { alpha * 0.75 } else { alpha };
+                for &(line_start, gutter_pt, row_top) in rows {
+                    let y = row_top + px(gutter_pt * self.scale);
+                    if y + line_h < bounds.top() || y > bounds.bottom() {
+                        continue;
+                    }
+                    let label = SharedString::from(line_start.to_string());
+                    if blur_sigma < 0.25 {
+                        let run = TextRun {
+                            len: label.len(),
+                            font: font(self.mono.clone()),
+                            color: fade(self.palette.text_3, effective_alpha),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(label, font_size, &[run], None);
+                        shaped.paint(point(right_x - shaped.width, y), line_h, TextAlign::Left, None, window, cx).ok();
+                    } else {
+                        let center_run = TextRun {
+                            len: label.len(),
+                            font: font(self.mono.clone()),
+                            color: fade(self.palette.text_3, effective_alpha * 0.25),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let cardinal_run = TextRun {
+                            len: label.len(),
+                            font: font(self.mono.clone()),
+                            color: fade(self.palette.text_3, effective_alpha * 0.125),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let diag_run = TextRun {
+                            len: label.len(),
+                            font: font(self.mono.clone()),
+                            color: fade(self.palette.text_3, effective_alpha * 0.0625),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let center = window.text_system().shape_line(label.clone(), font_size, &[center_run], None);
+                        let cardinal = window.text_system().shape_line(label.clone(), font_size, &[cardinal_run], None);
+                        let diag = window.text_system().shape_line(label, font_size, &[diag_run], None);
+                        let origin_x = right_x - center.width;
+                        let d = blur_sigma * std::f32::consts::FRAC_1_SQRT_2;
+                        for (ox, oy) in [(-d, -d), (d, -d), (-d, d), (d, d)] {
+                            diag.paint(point(origin_x + px(ox), y + px(oy)), line_h, TextAlign::Left, None, window, cx)
+                                .ok();
+                        }
+                        for (ox, oy) in [(-blur_sigma, 0.0), (blur_sigma, 0.0), (0.0, -blur_sigma), (0.0, blur_sigma)] {
+                            cardinal
+                                .paint(point(origin_x + px(ox), y + px(oy)), line_h, TextAlign::Left, None, window, cx)
+                                .ok();
+                        }
+                        center.paint(point(origin_x, y), line_h, TextAlign::Left, None, window, cx).ok();
+                    }
+                }
+            };
+
+        match self.blend {
+            None => paint_rows(&primary, 1.0, 0.0, window, cx),
+            Some(GutterBlend { progress, primary_is_incoming }) => {
+                let (out_alpha, out_blur, in_alpha, in_blur) = gutter_blur_params(progress);
+                let (out_rows, in_rows) =
+                    if primary_is_incoming { (&secondary, &primary) } else { (&primary, &secondary) };
+                paint_rows(out_rows, out_alpha, out_blur * self.scale, window, cx);
+                paint_rows(in_rows, in_alpha, in_blur * self.scale, window, cx);
+            }
+        }
+    }
+}
+
+fn visual_row(probe: RowProbe, body: gpui_kit::AnyElement) -> gpui_kit::AnyElement {
     div()
         .w_full()
         .flex()
         .items_stretch()
-        .when_some(probe, |this, probe| this.child(probe))
-        .child(
-            div()
-                .w(r(48.))
-                .flex_none()
-                .pr(r(10.))
-                .pt(r(gutter_pt))
-                .text_right()
-                .font_family(mono)
-                .text_size(r(12.))
-                .line_height(r(22.))
-                .text_color(palette.text_3)
-                .bg(palette.sidebar)
-                .border_r_1()
-                .border_color(palette.border_soft)
-                .child(line_num.map(|n| n.to_string()).unwrap_or_default()),
-        )
+        .child(probe)
+        .child(div().w(r(GUTTER_WIDTH_PX)).flex_none())
         .child(div().flex_1().min_w_0().px(r(28.)).child(div().w_full().min_w_0().max_w(r(720.)).mx_auto().child(body)))
         .into_any_element()
 }
@@ -2378,26 +2786,68 @@ impl Render for LatexEditor {
         }
         self.layouts.clear();
         self.row_anchors.clear();
-        let active_transition = self.mode_transition.as_ref().and_then(|tr| {
-            if cx.reduce_motion() {
-                return None;
+        self.secondary_row_anchors.clear();
+        if let Some(swipe) = self.swipe.as_ref() {
+            let idle_limit = if swipe.has_touch_phase { 1.5 } else { SWIPE_IDLE_SNAP_SECS };
+            if swipe.last_event_at.elapsed().as_secs_f32() >= idle_limit {
+                self.finish_swipe(cx);
             }
-            let t = tr.started_at.elapsed().as_secs_f32() / MODE_TRANSITION_SECS;
-            (t < 1.0).then_some((t, tr.outgoing_mode, tr.outgoing_scroll_y, tr.outgoing_corners, tr.viewport_width))
-        });
-        if active_transition.is_some() {
-            window.request_animation_frame();
-        } else {
-            self.mode_transition = None;
         }
+        let active_slide = if let Some(swipe) = self.swipe.as_ref() {
+            let live_w = f32::from(self.scroll.bounds().size.width);
+            let pane_w = if live_w > 0.0 { live_w } else { swipe.viewport_width };
+            window.request_animation_frame();
+            Some(ActiveSlide {
+                fraction: (swipe.drag_px / pane_w.max(1.0)).clamp(0.0, 1.0),
+                primary_is_incoming: false,
+                secondary_mode: swipe.target_mode,
+                secondary_scroll_y: swipe.preview_scroll_y,
+                secondary_corners: swipe.preview_corners,
+                viewport_width: pane_w,
+                source_to_visual: self.mode == LatexViewMode::Source,
+            })
+        } else {
+            let tr_slide = self.mode_transition.as_ref().and_then(|tr| {
+                if cx.reduce_motion() {
+                    return None;
+                }
+                let raw_t = (tr.started_at.elapsed().as_secs_f32() / tr.duration_secs).clamp(0.0, 1.0);
+                if raw_t >= 1.0 {
+                    return None;
+                }
+                let eased = slide_ease(raw_t, MODE_SLIDE_MID_BOOST);
+                let fraction = (tr.from_progress + (tr.to_progress - tr.from_progress) * eased).clamp(0.0, 1.0);
+                let live_w = f32::from(self.scroll.bounds().size.width);
+                let pane_w = if live_w > 0.0 { live_w } else { tr.viewport_width };
+                let source_to_visual = if tr.snapping_back {
+                    self.mode == LatexViewMode::Source
+                } else {
+                    self.mode == LatexViewMode::Visual
+                };
+                Some(ActiveSlide {
+                    fraction,
+                    primary_is_incoming: !tr.snapping_back,
+                    secondary_mode: tr.secondary_mode,
+                    secondary_scroll_y: tr.secondary_scroll_y,
+                    secondary_corners: tr.secondary_corners,
+                    viewport_width: pane_w,
+                    source_to_visual,
+                })
+            });
+            if tr_slide.is_some() {
+                window.request_animation_frame();
+            } else {
+                self.mode_transition = None;
+            }
+            tr_slide
+        };
         let colors = PaintColors { selection: fade(palette.accent, 0.28), caret: palette.text, outline: palette.focus };
-        let incoming_pass = RenderPass { scale, colors, interactive: true };
+        let primary_pass = RenderPass { scale, colors, interactive: true };
         let content = match self.mode {
-            LatexViewMode::Source => self.render_source(&entity, &palette, fonts.mono.clone(), incoming_pass),
-            LatexViewMode::Visual => self.render_visual(&entity, &palette, fonts.clone(), incoming_pass, cx),
+            LatexViewMode::Source => self.render_source(&entity, &palette, fonts.mono.clone(), primary_pass),
+            LatexViewMode::Visual => self.render_visual(&entity, &palette, fonts.clone(), primary_pass, cx),
         };
         let read_only = self.state.read_only;
-        let corners_on_left = self.mode == LatexViewMode::Source;
         let (round_top, round_bottom) = super::scroll_handle_corner_radii(&self.scroll);
         self.scroll_corners = (round_top, round_bottom);
         let scroll_view = div()
@@ -2409,7 +2859,6 @@ impl Render for LatexEditor {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .cursor(if self.hovering_reference { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -2461,55 +2910,68 @@ impl Render for LatexEditor {
             .on_action(cx.listener(Self::inline_math))
             .on_action(cx.listener(Self::save))
             .child(div().w_full().min_h_full().when(read_only, |this| this.opacity(0.75)).child(content));
-        if let Some((progress, outgoing_mode, outgoing_scroll_y, (out_top, out_bottom), cached_w)) = active_transition {
-            let outgoing_pass = RenderPass { scale, colors, interactive: false };
-            let outgoing_content = match outgoing_mode {
-                LatexViewMode::Source => self.render_source(&entity, &palette, fonts.mono, outgoing_pass),
-                LatexViewMode::Visual => self.render_visual(&entity, &palette, fonts, outgoing_pass, cx),
+        if let Some(slide) = active_slide {
+            let secondary_pass = RenderPass { scale, colors, interactive: false };
+            let secondary_content = match slide.secondary_mode {
+                LatexViewMode::Source => self.render_source(&entity, &palette, fonts.mono.clone(), secondary_pass),
+                LatexViewMode::Visual => self.render_visual(&entity, &palette, fonts.clone(), secondary_pass, cx),
             };
-            let live_w = f32::from(self.scroll.bounds().size.width);
-            let pane_w = if live_w > 0.0 { live_w } else { cached_w };
-            let source_to_visual = self.mode == LatexViewMode::Visual;
-            let (outgoing_x, incoming_x) = slide_pane_offsets(pane_w, progress, source_to_visual);
-            let incoming_pane = div()
+            let (out_x, in_x) = slide_pane_offsets_at(slide.viewport_width, slide.fraction, slide.source_to_visual);
+            let (primary_x, secondary_x) = if slide.primary_is_incoming { (in_x, out_x) } else { (out_x, in_x) };
+            let (sec_top, sec_bottom) = slide.secondary_corners;
+            let primary_pane = div()
                 .relative()
-                .left(px(incoming_x))
+                .left(px(primary_x))
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .flex()
                 .flex_col()
                 .bg(palette.bg)
-                .when(corners_on_left && round_top > 0.05, |this| this.rounded_tl(r(round_top)))
-                .when(corners_on_left && round_bottom > 0.05, |this| this.rounded_bl(r(round_bottom)))
-                .when(!corners_on_left && round_top > 0.05, |this| this.rounded_tr(r(round_top)))
-                .when(!corners_on_left && round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
+                .when(round_top > 0.05, |this| this.rounded_tr(r(round_top)))
+                .when(round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
                 .overflow_hidden()
                 .child(scroll_view);
-            let out_left = outgoing_mode == LatexViewMode::Source;
-            let outgoing_pane = div()
+            let sec_is_source = slide.secondary_mode == LatexViewMode::Source;
+            let secondary_pane = div()
                 .absolute()
                 .top_0()
-                .left(px(outgoing_x))
-                .w(px(pane_w))
+                .left(px(secondary_x))
+                .w(px(slide.viewport_width))
                 .h_full()
                 .bg(palette.bg)
-                .when(out_left && out_top > 0.05, |this| this.rounded_tl(r(out_top)))
-                .when(out_left && out_bottom > 0.05, |this| this.rounded_bl(r(out_bottom)))
-                .when(!out_left && out_top > 0.05, |this| this.rounded_tr(r(out_top)))
-                .when(!out_left && out_bottom > 0.05, |this| this.rounded_br(r(out_bottom)))
-                .when(out_left, |this| this.border_r_1().border_color(palette.border_soft))
-                .when(!out_left, |this| this.border_l_1().border_color(palette.border_soft))
+                .when(sec_top > 0.05, |this| this.rounded_tr(r(sec_top)))
+                .when(sec_bottom > 0.05, |this| this.rounded_br(r(sec_bottom)))
+                .when(sec_is_source, |this| this.border_r_1().border_color(palette.border_soft))
+                .when(!sec_is_source, |this| this.border_l_1().border_color(palette.border_soft))
                 .overflow_hidden()
                 .child(
                     div()
                         .relative()
-                        .top(px(-outgoing_scroll_y))
+                        .top(px(-slide.secondary_scroll_y))
                         .w_full()
                         .min_h_full()
                         .when(read_only, |this| this.opacity(0.75))
-                        .child(outgoing_content),
+                        .child(secondary_content),
                 );
+            let floating_gutter = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .bottom_0()
+                .w(r(GUTTER_WIDTH_PX + GUTTER_SHADOW_PX))
+                .overflow_hidden()
+                .child(FloatingGutterElement {
+                    editor: entity,
+                    palette,
+                    mono: fonts.mono,
+                    scale,
+                    blend: Some(GutterBlend {
+                        progress: slide.fraction,
+                        primary_is_incoming: slide.primary_is_incoming,
+                    }),
+                    read_only,
+                });
             return div()
                 .relative()
                 .flex_1()
@@ -2518,22 +2980,33 @@ impl Render for LatexEditor {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(incoming_pane)
-                .child(outgoing_pane);
+                .on_scroll(cx.listener(Self::on_scroll_event))
+                .child(primary_pane)
+                .child(secondary_pane)
+                .child(floating_gutter);
         }
+        let floating_gutter = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .bottom_0()
+            .w(r(GUTTER_WIDTH_PX + GUTTER_SHADOW_PX))
+            .overflow_hidden()
+            .child(FloatingGutterElement { editor: entity, palette, mono: fonts.mono, scale, blend: None, read_only });
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
             .flex_col()
             .bg(palette.bg)
-            .when(corners_on_left && round_top > 0.05, |this| this.rounded_tl(r(round_top)))
-            .when(corners_on_left && round_bottom > 0.05, |this| this.rounded_bl(r(round_bottom)))
-            .when(!corners_on_left && round_top > 0.05, |this| this.rounded_tr(r(round_top)))
-            .when(!corners_on_left && round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
+            .when(round_top > 0.05, |this| this.rounded_tr(r(round_top)))
+            .when(round_bottom > 0.05, |this| this.rounded_br(r(round_bottom)))
             .overflow_hidden()
+            .on_scroll(cx.listener(Self::on_scroll_event))
             .child(scroll_view)
+            .child(floating_gutter)
     }
 }
 
@@ -2575,30 +3048,16 @@ impl LatexEditor {
                     .w_full()
                     .flex()
                     .items_stretch()
-                    .when(pass.interactive, |this| {
-                        this.child(RowProbe {
-                            editor: entity.clone(),
-                            line_start: idx + 1,
-                            line_end: idx + 1,
-                            is_last: idx == last_idx,
-                        })
+                    .child(RowProbe {
+                        editor: entity.clone(),
+                        line_start: idx + 1,
+                        line_end: idx + 1,
+                        gutter_pt: 0.0,
+                        is_last: idx == last_idx,
+                        secondary: !pass.interactive,
                     })
-                    .child(div().flex_1().min_w_0().pl(r(20.)).pr(r(12.)).child(elem))
-                    .child(
-                        div()
-                            .w(r(48.))
-                            .flex_none()
-                            .pr(r(10.))
-                            .text_right()
-                            .font_family(mono.clone())
-                            .text_size(r(12.))
-                            .line_height(r(22.))
-                            .text_color(palette.text_3)
-                            .bg(palette.sidebar)
-                            .border_l_1()
-                            .border_color(palette.border_soft)
-                            .child((idx + 1).to_string()),
-                    ),
+                    .child(div().w(r(GUTTER_WIDTH_PX)).flex_none())
+                    .child(div().flex_1().min_w_0().pl(r(20.)).pr(r(16.)).child(elem)),
             );
         }
         div()
@@ -2606,9 +3065,9 @@ impl LatexEditor {
             .min_h_full()
             .flex()
             .flex_col()
-            .child(gutter_spacer_row(&palette, 14., false, true))
+            .child(div().w_full().h(r(14.)))
             .children(rows)
-            .child(gutter_spacer_row(&palette, 80., true, true))
+            .child(div().w_full().flex_1().min_h(r(80.)))
             .into_any_element()
     }
 
@@ -3624,13 +4083,15 @@ impl LatexEditor {
             .into_iter()
             .enumerate()
             .map(|(row_idx, (line_start, line_end, gutter_pt, body))| {
-                let probe = pass.interactive.then(|| RowProbe {
+                let probe = RowProbe {
                     editor: entity.clone(),
                     line_start,
                     line_end,
+                    gutter_pt,
                     is_last: row_idx == last_idx,
-                });
-                visual_row(probe, Some(line_start), gutter_pt, &palette, mono.clone(), body)
+                    secondary: !pass.interactive,
+                };
+                visual_row(probe, body)
             })
             .collect();
 
@@ -3639,9 +4100,9 @@ impl LatexEditor {
             .min_h_full()
             .flex()
             .flex_col()
-            .child(gutter_spacer_row(&palette, 24., false, false))
+            .child(div().w_full().h(r(24.)))
             .children(children)
-            .child(gutter_spacer_row(&palette, 80., true, false))
+            .child(div().w_full().flex_1().min_h(r(80.)))
             .into_any_element()
     }
 }
@@ -3649,8 +4110,8 @@ impl LatexEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        centered_scroll_for_span, edit_matches_block, line_number_at, prepare_inline_math_visual, select_row_for_line,
-        slide_pane_offsets, visible_line_span_in_viewport,
+        centered_scroll_for_span, edit_matches_block, gutter_blur_params, line_number_at, prepare_inline_math_visual,
+        select_row_for_line, should_commit_swipe, slide_ease, slide_pane_offsets, visible_line_span_in_viewport,
     };
 
     #[test]
@@ -3768,5 +4229,61 @@ mod tests {
         assert!(!edit_matches_block(&(10..50), &(14..14)));
         assert!(!edit_matches_block(&(10..50), &(55..90)));
         assert!(!edit_matches_block(&(10..50), &(0..50)));
+    }
+
+    #[test]
+    fn slide_ease_boosts_midpoint_speed_by_fifty_percent() {
+        assert_eq!(slide_ease(0.0, 0.5), 0.0);
+        assert!((slide_ease(0.5, 0.5) - 0.5).abs() < 1e-5);
+        assert_eq!(slide_ease(1.0, 0.5), 1.0);
+        let mut prev = -1.0;
+        for i in 0..=100 {
+            let v = slide_ease(i as f32 / 100.0, 0.5);
+            assert!(v > prev);
+            prev = v;
+        }
+        let h = 1e-3;
+        let v_start = (slide_ease(h, 0.5) - slide_ease(0.0, 0.5)) / h;
+        let v_mid = (slide_ease(0.5 + h, 0.5) - slide_ease(0.5 - h, 0.5)) / (2.0 * h);
+        let v_end = (slide_ease(1.0, 0.5) - slide_ease(1.0 - h, 0.5)) / h;
+        assert!((v_mid / v_start - 1.5).abs() < 1e-2);
+        assert!((v_mid / v_end - 1.5).abs() < 1e-2);
+    }
+
+    #[test]
+    fn gutter_blur_params_crossfade_and_defocus_symmetrically() {
+        let (o0, ob0, i0, ib0) = gutter_blur_params(0.0);
+        assert!((o0 - 1.0).abs() < 1e-5 && ob0.abs() < 1e-5);
+        assert!(i0.abs() < 1e-5 && ib0 > 0.0);
+
+        let (o1, ob1, i1, ib1) = gutter_blur_params(1.0);
+        assert!(o1.abs() < 1e-5 && ob1 > 0.0);
+        assert!((i1 - 1.0).abs() < 1e-5 && ib1.abs() < 1e-5);
+
+        let (om, obm, im, ibm) = gutter_blur_params(0.5);
+        assert!(obm > 0.0 && ibm > 0.0);
+        assert!((om - im).abs() < 1e-5);
+        assert!((obm - ibm).abs() < 1e-5);
+
+        for p in [0.1, 0.25, 0.4] {
+            let (oa, oba, ia, iba) = gutter_blur_params(p);
+            let (ob, obb, ib, ibb) = gutter_blur_params(1.0 - p);
+            assert!((oa - ib).abs() < 1e-4);
+            assert!((ia - ob).abs() < 1e-4);
+            assert!((oba - ibb).abs() < 1e-4);
+            assert!((iba - obb).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn should_commit_swipe_checks_distance_velocity_and_reversal() {
+        assert!(!should_commit_swipe(0.0, 800.0, 1000.0));
+        assert!(!should_commit_swipe(50.0, 0.0, 1000.0));
+        assert!(!should_commit_swipe(100.0, 800.0, 0.0));
+        assert!(should_commit_swipe(180.0, 800.0, 0.0));
+        assert!(should_commit_swipe(120.0, 400.0, 0.0));
+        assert!(should_commit_swipe(30.0, 800.0, 700.0));
+        assert!(!should_commit_swipe(16.0, 800.0, 1200.0));
+        assert!(!should_commit_swipe(250.0, 800.0, -300.0));
     }
 }
