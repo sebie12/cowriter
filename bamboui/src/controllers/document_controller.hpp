@@ -1,9 +1,12 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -21,17 +24,25 @@ struct DocumentWorkspaceSnapshot {
     sources::SortOrder sort_order = sources::SortOrder::NewestFirst;
     std::optional<std::int64_t> selected_document_id;
     std::vector<DocumentPage> selected_pages;
+    std::optional<std::int64_t> loaded_pages_document_id;
+    bool loading_pages = false;
+    std::optional<std::string> pages_error_message;
     std::string document_search_query;
+    std::optional<std::string> last_search_query;
     std::vector<DocumentSearchHit> search_hits;
+    std::optional<std::string> search_error_message;
     DocumentEmbeddingStatus embedding_status;
+    bool has_embedding_status = false;
     bool loading = false;
     bool uploading = false;
     bool searching_document = false;
+    bool has_active_indexing = false;
+    std::set<std::int64_t> busy_document_ids;
     std::optional<std::string> status_message;
     std::optional<std::string> error_message;
 };
 
-class DocumentController {
+class DocumentController : public std::enable_shared_from_this<DocumentController> {
 public:
     explicit DocumentController(std::shared_ptr<IApiClient> api_client);
 
@@ -41,6 +52,7 @@ public:
     void set_sort_order(sources::SortOrder sort_order);
     void set_document_search_query(std::string query);
     void select_document(const std::string& project_id, std::optional<std::int64_t> document_id);
+    void clear_notifications();
 
     // Synchronous operations (callable from background worker threads or unit tests)
     void refresh_documents(const std::string& project_id);
@@ -50,26 +62,52 @@ public:
     void load_document_pages(const std::string& project_id, std::int64_t document_id);
     void search_selected_document(const std::string& project_id, const std::string& query);
 
+    // Asynchronous worker-thread dispatchers for UI actions
+    void ensure_loaded_async(const std::string& project_id);
+    void refresh_documents_async(const std::string& project_id);
+    void upload_document_async(const std::string& project_id, const std::string& file_path);
+    void delete_document_async(const std::string& project_id, std::int64_t document_id);
+    void reindex_document_async(const std::string& project_id, std::int64_t document_id);
+    void load_document_pages_async(const std::string& project_id, std::int64_t document_id);
+    void search_selected_document_async(const std::string& project_id, const std::string& query);
+
     bool has_loaded(const std::string& project_id) const;
     bool has_active_indexing(const std::string& project_id) const;
+    std::uint64_t revision() const;
+    bool has_inflight_work() const;
 
 private:
+    void clear_selection_details_locked();
+    void bump_revision();
+
     std::shared_ptr<IApiClient> api_client_;
     mutable std::mutex mutex_;
     std::map<std::string, std::vector<ProjectDocument>> documents_by_project_;
     std::map<std::string, bool> loaded_projects_;
+    std::set<std::string> initial_load_started_;
+    std::set<std::string> active_refresh_projects_;
+    std::set<std::pair<std::string, std::int64_t>> active_page_loads_;
     std::map<std::string, DocumentEmbeddingStatus> embedding_by_project_;
     std::string filter_query_;
     sources::SortOrder sort_order_ = sources::SortOrder::NewestFirst;
+    std::string selected_project_id_;
     std::optional<std::int64_t> selected_document_id_;
     std::vector<DocumentPage> selected_pages_;
+    std::optional<std::int64_t> loaded_pages_document_id_;
+    bool loading_pages_ = false;
+    std::optional<std::string> pages_error_message_;
     std::string document_search_query_;
+    std::optional<std::string> last_search_query_;
     std::vector<DocumentSearchHit> search_hits_;
+    std::optional<std::string> search_error_message_;
     bool loading_ = false;
     bool uploading_ = false;
     bool searching_document_ = false;
+    std::set<std::int64_t> busy_document_ids_;
     std::optional<std::string> status_message_;
     std::optional<std::string> error_message_;
+    std::atomic<std::uint64_t> revision_{0};
+    std::atomic<int> inflight_operations_{0};
 };
 
 }  // namespace cowriter
