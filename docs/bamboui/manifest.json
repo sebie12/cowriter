@@ -1,0 +1,29 @@
+{
+  "repo_url": "https://github.com/Scrakk-Team/bamboui.git",
+  "commit_sha": "ed4e36505c735b7d640155195ebb3940209cd64a",
+  "indexed_at": "2026-12-30T13:04:41+00:00",
+  "total_files": 506,
+  "total_chunks": 1857,
+  "categories": {
+    "build": {
+      "files": 14,
+      "chunks": 31
+    },
+    "components": {
+      "files": 66,
+      "chunks": 89
+    },
+    "docs": {
+      "files": 112,
+      "chunks": 1290
+    },
+    "examples": {
+      "files": 86,
+      "chunks": 181
+    },
+    "headers": {
+      "files": 228,
+      "chunks": 266
+    }
+  }
+}

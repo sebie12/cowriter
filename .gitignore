@@ -22,3 +22,8 @@ eval-sample-projects/projects/
 eval-sample-projects/text/
 # Eval runs (results, copied app database)
 backend/evals/runs/
+
+# Worktrees, vendored upstream repos, and generated doc search index
+.worktrees/
+vendor/
+docs/bamboui/index.db
