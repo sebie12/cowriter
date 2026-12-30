@@ -904,7 +904,7 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
         splitter_props.line_color = "border";
         splitter_props.ratio = 0.21f;
         splitter_props.min_a = 180.0f;
-        splitter_props.min_b = 520.0f;
+        splitter_props.min_b = 320.0f;
         splitter_props.radius = 0.0f;
         splitter_props.key = "cowriter_sidebar_split";
         root.child(resize::build(splitter_props, ui));

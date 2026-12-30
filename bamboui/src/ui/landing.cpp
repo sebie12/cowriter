@@ -1,5 +1,6 @@
 #include "ui/landing.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,6 +11,14 @@
 namespace cowriter::ui {
 
 namespace {
+
+constexpr float kHorizontalLayoutMinWidth = 820.0f;
+constexpr float kTwoColumnProjectsMinWidth = 1080.0f;
+constexpr float kCompactLayoutMaxWidth = 520.0f;
+constexpr float kDefaultWindowWidth = 1280.0f;
+constexpr float kDefaultSidebarSplitRatio = 0.21f;
+constexpr float kMinSidebarWidth = 180.0f;
+constexpr float kContentFrameChromePadding = 16.0f;
 
 struct LandingProjectCard {
     std::string id;
@@ -22,8 +31,269 @@ struct LandingProjectCard {
     std::string writing_style;
 };
 
+struct LandingLayoutMetrics {
+    bool is_horizontal = true;
+    bool is_compact = false;
+    bool use_two_project_columns = false;
+    float container_max_width = 1040.0f;
+    float container_padding_x = 36.0f;
+    float container_padding_y = 40.0f;
+    float section_gap = 36.0f;
+    float quill_box_size = 64.0f;
+    float quill_icon_size = 36.0f;
+    float wordmark_font_size = 30.0f;
+    float subtitle_font_size = 14.0f;
+    float card_padding = 16.0f;
+};
+
+float compute_available_content_width(bamboo::Ui& ui, bool sidebar_collapsed) {
+    const float window_width = ui.width() > 0.0f ? ui.width() : kDefaultWindowWidth;
+    if (sidebar_collapsed) {
+        return std::max(0.0f, window_width - kContentFrameChromePadding);
+    }
+
+    const auto split_ratios = ui.get_splits();
+    const auto split_entry = split_ratios.find("cowriter_sidebar_split");
+    const float sidebar_ratio =
+        (split_entry != split_ratios.end()) ? split_entry->second : kDefaultSidebarSplitRatio;
+    const float sidebar_width = std::max(kMinSidebarWidth, window_width * sidebar_ratio);
+    return std::max(0.0f, window_width - sidebar_width - kContentFrameChromePadding);
+}
+
+LandingLayoutMetrics compute_landing_layout_metrics(float available_width) {
+    LandingLayoutMetrics layout;
+    if (available_width >= kHorizontalLayoutMinWidth) {
+        layout.is_horizontal = true;
+        layout.is_compact = false;
+        layout.use_two_project_columns = (available_width >= kTwoColumnProjectsMinWidth);
+        layout.container_max_width = 1040.0f;
+        layout.container_padding_x = 36.0f;
+        layout.container_padding_y = 40.0f;
+        layout.section_gap = 36.0f;
+        layout.quill_box_size = 64.0f;
+        layout.quill_icon_size = 36.0f;
+        layout.wordmark_font_size = 30.0f;
+        layout.subtitle_font_size = 14.0f;
+        layout.card_padding = 16.0f;
+        return layout;
+    }
+
+    layout.is_horizontal = false;
+    layout.use_two_project_columns = false;
+    layout.container_max_width = 720.0f;
+
+    if (available_width < kCompactLayoutMaxWidth) {
+        layout.is_compact = true;
+        layout.container_padding_x = 14.0f;
+        layout.container_padding_y = 16.0f;
+        layout.section_gap = 14.0f;
+        layout.quill_box_size = 28.0f;
+        layout.quill_icon_size = 15.0f;
+        layout.wordmark_font_size = 19.0f;
+        layout.subtitle_font_size = 12.5f;
+        layout.card_padding = 12.0f;
+    } else {
+        layout.is_compact = false;
+        layout.container_padding_x = 24.0f;
+        layout.container_padding_y = 24.0f;
+        layout.section_gap = 20.0f;
+        layout.quill_box_size = 38.0f;
+        layout.quill_icon_size = 20.0f;
+        layout.wordmark_font_size = 22.0f;
+        layout.subtitle_font_size = 13.0f;
+        layout.card_padding = 14.0f;
+    }
+    return layout;
+}
+
+bamboo::Element build_refresh_button(
+    bool loading_projects,
+    const Palette& palette,
+    bamboo::Ui& ui,
+    AppState& state) {
+    using namespace bamboo;
+
+    Element refresh_button = div()
+                                 .flex()
+                                 .items_center()
+                                 .gap(6.0f)
+                                 .h(px(30.0f))
+                                 .px(11.0f)
+                                 .fit_width()
+                                 .rounded(metrics::kRadiusControl)
+                                 .bg(to_bamboo_color(palette.elevated))
+                                 .border(1.0f, to_bamboo_color(palette.border_soft))
+                                 .cursor(Cursor::Hand)
+                                 .shrink(0.0f);
+    Style refresh_hover_style = refresh_button.style();
+    refresh_hover_style.bg = to_bamboo_color(palette.hover);
+    refresh_button.hover_style(refresh_hover_style);
+    refresh_button.child(svg_icon(icons::kRefresh, 13.0f, to_bamboo_color(palette.text_2)));
+    refresh_button.child(ui_label(
+        loading_projects ? "Refreshing..." : "Refresh",
+        12.5f,
+        to_bamboo_color(palette.text_2),
+        FontWeight::Medium));
+    refresh_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
+    return refresh_button;
+}
+
+bamboo::Element build_quill_emblem(const LandingLayoutMetrics& layout, const Palette& palette) {
+    using namespace bamboo;
+
+    const float radius = layout.is_horizontal ? metrics::kRadiusCard : metrics::kRadiusMd;
+    Element emblem = div()
+                         .size(px(layout.quill_box_size), px(layout.quill_box_size))
+                         .rounded(radius)
+                         .bg(to_bamboo_color(palette.accent_surface()))
+                         .border(1.0f, to_bamboo_color(palette.border_soft))
+                         .flex()
+                         .items_center()
+                         .justify_center()
+                         .shrink(0.0f);
+    emblem.child(svg_icon(icons::kQuill, layout.quill_icon_size, to_bamboo_color(palette.accent)));
+    return emblem;
+}
+
+bamboo::Element build_hero_section(
+    const LandingLayoutMetrics& layout,
+    bool loading_projects,
+    const Palette& palette,
+    bamboo::Ui& ui,
+    AppState& state) {
+    using namespace bamboo;
+
+    if (layout.is_horizontal) {
+        Element hero_column = div()
+                                  .flex_col()
+                                  .items_start()
+                                  .w(px(270.0f))
+                                  .shrink(0.0f)
+                                  .gap(16.0f);
+        hero_column.child(build_quill_emblem(layout, palette));
+
+        Element title_block = div().flex_col().gap(8.0f).full_width();
+        title_block.child(ui_label(
+            "Cowriter",
+            layout.wordmark_font_size,
+            to_bamboo_color(palette.wordmark),
+            FontWeight::SemiBold));
+        title_block.child(
+            ui_label(
+                "Write from your own sources — search, cite, and refine with full control.",
+                layout.subtitle_font_size,
+                to_bamboo_color(palette.text_2))
+                .leading(1.45f));
+        hero_column.child(title_block);
+        hero_column.child(build_refresh_button(loading_projects, palette, ui, state));
+        return hero_column;
+    }
+
+    Element hero_header = div().flex_col().gap(10.0f).full_width();
+    Element brand_row = layout.is_compact
+                            ? div().flex_col().items_start().gap(10.0f).full_width()
+                            : div()
+                                  .flex()
+                                  .items_center()
+                                  .justify_between()
+                                  .gap(12.0f)
+                                  .full_width();
+
+    Element title_group = div().flex().items_center().gap(layout.is_compact ? 10.0f : 12.0f);
+    if (!layout.is_compact) {
+        title_group.grow(1.0f).basis(px(0.0f));
+    } else {
+        title_group.full_width();
+    }
+    title_group.child(build_quill_emblem(layout, palette));
+
+    Element hero_copy = div().flex_col().gap(2.0f).grow(1.0f).basis(px(0.0f));
+    hero_copy.child(ui_label(
+        "Cowriter",
+        layout.wordmark_font_size,
+        to_bamboo_color(palette.wordmark),
+        FontWeight::SemiBold));
+    hero_copy.child(
+        ui_label(
+            "Write from your own sources — search, cite, and refine with full control.",
+            layout.subtitle_font_size,
+            to_bamboo_color(palette.text_2))
+            .leading(1.4f));
+    title_group.child(hero_copy);
+    brand_row.child(title_group);
+    brand_row.child(build_refresh_button(loading_projects, palette, ui, state));
+    hero_header.child(brand_row);
+    return hero_header;
+}
+
+bamboo::Element build_model_strip(
+    const LandingLayoutMetrics& layout,
+    bool has_model,
+    const std::string& model_summary,
+    const Palette& palette,
+    bamboo::Ui& ui,
+    AppState& state) {
+    using namespace bamboo;
+
+    Element model_strip =
+        (layout.is_compact ? div().flex_col().items_start().gap(6.0f)
+                           : div().flex().items_center().justify_between().gap(12.0f))
+            .px(14.0f)
+            .py(10.0f)
+            .full_width()
+            .rounded(metrics::kRadiusMd)
+            .bg(to_bamboo_color(palette.elevated))
+            .border(1.0f, to_bamboo_color(palette.border_soft))
+            .cursor(Cursor::Hand);
+    Style strip_hover_style = model_strip.style();
+    strip_hover_style.bg = to_bamboo_color(palette.hover);
+    model_strip.hover_style(strip_hover_style);
+
+    Element strip_left = div().flex().items_center().gap(8.0f);
+    if (!layout.is_compact) {
+        strip_left.grow(1.0f).basis(px(0.0f));
+    } else {
+        strip_left.full_width();
+    }
+    strip_left.child(div()
+                         .size(px(8.0f), px(8.0f))
+                         .shrink(0.0f)
+                         .rounded_full()
+                         .bg(to_bamboo_color(has_model ? palette.status_completed
+                                                       : palette.status_warning)));
+    if (has_model) {
+        strip_left.child(
+            ui_label(
+                "Chat model: " + model_summary,
+                13.0f,
+                to_bamboo_color(palette.text),
+                FontWeight::Medium)
+                .grow(1.0f)
+                .basis(px(0.0f)));
+    } else {
+        strip_left.child(
+            ui_label(
+                "Connect an AI provider in Settings to enable writing assistance",
+                13.0f,
+                to_bamboo_color(palette.text_2),
+                FontWeight::Medium)
+                .grow(1.0f)
+                .basis(px(0.0f)));
+    }
+    model_strip.child(strip_left);
+    model_strip.child(ui_label(
+                          "Settings",
+                          12.5f,
+                          to_bamboo_color(palette.accent),
+                          FontWeight::Medium)
+                          .shrink(0.0f));
+    model_strip.on_click([&state, &ui]() { toggle_settings(state, ui); });
+    return model_strip;
+}
+
 bamboo::Element build_project_card(
     const LandingProjectCard& project_card,
+    const LandingLayoutMetrics& layout,
     const Palette& palette,
     bool is_selected,
     bamboo::Ui& ui,
@@ -33,7 +303,7 @@ bamboo::Element build_project_card(
     Element card_element = div()
                                .flex_col()
                                .gap(8.0f)
-                               .p(16.0f)
+                               .p(layout.card_padding)
                                .full_width()
                                .rounded(metrics::kRadiusLg)
                                .bg(to_bamboo_color(palette.elevated))
@@ -139,6 +409,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
     using namespace bamboo;
 
     Palette palette;
+    bool sidebar_collapsed = false;
     bool loading_projects = false;
     bool server_unreachable = false;
     std::optional<std::string> last_error;
@@ -150,6 +421,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
     {
         std::lock_guard<std::mutex> lock(state.mu);
         palette = state.palette();
+        sidebar_collapsed = state.sidebar_collapsed;
         loading_projects = state.loading_projects;
         server_unreachable = state.server_unreachable;
         last_error = state.last_error;
@@ -192,6 +464,9 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         }
     }
 
+    const float available_width = compute_available_content_width(ui, sidebar_collapsed);
+    const LandingLayoutMetrics layout = compute_landing_layout_metrics(available_width);
+
     ScrollOptions scroll_options;
     scroll_options.enabled = true;
     scroll_options.mode = ScrollbarMode::Auto;
@@ -208,111 +483,25 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
                            .scroll_options(scroll_options)
                            .scroll_key("cowriter_landing_scroll");
 
-    Element container = div()
-                            .flex_col()
+    Element container = (layout.is_horizontal ? div().flex().items_start() : div().flex_col())
                             .w(pct(100.0f))
-                            .max_w(px(780.0f))
-                            .px(32.0f)
-                            .py(36.0f)
-                            .gap(24.0f);
+                            .max_w(px(layout.container_max_width))
+                            .px(layout.container_padding_x)
+                            .py(layout.container_padding_y)
+                            .gap(layout.section_gap);
 
-    // Hero section
-    Element hero = div().flex_col().gap(14.0f).full_width();
+    container.child(build_hero_section(layout, loading_projects, palette, ui, state));
 
-    Element brand_line = div().flex().items_center().justify_between().gap(12.0f).full_width();
-    Element title_group = div().flex().items_center().gap(12.0f);
-
-    Element emblem = div()
-                         .size(px(42.0f), px(42.0f))
-                         .rounded(metrics::kRadiusLg)
-                         .bg(to_bamboo_color(palette.accent_surface()))
-                         .border(1.0f, to_bamboo_color(palette.border_soft))
-                         .flex()
-                         .items_center()
-                         .justify_center()
-                         .shrink(0.0f);
-    emblem.child(svg_icon(icons::kQuill, 22.0f, to_bamboo_color(palette.accent)));
-    title_group.child(emblem);
-
-    Element hero_copy = div().flex_col().gap(2.0f);
-    hero_copy.child(
-        ui_label("Cowriter", 26.0f, to_bamboo_color(palette.wordmark), FontWeight::SemiBold));
-    hero_copy.child(ui_label(
-        "Write from your own sources — search, cite, and refine with full control.",
-        13.5f,
-        to_bamboo_color(palette.text_2)));
-    title_group.child(hero_copy);
-    brand_line.child(title_group);
-
-    Element refresh_pill = div()
-                               .flex()
-                               .items_center()
-                               .gap(6.0f)
-                               .h(px(30.0f))
-                               .px(11.0f)
-                               .rounded(metrics::kRadiusControl)
-                               .bg(to_bamboo_color(palette.elevated))
-                               .border(1.0f, to_bamboo_color(palette.border_soft))
-                               .cursor(Cursor::Hand)
-                               .shrink(0.0f);
-    Style refresh_hover_style = refresh_pill.style();
-    refresh_hover_style.bg = to_bamboo_color(palette.hover);
-    refresh_pill.hover_style(refresh_hover_style);
-    refresh_pill.child(svg_icon(icons::kRefresh, 13.0f, to_bamboo_color(palette.text_2)));
-    refresh_pill.child(ui_label(
-        loading_projects ? "Refreshing..." : "Refresh",
-        12.5f,
-        to_bamboo_color(palette.text_2),
-        FontWeight::Medium));
-    refresh_pill.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
-    brand_line.child(refresh_pill);
-
-    hero.child(brand_line);
-
-    // Model readiness strip
-    Element model_strip = div()
-                              .flex()
-                              .items_center()
-                              .justify_between()
-                              .gap(12.0f)
-                              .px(14.0f)
-                              .py(10.0f)
-                              .full_width()
-                              .rounded(metrics::kRadiusMd)
-                              .bg(to_bamboo_color(palette.elevated))
-                              .border(1.0f, to_bamboo_color(palette.border_soft))
-                              .cursor(Cursor::Hand);
-    Style strip_hover_style = model_strip.style();
-    strip_hover_style.bg = to_bamboo_color(palette.hover);
-    model_strip.hover_style(strip_hover_style);
-
-    Element strip_left = div().flex().items_center().gap(8.0f);
-    strip_left.child(div()
-                         .size(px(8.0f), px(8.0f))
-                         .shrink(0.0f)
-                         .rounded_full()
-                         .bg(to_bamboo_color(has_model ? palette.status_completed
-                                                       : palette.status_warning)));
-    if (has_model) {
-        strip_left.child(ui_label(
-            "Chat model: " + model_summary,
-            13.0f,
-            to_bamboo_color(palette.text),
-            FontWeight::Medium));
+    // Right column (horizontal) or stacked body (vertical): model readiness + projects
+    Element projects_column = div().flex_col().gap(layout.is_compact ? 14.0f : 18.0f);
+    if (layout.is_horizontal) {
+        projects_column.grow(1.0f).basis(px(0.0f));
     } else {
-        strip_left.child(ui_label(
-            "Connect an AI provider in Settings to enable writing assistance",
-            13.0f,
-            to_bamboo_color(palette.text_2),
-            FontWeight::Medium));
+        projects_column.full_width();
     }
-    model_strip.child(strip_left);
-    model_strip.child(
-        ui_label("Settings", 12.5f, to_bamboo_color(palette.accent), FontWeight::Medium));
-    model_strip.on_click([&state, &ui]() { toggle_settings(state, ui); });
-    hero.child(model_strip);
 
-    container.child(hero);
+    projects_column.child(
+        build_model_strip(layout, has_model, model_summary, palette, ui, state));
 
     // Projects section header
     Element section_header = div().flex().items_center().justify_between().full_width();
@@ -325,14 +514,14 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
             12.0f,
             to_bamboo_color(palette.text_3)));
     }
-    container.child(section_header);
+    projects_column.child(section_header);
 
     // Projects body: loading / server-unreachable / error / empty / project cards
     if (loading_projects && project_cards.empty()) {
         Element loading_card = div()
                                    .flex_col()
                                    .gap(6.0f)
-                                   .p(24.0f)
+                                   .p(layout.is_compact ? 16.0f : 24.0f)
                                    .full_width()
                                    .rounded(metrics::kRadiusCard)
                                    .bg(to_bamboo_color(palette.elevated))
@@ -346,12 +535,12 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
             "Fetching projects and provider connections from the local Cowriter server.",
             13.0f,
             to_bamboo_color(palette.text_3)));
-        container.child(loading_card);
+        projects_column.child(loading_card);
     } else if (server_unreachable && project_cards.empty()) {
         Element unreachable_card = div()
                                        .flex_col()
                                        .gap(12.0f)
-                                       .p(22.0f)
+                                       .p(layout.is_compact ? 16.0f : 22.0f)
                                        .full_width()
                                        .rounded(metrics::kRadiusCard)
                                        .bg(to_bamboo_color(palette.warning_surface()))
@@ -398,12 +587,12 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         retry_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
         unreachable_card.child(retry_button);
 
-        container.child(unreachable_card);
+        projects_column.child(unreachable_card);
     } else if (last_error.has_value() && !last_error->empty() && project_cards.empty()) {
         Element error_card = div()
                                  .flex_col()
                                  .gap(10.0f)
-                                 .p(20.0f)
+                                 .p(layout.is_compact ? 16.0f : 20.0f)
                                  .full_width()
                                  .rounded(metrics::kRadiusCard)
                                  .bg(to_bamboo_color(palette.danger_surface))
@@ -433,19 +622,19 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
             ui_label("Try again", 12.5f, to_bamboo_color(palette.text), FontWeight::Medium));
         retry_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
         error_card.child(retry_button);
-        container.child(error_card);
+        projects_column.child(error_card);
     } else if (project_cards.empty()) {
         Element empty_card = div()
                                  .flex_col()
                                  .gap(12.0f)
-                                 .p(28.0f)
+                                 .p(layout.is_compact ? 18.0f : 26.0f)
                                  .full_width()
                                  .rounded(metrics::kRadiusCard)
                                  .bg(to_bamboo_color(palette.elevated))
                                  .border(1.0f, to_bamboo_color(palette.border_soft));
         empty_card.child(ui_label(
             "Write your thesis from your own sources",
-            17.0f,
+            layout.is_compact ? 15.5f : 17.0f,
             to_bamboo_color(palette.text),
             FontWeight::SemiBold));
         empty_card.child(
@@ -480,18 +669,29 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         action_row.child(setup_button);
 
         empty_card.child(action_row);
-        container.child(empty_card);
-    } else {
-        const int column_count = (ui.width() >= 960.0f) ? 2 : 1;
-        Element project_grid = div().grid().grid_cols(column_count).gap(12.0f).full_width();
+        projects_column.child(empty_card);
+    } else if (layout.use_two_project_columns) {
+        Element project_grid = div().grid().grid_cols(2).gap(12.0f).full_width();
         for (const auto& project_card : project_cards) {
             const bool is_selected =
                 selected_project_id.has_value() && *selected_project_id == project_card.id;
-            project_grid.child(build_project_card(project_card, palette, is_selected, ui, state));
+            project_grid.child(
+                build_project_card(project_card, layout, palette, is_selected, ui, state));
         }
-        container.child(project_grid);
+        projects_column.child(project_grid);
+    } else {
+        Element project_list =
+            div().flex_col().gap(layout.is_compact ? 8.0f : 10.0f).full_width();
+        for (const auto& project_card : project_cards) {
+            const bool is_selected =
+                selected_project_id.has_value() && *selected_project_id == project_card.id;
+            project_list.child(
+                build_project_card(project_card, layout, palette, is_selected, ui, state));
+        }
+        projects_column.child(project_list);
     }
 
+    container.child(projects_column);
     viewport.child(container);
     return viewport;
 }
