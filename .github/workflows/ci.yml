@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev, feat/bamboui-rewrite]
+  push:
+    branches: [dev, feat/bamboui-rewrite]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Run unittest suite
+        run: python -m unittest discover -s backend/tests
+
+  bamboui-core-tests:
+    name: BamboUI C++20 core & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install C++20 toolchain and core dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config \
+            libcurl4-openssl-dev nlohmann-json3-dev catch2
+
+      - name: Configure C++20 core & tests
+        run: |
+          cmake -S bamboui -B bamboui/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCOWRITER_BUILD_GUI=OFF \
+            -DCOWRITER_BUILD_TESTS=ON
+
+      - name: Build cowriter_core and cowriter_tests
+        run: cmake --build bamboui/build -j$(nproc)
+
+      - name: Run Catch2 unit tests
+        run: ctest --test-dir bamboui/build --output-on-failure
