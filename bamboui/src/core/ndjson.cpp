@@ -10,7 +10,7 @@
 namespace cowriter {
 namespace {
 
-std::string_view trim_ascii(std::string_view text) {
+std::string_view trim_ascii_whitespace(std::string_view text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
         text.remove_prefix(1);
     }
@@ -31,22 +31,22 @@ void NdjsonStreamParser::feed(std::string_view chunk) {
 
     buffer_.append(chunk.data(), chunk.size());
 
-    std::size_t start = 0;
+    std::size_t line_start = 0;
     while (true) {
-        const std::size_t nl = buffer_.find('\n', start);
-        if (nl == std::string::npos) {
+        const std::size_t newline_index = buffer_.find('\n', line_start);
+        if (newline_index == std::string::npos) {
             break;
         }
-        std::string_view line(buffer_.data() + start, nl - start);
+        std::string_view line(buffer_.data() + line_start, newline_index - line_start);
         if (!line.empty() && line.back() == '\r') {
             line.remove_suffix(1);
         }
         process_line(line);
-        start = nl + 1;
+        line_start = newline_index + 1;
     }
 
-    if (start > 0) {
-        buffer_.erase(0, start);
+    if (line_start > 0) {
+        buffer_.erase(0, line_start);
     }
 }
 
@@ -54,10 +54,10 @@ void NdjsonStreamParser::finish() {
     if (buffer_.empty()) {
         return;
     }
-    std::string remaining = std::move(buffer_);
+    std::string remaining_line = std::move(buffer_);
     buffer_.clear();
 
-    std::string_view line(remaining);
+    std::string_view line(remaining_line);
     if (!line.empty() && line.back() == '\r') {
         line.remove_suffix(1);
     }
@@ -65,18 +65,20 @@ void NdjsonStreamParser::finish() {
 }
 
 void NdjsonStreamParser::process_line(std::string_view line) {
-    const auto trimmed = trim_ascii(line);
-    if (trimmed.empty()) {
+    const auto trimmed_line = trim_ascii_whitespace(line);
+    if (trimmed_line.empty()) {
         return;
     }
 
-    const auto parsed = nlohmann::json::parse(trimmed.begin(), trimmed.end(), nullptr, false);
-    if (parsed.is_discarded()) {
+    const auto parsed_json =
+        nlohmann::json::parse(trimmed_line.begin(), trimmed_line.end(), nullptr, false);
+    if (parsed_json.is_discarded()) {
         return;
     }
 
-    if (auto event = normalize::normalize_chat_event(parsed); event.has_value() && on_event_) {
-        on_event_(*event);
+    if (auto parsed_event = normalize::normalize_chat_event(parsed_json);
+        parsed_event.has_value() && on_event_) {
+        on_event_(*parsed_event);
     }
 }
 

@@ -24,48 +24,49 @@ namespace {
 constexpr long kConnectTimeoutSeconds = 5L;
 
 void ensure_curl_global_init() {
-    static std::once_flag flag;
-    std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
+    static std::once_flag init_flag;
+    std::call_once(init_flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
 struct CurlHandle {
-    CURL* ptr = nullptr;
+    CURL* handle = nullptr;
     CurlHandle() {
         ensure_curl_global_init();
-        ptr = curl_easy_init();
+        handle = curl_easy_init();
     }
     ~CurlHandle() {
-        if (ptr) {
-            curl_easy_cleanup(ptr);
+        if (handle) {
+            curl_easy_cleanup(handle);
         }
     }
     CurlHandle(const CurlHandle&) = delete;
     CurlHandle& operator=(const CurlHandle&) = delete;
 };
 
-struct CurlSlist {
-    curl_slist* ptr = nullptr;
-    ~CurlSlist() {
-        if (ptr) {
-            curl_slist_free_all(ptr);
+struct CurlHeaderList {
+    curl_slist* head = nullptr;
+    ~CurlHeaderList() {
+        if (head) {
+            curl_slist_free_all(head);
         }
     }
-    void append(const char* header) { ptr = curl_slist_append(ptr, header); }
-    CurlSlist() = default;
-    CurlSlist(const CurlSlist&) = delete;
-    CurlSlist& operator=(const CurlSlist&) = delete;
+    void append(const char* header_line) { head = curl_slist_append(head, header_line); }
+    CurlHeaderList() = default;
+    CurlHeaderList(const CurlHeaderList&) = delete;
+    CurlHeaderList& operator=(const CurlHeaderList&) = delete;
 };
 
-struct CurlMime {
-    curl_mime* ptr = nullptr;
-    explicit CurlMime(CURL* curl) : ptr(curl ? curl_mime_init(curl) : nullptr) {}
-    ~CurlMime() {
-        if (ptr) {
-            curl_mime_free(ptr);
+struct CurlMimeForm {
+    curl_mime* form = nullptr;
+    explicit CurlMimeForm(CURL* curl_handle)
+        : form(curl_handle ? curl_mime_init(curl_handle) : nullptr) {}
+    ~CurlMimeForm() {
+        if (form) {
+            curl_mime_free(form);
         }
     }
-    CurlMime(const CurlMime&) = delete;
-    CurlMime& operator=(const CurlMime&) = delete;
+    CurlMimeForm(const CurlMimeForm&) = delete;
+    CurlMimeForm& operator=(const CurlMimeForm&) = delete;
 };
 
 std::string trim_copy(std::string_view text) {
@@ -79,80 +80,85 @@ std::string trim_copy(std::string_view text) {
 }
 
 std::string encode_uri_component(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
+    std::string encoded;
+    encoded.reserve(text.size());
     for (unsigned char byte : text) {
-        const bool unreserved =
+        const bool is_unreserved =
             (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
             (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' || byte == '.' ||
             byte == '~';
-        if (unreserved) {
-            out.push_back(static_cast<char>(byte));
+        if (is_unreserved) {
+            encoded.push_back(static_cast<char>(byte));
         } else {
-            char buf[4];
-            std::snprintf(buf, sizeof(buf), "%%%02X", static_cast<unsigned int>(byte));
-            out.append(buf, 3);
+            char hex_escape[4];
+            std::snprintf(hex_escape, sizeof(hex_escape), "%%%02X", static_cast<unsigned int>(byte));
+            encoded.append(hex_escape, 3);
         }
     }
-    return out;
+    return encoded;
 }
 
-std::string sanitize_upload_filename(const std::string& name) {
-    std::string out;
-    out.reserve(name.size());
-    for (char ch : name) {
-        if (ch == '"') {
-            out.push_back('\'');
-        } else if (ch == '\r' || ch == '\n') {
-            out.push_back(' ');
+std::string sanitize_upload_filename(const std::string& filename) {
+    std::string sanitized;
+    sanitized.reserve(filename.size());
+    for (char character : filename) {
+        if (character == '"') {
+            sanitized.push_back('\'');
+        } else if (character == '\r' || character == '\n') {
+            sanitized.push_back(' ');
         } else {
-            out.push_back(ch);
+            sanitized.push_back(character);
         }
     }
-    return out.empty() ? "upload" : out;
+    return sanitized.empty() ? "upload" : sanitized;
 }
 
 std::optional<std::int64_t> try_parse_strict_int64(std::string_view text) {
     if (text.empty()) {
         return std::nullopt;
     }
-    std::int64_t value = 0;
+    std::int64_t parsed_value = 0;
     const char* begin = text.data();
     const char* end = text.data() + text.size();
-    const auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec == std::errc{} && ptr == end) {
-        return value;
+    const auto [parse_end, parse_error] = std::from_chars(begin, end, parsed_value);
+    if (parse_error == std::errc{} && parse_end == end) {
+        return parsed_value;
     }
     return std::nullopt;
 }
 
-nlohmann::json settings_to_json(const ProjectSettings& s) {
+nlohmann::json settings_to_json(const ProjectSettings& settings) {
     return nlohmann::json{
-        {"tone", s.tone},
-        {"writing_style", s.writing_style},
-        {"academic_level", s.academic_level},
-        {"language", s.language},
-        {"essay_type", s.essay_type},
-        {"additional_instructions", s.additional_instructions},
+        {"tone", settings.tone},
+        {"writing_style", settings.writing_style},
+        {"academic_level", settings.academic_level},
+        {"language", settings.language},
+        {"essay_type", settings.essay_type},
+        {"additional_instructions", settings.additional_instructions},
     };
 }
 
-std::string extract_http_error_message(int status_code, const std::string& body) {
-    const auto parsed = nlohmann::json::parse(body, nullptr, false);
-    if (!parsed.is_discarded() && parsed.is_object()) {
-        const auto it = parsed.find("error");
-        if (it != parsed.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
-            return it->get<std::string>();
+std::string extract_http_error_message(int status_code, const std::string& response_body) {
+    const auto parsed_json = nlohmann::json::parse(response_body, nullptr, false);
+    if (!parsed_json.is_discarded() && parsed_json.is_object()) {
+        const auto error_field = parsed_json.find("error");
+        if (error_field != parsed_json.end() && error_field->is_string() &&
+            !error_field->get_ref<const std::string&>().empty()) {
+            return error_field->get<std::string>();
         }
     }
     return "Backend request failed with status " + std::to_string(status_code) + ".";
 }
 
-std::size_t string_write_callback(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
-    const std::size_t total = size * nmemb;
-    auto* body = static_cast<std::string*>(userdata);
-    body->append(ptr, total);
-    return total;
+std::size_t string_write_callback(
+    char* data,
+    std::size_t element_size,
+    std::size_t element_count,
+    void* userdata) {
+    const std::size_t byte_count = element_size * element_count;
+    auto* response_body = static_cast<std::string*>(userdata);
+    response_body->append(data, byte_count);
+    return byte_count;
 }
 
 struct HttpResponse {
@@ -165,97 +171,99 @@ HttpResponse perform_request(
     const std::string& url,
     const char* method,
     const std::optional<std::string>& json_body = std::nullopt) {
-    HttpResponse resp;
+    HttpResponse response;
     CurlHandle curl;
-    if (!curl.ptr) {
-        resp.transport_error = "Failed to initialize HTTP client.";
-        return resp;
+    if (!curl.handle) {
+        response.transport_error = "Failed to initialize HTTP client.";
+        return response;
     }
 
-    char errbuf[CURL_ERROR_SIZE] = {};
-    CurlSlist headers;
+    char curl_error_buffer[CURL_ERROR_SIZE] = {};
+    CurlHeaderList headers;
     headers.append("Accept: application/json");
     headers.append("Expect:");
 
-    curl_easy_setopt(curl.ptr, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl.ptr, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl.ptr, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
-    curl_easy_setopt(curl.ptr, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(curl.ptr, CURLOPT_WRITEFUNCTION, string_write_callback);
-    curl_easy_setopt(curl.ptr, CURLOPT_WRITEDATA, &resp.body);
+    curl_easy_setopt(curl.handle, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl.handle, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl.handle, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+    curl_easy_setopt(curl.handle, CURLOPT_ERRORBUFFER, curl_error_buffer);
+    curl_easy_setopt(curl.handle, CURLOPT_WRITEFUNCTION, string_write_callback);
+    curl_easy_setopt(curl.handle, CURLOPT_WRITEDATA, &response.body);
 
-    const std::string_view method_sv(method);
-    if (method_sv == "POST") {
-        curl_easy_setopt(curl.ptr, CURLOPT_POST, 1L);
-    } else if (method_sv != "GET") {
-        curl_easy_setopt(curl.ptr, CURLOPT_CUSTOMREQUEST, method);
+    const std::string_view http_method(method);
+    if (http_method == "POST") {
+        curl_easy_setopt(curl.handle, CURLOPT_POST, 1L);
+    } else if (http_method != "GET") {
+        curl_easy_setopt(curl.handle, CURLOPT_CUSTOMREQUEST, method);
     }
 
     if (json_body.has_value()) {
         headers.append("Content-Type: application/json");
-        curl_easy_setopt(curl.ptr, CURLOPT_POSTFIELDS, json_body->c_str());
+        curl_easy_setopt(curl.handle, CURLOPT_POSTFIELDS, json_body->c_str());
         curl_easy_setopt(
-            curl.ptr,
+            curl.handle,
             CURLOPT_POSTFIELDSIZE_LARGE,
             static_cast<curl_off_t>(json_body->size()));
-    } else if (method_sv == "POST") {
+    } else if (http_method == "POST") {
         headers.append("Content-Type:");
-        curl_easy_setopt(curl.ptr, CURLOPT_POSTFIELDS, "");
-        curl_easy_setopt(curl.ptr, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
+        curl_easy_setopt(curl.handle, CURLOPT_POSTFIELDS, "");
+        curl_easy_setopt(curl.handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
     }
 
-    curl_easy_setopt(curl.ptr, CURLOPT_HTTPHEADER, headers.ptr);
+    curl_easy_setopt(curl.handle, CURLOPT_HTTPHEADER, headers.head);
 
-    const CURLcode rc = curl_easy_perform(curl.ptr);
-    if (rc != CURLE_OK) {
-        resp.status_code = 0;
-        resp.transport_error =
-            (errbuf[0] != '\0') ? std::string(errbuf) : std::string(curl_easy_strerror(rc));
-        return resp;
+    const CURLcode curl_result = curl_easy_perform(curl.handle);
+    if (curl_result != CURLE_OK) {
+        response.status_code = 0;
+        response.transport_error = (curl_error_buffer[0] != '\0')
+                                       ? std::string(curl_error_buffer)
+                                       : std::string(curl_easy_strerror(curl_result));
+        return response;
     }
 
     long http_code = 0;
-    curl_easy_getinfo(curl.ptr, CURLINFO_RESPONSE_CODE, &http_code);
-    resp.status_code = static_cast<int>(http_code);
-    return resp;
+    curl_easy_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &http_code);
+    response.status_code = static_cast<int>(http_code);
+    return response;
 }
 
 ApiResult<nlohmann::json> request_json(
     const std::string& url,
     const char* method,
     const std::optional<std::string>& json_body = std::nullopt) {
-    const auto resp = perform_request(url, method, json_body);
-    if (!resp.transport_error.empty()) {
-        return ApiResult<nlohmann::json>::failure(0, resp.transport_error);
+    const auto response = perform_request(url, method, json_body);
+    if (!response.transport_error.empty()) {
+        return ApiResult<nlohmann::json>::failure(0, response.transport_error);
     }
-    if (resp.status_code < 200 || resp.status_code >= 300) {
+    if (response.status_code < 200 || response.status_code >= 300) {
         return ApiResult<nlohmann::json>::failure(
-            resp.status_code, extract_http_error_message(resp.status_code, resp.body));
+            response.status_code, extract_http_error_message(response.status_code, response.body));
     }
-    auto parsed = nlohmann::json::parse(resp.body, nullptr, false);
-    if (parsed.is_discarded()) {
-        return ApiResult<nlohmann::json>::failure(resp.status_code, "Backend returned invalid JSON.");
+    auto parsed_json = nlohmann::json::parse(response.body, nullptr, false);
+    if (parsed_json.is_discarded()) {
+        return ApiResult<nlohmann::json>::failure(
+            response.status_code, "Backend returned invalid JSON.");
     }
-    return ApiResult<nlohmann::json>::success(std::move(parsed));
+    return ApiResult<nlohmann::json>::success(std::move(parsed_json));
 }
 
 EmptyResult request_empty(
     const std::string& url,
     const char* method,
     const std::optional<std::string>& json_body = std::nullopt) {
-    const auto resp = perform_request(url, method, json_body);
-    if (!resp.transport_error.empty()) {
-        return EmptyResult::failure(0, resp.transport_error);
+    const auto response = perform_request(url, method, json_body);
+    if (!response.transport_error.empty()) {
+        return EmptyResult::failure(0, response.transport_error);
     }
-    if (resp.status_code < 200 || resp.status_code >= 300) {
+    if (response.status_code < 200 || response.status_code >= 300) {
         return EmptyResult::failure(
-            resp.status_code, extract_http_error_message(resp.status_code, resp.body));
+            response.status_code, extract_http_error_message(response.status_code, response.body));
     }
     return EmptyResult::success();
 }
 
 struct ChatStreamContext {
-    CURL* curl = nullptr;
+    CURL* curl_handle = nullptr;
     NdjsonStreamParser parser;
     const std::atomic<bool>* cancel_flag = nullptr;
     std::string error_body;
@@ -267,41 +275,44 @@ struct ChatStreamContext {
         CURL* handle,
         NdjsonStreamParser::EventCallback on_event,
         const std::atomic<bool>* cancel)
-        : curl(handle), parser(std::move(on_event)), cancel_flag(cancel) {}
+        : curl_handle(handle), parser(std::move(on_event)), cancel_flag(cancel) {}
 };
 
 std::size_t chat_stream_write_callback(
-    char* ptr,
-    std::size_t size,
-    std::size_t nmemb,
+    char* data,
+    std::size_t element_size,
+    std::size_t element_count,
     void* userdata) {
-    const std::size_t total = size * nmemb;
-    auto* ctx = static_cast<ChatStreamContext*>(userdata);
+    const std::size_t byte_count = element_size * element_count;
+    auto* stream_context = static_cast<ChatStreamContext*>(userdata);
 
-    if (ctx->cancel_flag && ctx->cancel_flag->load(std::memory_order_acquire)) {
-        ctx->cancelled = true;
+    if (stream_context->cancel_flag &&
+        stream_context->cancel_flag->load(std::memory_order_acquire)) {
+        stream_context->cancelled = true;
         return 0;
     }
 
-    if (ctx->http_code == 0 && ctx->curl) {
-        long code = 0;
-        curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &code);
-        ctx->http_code = static_cast<int>(code);
-        ctx->saw_non_2xx = (ctx->http_code < 200 || ctx->http_code >= 300);
+    if (stream_context->http_code == 0 && stream_context->curl_handle) {
+        long response_code = 0;
+        curl_easy_getinfo(stream_context->curl_handle, CURLINFO_RESPONSE_CODE, &response_code);
+        stream_context->http_code = static_cast<int>(response_code);
+        stream_context->saw_non_2xx =
+            (stream_context->http_code < 200 || stream_context->http_code >= 300);
     }
 
-    if (ctx->saw_non_2xx) {
-        ctx->error_body.append(ptr, total);
-        return total;
+    if (stream_context->saw_non_2xx) {
+        stream_context->error_body.append(data, byte_count);
+        return byte_count;
     }
 
-    ctx->parser.feed(std::string_view(ptr, total));
+    stream_context->parser.feed(std::string_view(data, byte_count));
 
-    if (ctx->cancel_flag && ctx->cancel_flag->load(std::memory_order_acquire)) {
-        ctx->cancelled = true;
+    if (stream_context->cancel_flag &&
+        stream_context->cancel_flag->load(std::memory_order_acquire)) {
+        stream_context->cancelled = true;
         return 0;
     }
-    return total;
+    return byte_count;
 }
 
 int chat_stream_xferinfo_callback(
@@ -310,9 +321,10 @@ int chat_stream_xferinfo_callback(
     curl_off_t /*dlnow*/,
     curl_off_t /*ultotal*/,
     curl_off_t /*ulnow*/) {
-    auto* ctx = static_cast<ChatStreamContext*>(clientp);
-    if (ctx->cancel_flag && ctx->cancel_flag->load(std::memory_order_acquire)) {
-        ctx->cancelled = true;
+    auto* stream_context = static_cast<ChatStreamContext*>(clientp);
+    if (stream_context->cancel_flag &&
+        stream_context->cancel_flag->load(std::memory_order_acquire)) {
+        stream_context->cancelled = true;
         return 1;
     }
     return 0;
@@ -325,8 +337,9 @@ std::string project_url(const std::string& base_url, const std::string& project_
 }  // namespace
 
 std::string resolve_api_base_url() {
-    if (const char* env = std::getenv("COWRITER_API_BASE_URL"); env && *env != '\0') {
-        std::string url = trim_copy(env);
+    if (const char* env_base_url = std::getenv("COWRITER_API_BASE_URL");
+        env_base_url && *env_base_url != '\0') {
+        std::string url = trim_copy(env_base_url);
         while (!url.empty() && url.back() == '/') {
             url.pop_back();
         }
@@ -349,57 +362,61 @@ CowriterApi::CowriterApi(std::string base_url) : base_url_(trim_copy(base_url)) 
 CowriterApi::~CowriterApi() = default;
 
 ApiResult<std::vector<Project>> CowriterApi::list_projects() const {
-    auto res = request_json(base_url_ + "/api/projects", "GET");
-    if (!res.ok()) {
-        return ApiResult<std::vector<Project>>::failure(res.error->status_code, res.error->message);
+    auto json_response = request_json(base_url_ + "/api/projects", "GET");
+    if (!json_response.ok()) {
+        return ApiResult<std::vector<Project>>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_array()) {
+    if (!json_response.value->is_array()) {
         return ApiResult<std::vector<Project>>::failure(
             502, "Backend returned an invalid project list.");
     }
-    return ApiResult<std::vector<Project>>::success(normalize::normalize_projects(*res.value));
+    return ApiResult<std::vector<Project>>::success(
+        normalize::normalize_projects(*json_response.value));
 }
 
 ApiResult<Project> CowriterApi::create_project(const CreateProjectInput& input) const {
-    nlohmann::json body = {
+    nlohmann::json request_body = {
         {"name", input.name},
         {"description", input.settings ? settings_to_json(*input.settings) : nlohmann::json(nullptr)},
         {"path", input.path ? nlohmann::json(*input.path) : nlohmann::json(nullptr)},
     };
-    auto res = request_json(base_url_ + "/api/projects", "POST", body.dump());
-    if (!res.ok()) {
-        return ApiResult<Project>::failure(res.error->status_code, res.error->message);
+    auto json_response = request_json(base_url_ + "/api/projects", "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<Project>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_object()) {
+    if (!json_response.value->is_object()) {
         return ApiResult<Project>::failure(502, "Backend returned an invalid project.");
     }
-    return ApiResult<Project>::success(normalize::normalize_project(*res.value));
+    return ApiResult<Project>::success(normalize::normalize_project(*json_response.value));
 }
 
 ApiResult<Project> CowriterApi::update_project(
     const std::string& project_id,
     const ProjectUpdate& update) const {
-    nlohmann::json body = nlohmann::json::object();
+    nlohmann::json request_body = nlohmann::json::object();
     if (update.title.has_value()) {
-        body["name"] = *update.title;
+        request_body["name"] = *update.title;
     }
     if (update.settings.has_value()) {
-        body["description"] = settings_to_json(*update.settings);
+        request_body["description"] = settings_to_json(*update.settings);
     }
     if (update.prompt_overrides.has_value()) {
-        body["prompt_overrides"] = *update.prompt_overrides;
+        request_body["prompt_overrides"] = *update.prompt_overrides;
     }
     if (update.path.has_value()) {
-        body["path"] = *update.path;
+        request_body["path"] = *update.path;
     }
-    auto res = request_json(project_url(base_url_, project_id), "PUT", body.dump());
-    if (!res.ok()) {
-        return ApiResult<Project>::failure(res.error->status_code, res.error->message);
+    auto json_response = request_json(project_url(base_url_, project_id), "PUT", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<Project>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_object()) {
+    if (!json_response.value->is_object()) {
         return ApiResult<Project>::failure(502, "Backend returned an invalid project.");
     }
-    return ApiResult<Project>::success(normalize::normalize_project(*res.value));
+    return ApiResult<Project>::success(normalize::normalize_project(*json_response.value));
 }
 
 EmptyResult CowriterApi::mark_project_opened(const std::string& project_id) const {
@@ -412,16 +429,18 @@ EmptyResult CowriterApi::delete_conversation(const std::string& project_id) cons
 
 ApiResult<ConversationStats> CowriterApi::get_conversation_stats(
     const std::string& project_id) const {
-    auto res = request_json(project_url(base_url_, project_id) + "/conversation/stats", "GET");
-    if (!res.ok()) {
-        return ApiResult<ConversationStats>::failure(res.error->status_code, res.error->message);
+    auto json_response =
+        request_json(project_url(base_url_, project_id) + "/conversation/stats", "GET");
+    if (!json_response.ok()) {
+        return ApiResult<ConversationStats>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_object()) {
+    if (!json_response.value->is_object()) {
         return ApiResult<ConversationStats>::failure(
             502, "Backend returned invalid conversation statistics.");
     }
     return ApiResult<ConversationStats>::success(
-        normalize::normalize_conversation_stats(*res.value));
+        normalize::normalize_conversation_stats(*json_response.value));
 }
 
 EmptyResult CowriterApi::stream_chat(
@@ -432,244 +451,253 @@ EmptyResult CowriterApi::stream_chat(
         return EmptyResult::failure(499, "Chat stream cancelled.");
     }
 
-    nlohmann::json body = nlohmann::json::object();
-    if (auto pid = try_parse_strict_int64(request.project_id)) {
-        body["project_id"] = *pid;
+    nlohmann::json request_body = nlohmann::json::object();
+    if (auto numeric_project_id = try_parse_strict_int64(request.project_id)) {
+        request_body["project_id"] = *numeric_project_id;
     } else if (!request.project_id.empty()) {
-        body["project_id"] = request.project_id;
+        request_body["project_id"] = request.project_id;
     } else {
-        body["project_id"] = nullptr;
+        request_body["project_id"] = nullptr;
     }
-    body["connection_id"] = request.connection_id;
-    body["provider"] = request.provider;
-    body["model"] = request.model;
-    body["message"] = request.message;
-    body["title"] =
+    request_body["connection_id"] = request.connection_id;
+    request_body["provider"] = request.provider;
+    request_body["model"] = request.model;
+    request_body["message"] = request.message;
+    request_body["title"] =
         request.project_title ? nlohmann::json(*request.project_title) : nlohmann::json(nullptr);
-    body["description"] = request.project_description
-                              ? nlohmann::json(*request.project_description)
-                              : nlohmann::json(nullptr);
-    body["system_prompt"] =
+    request_body["description"] = request.project_description
+                                      ? nlohmann::json(*request.project_description)
+                                      : nlohmann::json(nullptr);
+    request_body["system_prompt"] =
         request.system_prompt ? nlohmann::json(*request.system_prompt) : nlohmann::json(nullptr);
 
-    nlohmann::json history = nlohmann::json::array();
-    for (const auto& item : request.history) {
-        history.push_back({
-            {"role", item.role == Role::User ? "user" : "assistant"},
-            {"content", item.content},
+    nlohmann::json history_json = nlohmann::json::array();
+    for (const auto& history_message : request.history) {
+        history_json.push_back({
+            {"role", history_message.role == Role::User ? "user" : "assistant"},
+            {"content", history_message.content},
         });
     }
-    body["history"] = std::move(history);
-    const std::string payload = body.dump();
+    request_body["history"] = std::move(history_json);
+    const std::string payload = request_body.dump();
 
     CurlHandle curl;
-    if (!curl.ptr) {
+    if (!curl.handle) {
         return EmptyResult::failure(0, "Failed to initialize HTTP client.");
     }
 
-    char errbuf[CURL_ERROR_SIZE] = {};
-    CurlSlist headers;
+    char curl_error_buffer[CURL_ERROR_SIZE] = {};
+    CurlHeaderList headers;
     headers.append("Content-Type: application/json");
     headers.append("Accept: application/x-ndjson, application/json");
     headers.append("Expect:");
 
-    ChatStreamContext ctx(curl.ptr, on_event, cancel_flag);
+    ChatStreamContext stream_context(curl.handle, on_event, cancel_flag);
     const std::string url = base_url_ + "/api/chat";
 
-    curl_easy_setopt(curl.ptr, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl.ptr, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl.ptr, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
-    curl_easy_setopt(curl.ptr, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(curl.ptr, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl.ptr, CURLOPT_POSTFIELDS, payload.c_str());
+    curl_easy_setopt(curl.handle, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl.handle, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl.handle, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+    curl_easy_setopt(curl.handle, CURLOPT_ERRORBUFFER, curl_error_buffer);
+    curl_easy_setopt(curl.handle, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl.handle, CURLOPT_POSTFIELDS, payload.c_str());
     curl_easy_setopt(
-        curl.ptr,
+        curl.handle,
         CURLOPT_POSTFIELDSIZE_LARGE,
         static_cast<curl_off_t>(payload.size()));
-    curl_easy_setopt(curl.ptr, CURLOPT_HTTPHEADER, headers.ptr);
-    curl_easy_setopt(curl.ptr, CURLOPT_WRITEFUNCTION, chat_stream_write_callback);
-    curl_easy_setopt(curl.ptr, CURLOPT_WRITEDATA, &ctx);
-    curl_easy_setopt(curl.ptr, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl.ptr, CURLOPT_XFERINFOFUNCTION, chat_stream_xferinfo_callback);
-    curl_easy_setopt(curl.ptr, CURLOPT_XFERINFODATA, &ctx);
+    curl_easy_setopt(curl.handle, CURLOPT_HTTPHEADER, headers.head);
+    curl_easy_setopt(curl.handle, CURLOPT_WRITEFUNCTION, chat_stream_write_callback);
+    curl_easy_setopt(curl.handle, CURLOPT_WRITEDATA, &stream_context);
+    curl_easy_setopt(curl.handle, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl.handle, CURLOPT_XFERINFOFUNCTION, chat_stream_xferinfo_callback);
+    curl_easy_setopt(curl.handle, CURLOPT_XFERINFODATA, &stream_context);
 
-    const CURLcode rc = curl_easy_perform(curl.ptr);
-    if (ctx.cancelled ||
+    const CURLcode curl_result = curl_easy_perform(curl.handle);
+    if (stream_context.cancelled ||
         (cancel_flag && cancel_flag->load(std::memory_order_acquire) &&
-         (rc == CURLE_ABORTED_BY_CALLBACK || rc == CURLE_WRITE_ERROR))) {
+         (curl_result == CURLE_ABORTED_BY_CALLBACK || curl_result == CURLE_WRITE_ERROR))) {
         return EmptyResult::failure(499, "Chat stream cancelled.");
     }
 
-    if (rc != CURLE_OK) {
-        const std::string msg =
-            (errbuf[0] != '\0') ? std::string(errbuf) : std::string(curl_easy_strerror(rc));
-        return EmptyResult::failure(0, msg);
+    if (curl_result != CURLE_OK) {
+        const std::string error_message = (curl_error_buffer[0] != '\0')
+                                              ? std::string(curl_error_buffer)
+                                              : std::string(curl_easy_strerror(curl_result));
+        return EmptyResult::failure(0, error_message);
     }
 
     long http_code = 0;
-    curl_easy_getinfo(curl.ptr, CURLINFO_RESPONSE_CODE, &http_code);
-    const int status = static_cast<int>(http_code);
-    if (status < 200 || status >= 300) {
-        return EmptyResult::failure(status, extract_http_error_message(status, ctx.error_body));
+    curl_easy_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &http_code);
+    const int status_code = static_cast<int>(http_code);
+    if (status_code < 200 || status_code >= 300) {
+        return EmptyResult::failure(
+            status_code, extract_http_error_message(status_code, stream_context.error_body));
     }
 
-    ctx.parser.finish();
+    stream_context.parser.finish();
     return EmptyResult::success();
 }
 
 ApiResult<std::vector<ProjectDocument>> CowriterApi::list_documents(
     const std::string& project_id) const {
-    auto res = request_json(project_url(base_url_, project_id) + "/documents", "GET");
-    if (!res.ok()) {
+    auto json_response = request_json(project_url(base_url_, project_id) + "/documents", "GET");
+    if (!json_response.ok()) {
         return ApiResult<std::vector<ProjectDocument>>::failure(
-            res.error->status_code, res.error->message);
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_array()) {
+    if (!json_response.value->is_array()) {
         return ApiResult<std::vector<ProjectDocument>>::failure(
             502, "Backend returned an invalid document list.");
     }
     return ApiResult<std::vector<ProjectDocument>>::success(
-        normalize::normalize_documents(*res.value));
+        normalize::normalize_documents(*json_response.value));
 }
 
 ApiResult<ProjectDocument> CowriterApi::upload_document(
     const std::string& project_id,
     const std::string& file_path) const {
-    std::error_code ec;
-    const std::filesystem::path fs_path(file_path);
-    if (!std::filesystem::exists(fs_path, ec) || !std::filesystem::is_regular_file(fs_path, ec)) {
+    std::error_code filesystem_error;
+    const std::filesystem::path document_path(file_path);
+    if (!std::filesystem::exists(document_path, filesystem_error) ||
+        !std::filesystem::is_regular_file(document_path, filesystem_error)) {
         return ApiResult<ProjectDocument>::failure(
             400, "Document file does not exist: " + file_path);
     }
     {
-        std::ifstream probe(fs_path, std::ios::binary);
-        if (!probe.is_open()) {
+        std::ifstream file_probe(document_path, std::ios::binary);
+        if (!file_probe.is_open()) {
             return ApiResult<ProjectDocument>::failure(
                 400, "Document file could not be opened: " + file_path);
         }
     }
 
     CurlHandle curl;
-    if (!curl.ptr) {
+    if (!curl.handle) {
         return ApiResult<ProjectDocument>::failure(0, "Failed to initialize HTTP client.");
     }
 
-    CurlMime mime(curl.ptr);
-    if (!mime.ptr) {
+    CurlMimeForm mime_form(curl.handle);
+    if (!mime_form.form) {
         return ApiResult<ProjectDocument>::failure(0, "Failed to initialize multipart upload.");
     }
 
-    curl_mimepart* part = curl_mime_addpart(mime.ptr);
-    if (!part) {
+    curl_mimepart* file_part = curl_mime_addpart(mime_form.form);
+    if (!file_part) {
         return ApiResult<ProjectDocument>::failure(0, "Failed to construct multipart payload.");
     }
 
-    const std::string safe_name = sanitize_upload_filename(fs_path.filename().string());
-    curl_mime_name(part, "file");
-    if (curl_mime_filedata(part, file_path.c_str()) != CURLE_OK) {
+    const std::string safe_filename = sanitize_upload_filename(document_path.filename().string());
+    curl_mime_name(file_part, "file");
+    if (curl_mime_filedata(file_part, file_path.c_str()) != CURLE_OK) {
         return ApiResult<ProjectDocument>::failure(
             400, "Failed to attach document file: " + file_path);
     }
-    curl_mime_filename(part, safe_name.c_str());
+    curl_mime_filename(file_part, safe_filename.c_str());
 
-    char errbuf[CURL_ERROR_SIZE] = {};
+    char curl_error_buffer[CURL_ERROR_SIZE] = {};
     std::string response_body;
-    CurlSlist headers;
+    CurlHeaderList headers;
     headers.append("Accept: application/json");
     headers.append("Expect:");
 
     const std::string url = project_url(base_url_, project_id) + "/documents";
-    curl_easy_setopt(curl.ptr, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl.ptr, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl.ptr, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
-    curl_easy_setopt(curl.ptr, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(curl.ptr, CURLOPT_HTTPHEADER, headers.ptr);
-    curl_easy_setopt(curl.ptr, CURLOPT_MIMEPOST, mime.ptr);
-    curl_easy_setopt(curl.ptr, CURLOPT_WRITEFUNCTION, string_write_callback);
-    curl_easy_setopt(curl.ptr, CURLOPT_WRITEDATA, &response_body);
+    curl_easy_setopt(curl.handle, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl.handle, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl.handle, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+    curl_easy_setopt(curl.handle, CURLOPT_ERRORBUFFER, curl_error_buffer);
+    curl_easy_setopt(curl.handle, CURLOPT_HTTPHEADER, headers.head);
+    curl_easy_setopt(curl.handle, CURLOPT_MIMEPOST, mime_form.form);
+    curl_easy_setopt(curl.handle, CURLOPT_WRITEFUNCTION, string_write_callback);
+    curl_easy_setopt(curl.handle, CURLOPT_WRITEDATA, &response_body);
 
-    const CURLcode rc = curl_easy_perform(curl.ptr);
-    if (rc != CURLE_OK) {
-        const std::string msg =
-            (errbuf[0] != '\0') ? std::string(errbuf) : std::string(curl_easy_strerror(rc));
-        return ApiResult<ProjectDocument>::failure(0, msg);
+    const CURLcode curl_result = curl_easy_perform(curl.handle);
+    if (curl_result != CURLE_OK) {
+        const std::string error_message = (curl_error_buffer[0] != '\0')
+                                              ? std::string(curl_error_buffer)
+                                              : std::string(curl_easy_strerror(curl_result));
+        return ApiResult<ProjectDocument>::failure(0, error_message);
     }
 
     long http_code = 0;
-    curl_easy_getinfo(curl.ptr, CURLINFO_RESPONSE_CODE, &http_code);
-    const int status = static_cast<int>(http_code);
-    if (status < 200 || status >= 300) {
+    curl_easy_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &http_code);
+    const int status_code = static_cast<int>(http_code);
+    if (status_code < 200 || status_code >= 300) {
         return ApiResult<ProjectDocument>::failure(
-            status, extract_http_error_message(status, response_body));
+            status_code, extract_http_error_message(status_code, response_body));
     }
 
-    const auto parsed = nlohmann::json::parse(response_body, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        return ApiResult<ProjectDocument>::failure(status, "Backend returned an invalid document.");
+    const auto parsed_json = nlohmann::json::parse(response_body, nullptr, false);
+    if (parsed_json.is_discarded() || !parsed_json.is_object()) {
+        return ApiResult<ProjectDocument>::failure(
+            status_code, "Backend returned an invalid document.");
     }
-    return ApiResult<ProjectDocument>::success(normalize::normalize_document(parsed));
+    return ApiResult<ProjectDocument>::success(normalize::normalize_document(parsed_json));
 }
 
 ApiResult<std::vector<Memory>> CowriterApi::list_memories(const std::string& project_id) const {
-    auto res = request_json(project_url(base_url_, project_id) + "/memories", "GET");
-    if (!res.ok()) {
-        return ApiResult<std::vector<Memory>>::failure(res.error->status_code, res.error->message);
+    auto json_response = request_json(project_url(base_url_, project_id) + "/memories", "GET");
+    if (!json_response.ok()) {
+        return ApiResult<std::vector<Memory>>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_array()) {
+    if (!json_response.value->is_array()) {
         return ApiResult<std::vector<Memory>>::failure(
             502, "Backend returned an invalid memory list.");
     }
-    return ApiResult<std::vector<Memory>>::success(normalize::normalize_memories(*res.value));
+    return ApiResult<std::vector<Memory>>::success(
+        normalize::normalize_memories(*json_response.value));
 }
 
 ApiResult<std::vector<SupportedProvider>> CowriterApi::list_supported_providers() const {
-    auto res = request_json(base_url_ + "/api/providers/", "GET");
-    if (!res.ok()) {
+    auto json_response = request_json(base_url_ + "/api/providers/", "GET");
+    if (!json_response.ok()) {
         return ApiResult<std::vector<SupportedProvider>>::failure(
-            res.error->status_code, res.error->message);
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_array()) {
+    if (!json_response.value->is_array()) {
         return ApiResult<std::vector<SupportedProvider>>::failure(
             502, "Backend returned an invalid provider list.");
     }
     return ApiResult<std::vector<SupportedProvider>>::success(
-        normalize::normalize_supported_providers(*res.value));
+        normalize::normalize_supported_providers(*json_response.value));
 }
 
 ApiResult<std::vector<ProviderConnection>> CowriterApi::list_connections() const {
-    auto res = request_json(base_url_ + "/api/provider-connections/", "GET");
-    if (!res.ok()) {
+    auto json_response = request_json(base_url_ + "/api/provider-connections/", "GET");
+    if (!json_response.ok()) {
         return ApiResult<std::vector<ProviderConnection>>::failure(
-            res.error->status_code, res.error->message);
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_array()) {
+    if (!json_response.value->is_array()) {
         return ApiResult<std::vector<ProviderConnection>>::failure(
             502, "Backend returned an invalid provider connection list.");
     }
     return ApiResult<std::vector<ProviderConnection>>::success(
-        normalize::normalize_connections(*res.value));
+        normalize::normalize_connections(*json_response.value));
 }
 
 ApiResult<std::vector<ProviderModel>> CowriterApi::list_models(std::int64_t connection_id) const {
     const std::string url =
         base_url_ + "/api/provider-connections/" + std::to_string(connection_id) + "/models";
-    auto res = request_json(url, "GET");
-    if (!res.ok()) {
+    auto json_response = request_json(url, "GET");
+    if (!json_response.ok()) {
         return ApiResult<std::vector<ProviderModel>>::failure(
-            res.error->status_code, res.error->message);
+            json_response.error->status_code, json_response.error->message);
     }
-    const bool valid_shape =
-        res.value->is_array() ||
-        (res.value->is_object() && res.value->contains("models") && (*res.value)["models"].is_array());
-    if (!valid_shape) {
+    const bool has_valid_shape =
+        json_response.value->is_array() ||
+        (json_response.value->is_object() && json_response.value->contains("models") &&
+         (*json_response.value)["models"].is_array());
+    if (!has_valid_shape) {
         return ApiResult<std::vector<ProviderModel>>::failure(
             502, "Backend returned an invalid provider model list.");
     }
-    return ApiResult<std::vector<ProviderModel>>::success(normalize::normalize_models(*res.value));
+    return ApiResult<std::vector<ProviderModel>>::success(
+        normalize::normalize_models(*json_response.value));
 }
 
 ApiResult<ConnectResult> CowriterApi::connect_provider(const ConnectProviderInput& input) const {
-    nlohmann::json body = {
+    nlohmann::json request_body = {
         {"auth_method", auth_method_wire(input.auth_method)},
         {"api_key", input.api_key ? nlohmann::json(*input.api_key) : nlohmann::json(nullptr)},
         {"account_label",
@@ -679,15 +707,16 @@ ApiResult<ConnectResult> CowriterApi::connect_provider(const ConnectProviderInpu
     };
     const std::string url =
         base_url_ + "/api/providers/" + encode_uri_component(input.provider_id) + "/connect";
-    auto res = request_json(url, "POST", body.dump());
-    if (!res.ok()) {
-        return ApiResult<ConnectResult>::failure(res.error->status_code, res.error->message);
+    auto json_response = request_json(url, "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<ConnectResult>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    auto normalized = normalize::normalize_connect_result(*res.value);
-    if (!normalized.connected.has_value() && !normalized.authorize.has_value()) {
+    auto connect_result = normalize::normalize_connect_result(*json_response.value);
+    if (!connect_result.connected.has_value() && !connect_result.authorize.has_value()) {
         return ApiResult<ConnectResult>::failure(502, "Backend returned an invalid connect response.");
     }
-    return ApiResult<ConnectResult>::success(std::move(normalized));
+    return ApiResult<ConnectResult>::success(std::move(connect_result));
 }
 
 EmptyResult CowriterApi::disconnect_provider(std::int64_t connection_id) const {
@@ -701,16 +730,17 @@ ApiResult<OAuthConnectionStatus> CowriterApi::poll_oauth_status(
     const std::string& attempt_id) const {
     const std::string url = base_url_ + "/api/providers/" + encode_uri_component(provider_id) +
                             "/oauth/status/" + encode_uri_component(attempt_id);
-    auto res = request_json(url, "GET");
-    if (!res.ok()) {
+    auto json_response = request_json(url, "GET");
+    if (!json_response.ok()) {
         return ApiResult<OAuthConnectionStatus>::failure(
-            res.error->status_code, res.error->message);
+            json_response.error->status_code, json_response.error->message);
     }
-    if (!res.value->is_object()) {
+    if (!json_response.value->is_object()) {
         return ApiResult<OAuthConnectionStatus>::failure(
             502, "Backend returned an invalid OAuth status.");
     }
-    return ApiResult<OAuthConnectionStatus>::success(normalize::normalize_oauth_status(*res.value));
+    return ApiResult<OAuthConnectionStatus>::success(
+        normalize::normalize_oauth_status(*json_response.value));
 }
 
 }  // namespace cowriter

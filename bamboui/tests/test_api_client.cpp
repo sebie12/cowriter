@@ -29,19 +29,19 @@ using nlohmann::json;
 namespace {
 
 struct EnvGuard {
-    std::string key;
-    std::optional<std::string> previous;
+    std::string env_key;
+    std::optional<std::string> previous_value;
 
-    explicit EnvGuard(std::string k) : key(std::move(k)) {
-        if (const char* v = std::getenv(key.c_str())) {
-            previous = std::string(v);
+    explicit EnvGuard(std::string variable_name) : env_key(std::move(variable_name)) {
+        if (const char* existing_value = std::getenv(env_key.c_str())) {
+            previous_value = std::string(existing_value);
         }
     }
     ~EnvGuard() {
-        if (previous.has_value()) {
-            setenv(key.c_str(), previous->c_str(), 1);
+        if (previous_value.has_value()) {
+            setenv(env_key.c_str(), previous_value->c_str(), 1);
         } else {
-            unsetenv(key.c_str());
+            unsetenv(env_key.c_str());
         }
     }
 };
@@ -66,159 +66,176 @@ public:
     using Handler = std::function<MockResponse(const CapturedRequest&)>;
 
     explicit LoopbackHttpServer(Handler handler) : handler_(std::move(handler)) {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (listen_fd_ < 0) {
+        listen_socket_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listen_socket_ < 0) {
             return;
         }
-        int opt = 1;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        int reuse_address = 1;
+        ::setsockopt(listen_socket_, SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address));
 
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
+        sockaddr_in listen_address{};
+        listen_address.sin_family = AF_INET;
+        listen_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        listen_address.sin_port = 0;
 
-        if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(listen_fd_, 8) != 0) {
-            ::close(listen_fd_);
-            listen_fd_ = -1;
+        if (::bind(
+                listen_socket_,
+                reinterpret_cast<sockaddr*>(&listen_address),
+                sizeof(listen_address)) != 0 ||
+            ::listen(listen_socket_, 8) != 0) {
+            ::close(listen_socket_);
+            listen_socket_ = -1;
             return;
         }
 
-        socklen_t len = sizeof(addr);
-        if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
-            ::close(listen_fd_);
-            listen_fd_ = -1;
+        socklen_t address_length = sizeof(listen_address);
+        if (::getsockname(
+                listen_socket_,
+                reinterpret_cast<sockaddr*>(&listen_address),
+                &address_length) != 0) {
+            ::close(listen_socket_);
+            listen_socket_ = -1;
             return;
         }
-        port_ = ntohs(addr.sin_port);
+        port_ = ntohs(listen_address.sin_port);
         running_.store(true);
         worker_ = std::thread([this]() { serve_loop(); });
     }
 
     ~LoopbackHttpServer() {
         running_.store(false);
-        if (listen_fd_ >= 0) {
-            ::shutdown(listen_fd_, SHUT_RDWR);
-            ::close(listen_fd_);
-            listen_fd_ = -1;
+        if (listen_socket_ >= 0) {
+            ::shutdown(listen_socket_, SHUT_RDWR);
+            ::close(listen_socket_);
+            listen_socket_ = -1;
         }
         if (worker_.joinable()) {
             worker_.join();
         }
     }
 
-    bool ready() const { return listen_fd_ >= 0 && port_ != 0; }
+    bool ready() const { return listen_socket_ >= 0 && port_ != 0; }
     std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_); }
 
 private:
     static std::size_t parse_content_length(const std::string& headers) {
         const std::string needle = "content-length:";
-        std::string lower = headers;
-        for (char& ch : lower) {
-            if (ch >= 'A' && ch <= 'Z') {
-                ch = static_cast<char>(ch - 'A' + 'a');
+        std::string lowercase_headers = headers;
+        for (char& character : lowercase_headers) {
+            if (character >= 'A' && character <= 'Z') {
+                character = static_cast<char>(character - 'A' + 'a');
             }
         }
-        const auto pos = lower.find(needle);
-        if (pos == std::string::npos) {
+        const auto header_position = lowercase_headers.find(needle);
+        if (header_position == std::string::npos) {
             return 0;
         }
-        std::size_t i = pos + needle.size();
-        while (i < lower.size() && (lower[i] == ' ' || lower[i] == '\t')) {
-            ++i;
+        std::size_t cursor = header_position + needle.size();
+        while (cursor < lowercase_headers.size() &&
+               (lowercase_headers[cursor] == ' ' || lowercase_headers[cursor] == '\t')) {
+            ++cursor;
         }
-        std::size_t value = 0;
-        while (i < lower.size() && lower[i] >= '0' && lower[i] <= '9') {
-            value = value * 10 + static_cast<std::size_t>(lower[i] - '0');
-            ++i;
+        std::size_t content_length = 0;
+        while (cursor < lowercase_headers.size() &&
+               lowercase_headers[cursor] >= '0' && lowercase_headers[cursor] <= '9') {
+            content_length =
+                content_length * 10 + static_cast<std::size_t>(lowercase_headers[cursor] - '0');
+            ++cursor;
         }
-        return value;
+        return content_length;
     }
 
-    static bool send_all(int fd, std::string_view data) {
-        std::size_t sent = 0;
-        while (sent < data.size()) {
-            const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
-            if (n <= 0) {
+    static bool send_all(int socket_fd, std::string_view data) {
+        std::size_t bytes_sent_total = 0;
+        while (bytes_sent_total < data.size()) {
+            const ssize_t bytes_sent = ::send(
+                socket_fd,
+                data.data() + bytes_sent_total,
+                data.size() - bytes_sent_total,
+                MSG_NOSIGNAL);
+            if (bytes_sent <= 0) {
                 return false;
             }
-            sent += static_cast<std::size_t>(n);
+            bytes_sent_total += static_cast<std::size_t>(bytes_sent);
         }
         return true;
     }
 
     void serve_loop() {
         while (running_.load()) {
-            const int client = ::accept(listen_fd_, nullptr, nullptr);
-            if (client < 0) {
+            const int client_socket = ::accept(listen_socket_, nullptr, nullptr);
+            if (client_socket < 0) {
                 break;
             }
 
-            std::string raw;
-            char buf[4096];
+            std::string raw_request;
+            char receive_buffer[4096];
             std::size_t header_end = std::string::npos;
             std::size_t content_length = 0;
             while (true) {
-                const ssize_t n = ::recv(client, buf, sizeof(buf), 0);
-                if (n <= 0) {
+                const ssize_t bytes_received =
+                    ::recv(client_socket, receive_buffer, sizeof(receive_buffer), 0);
+                if (bytes_received <= 0) {
                     break;
                 }
-                raw.append(buf, static_cast<std::size_t>(n));
+                raw_request.append(receive_buffer, static_cast<std::size_t>(bytes_received));
                 if (header_end == std::string::npos) {
-                    header_end = raw.find("\r\n\r\n");
+                    header_end = raw_request.find("\r\n\r\n");
                     if (header_end != std::string::npos) {
-                        content_length = parse_content_length(raw.substr(0, header_end));
+                        content_length = parse_content_length(raw_request.substr(0, header_end));
                     }
                 }
                 if (header_end != std::string::npos &&
-                    raw.size() >= header_end + 4 + content_length) {
+                    raw_request.size() >= header_end + 4 + content_length) {
                     break;
                 }
             }
 
             if (header_end != std::string::npos) {
-                CapturedRequest req;
-                req.raw_headers = raw.substr(0, header_end);
-                req.body = raw.substr(header_end + 4, content_length);
-                const auto first_eol = req.raw_headers.find("\r\n");
-                const std::string request_line = req.raw_headers.substr(0, first_eol);
-                const auto sp1 = request_line.find(' ');
-                const auto sp2 = (sp1 != std::string::npos) ? request_line.find(' ', sp1 + 1) : std::string::npos;
-                if (sp1 != std::string::npos && sp2 != std::string::npos) {
-                    req.method = request_line.substr(0, sp1);
-                    req.path = request_line.substr(sp1 + 1, sp2 - sp1 - 1);
+                CapturedRequest request;
+                request.raw_headers = raw_request.substr(0, header_end);
+                request.body = raw_request.substr(header_end + 4, content_length);
+                const auto first_line_end = request.raw_headers.find("\r\n");
+                const std::string request_line = request.raw_headers.substr(0, first_line_end);
+                const auto first_space = request_line.find(' ');
+                const auto second_space = (first_space != std::string::npos)
+                                              ? request_line.find(' ', first_space + 1)
+                                              : std::string::npos;
+                if (first_space != std::string::npos && second_space != std::string::npos) {
+                    request.method = request_line.substr(0, first_space);
+                    request.path =
+                        request_line.substr(first_space + 1, second_space - first_space - 1);
                 }
 
-                const MockResponse resp = handler_(req);
-                if (!resp.streamed_chunks.empty()) {
-                    const std::string head =
-                        "HTTP/1.1 " + std::to_string(resp.status) + " OK\r\n"
-                        "Content-Type: " + resp.content_type + "\r\n"
+                const MockResponse response = handler_(request);
+                if (!response.streamed_chunks.empty()) {
+                    const std::string response_head =
+                        "HTTP/1.1 " + std::to_string(response.status) + " OK\r\n"
+                        "Content-Type: " + response.content_type + "\r\n"
                         "Connection: close\r\n\r\n";
-                    if (send_all(client, head)) {
-                        for (const auto& chunk : resp.streamed_chunks) {
-                            if (!send_all(client, chunk)) {
+                    if (send_all(client_socket, response_head)) {
+                        for (const auto& chunk : response.streamed_chunks) {
+                            if (!send_all(client_socket, chunk)) {
                                 break;
                             }
                         }
                     }
                 } else {
-                    const std::string full =
-                        "HTTP/1.1 " + std::to_string(resp.status) + " OK\r\n"
-                        "Content-Type: " + resp.content_type + "\r\n"
-                        "Content-Length: " + std::to_string(resp.body.size()) + "\r\n"
+                    const std::string full_response =
+                        "HTTP/1.1 " + std::to_string(response.status) + " OK\r\n"
+                        "Content-Type: " + response.content_type + "\r\n"
+                        "Content-Length: " + std::to_string(response.body.size()) + "\r\n"
                         "Connection: close\r\n\r\n" +
-                        resp.body;
-                    send_all(client, full);
+                        response.body;
+                    send_all(client_socket, full_response);
                 }
             }
-            ::close(client);
+            ::close(client_socket);
         }
     }
 
     Handler handler_;
-    int listen_fd_ = -1;
+    int listen_socket_ = -1;
     std::uint16_t port_ = 0;
     std::atomic<bool> running_{false};
     std::thread worker_;
@@ -266,7 +283,7 @@ TEST_CASE("normalize_provider_id and normalize_auth_method match desktop rules",
 }
 
 TEST_CASE("normalize_supported_provider deduplicates auth methods", "[api][normalize]") {
-    const json raw = {
+    const json provider_json = {
         {"id", "Google-Gemini"},
         {"name", "Google Gemini"},
         {"description", "Connect with API key or OAuth."},
@@ -274,7 +291,7 @@ TEST_CASE("normalize_supported_provider deduplicates auth methods", "[api][norma
         {"auth_methods", {"API-Key", "apikey", "OAuth 2.0", "oauth2", "   "}},
     };
 
-    const auto provider = normalize::normalize_supported_provider(raw);
+    const auto provider = normalize::normalize_supported_provider(provider_json);
     REQUIRE(provider.id == "google_gemini");
     REQUIRE(provider.name == "Google Gemini");
     REQUIRE(provider.description == "Connect with API key or OAuth.");
@@ -283,7 +300,7 @@ TEST_CASE("normalize_supported_provider deduplicates auth methods", "[api][norma
 }
 
 TEST_CASE("normalize_connection handles all fields and statuses leniently", "[api][normalize]") {
-    const json raw = {
+    const json connection_json = {
         {"id", 4},
         {"provider", "OpenAI"},
         {"auth_method", "API-Key"},
@@ -294,23 +311,23 @@ TEST_CASE("normalize_connection handles all fields and statuses leniently", "[ap
         {"updated_at", "2026-08-26T12:05:00Z"},
     };
 
-    const auto conn = normalize::normalize_connection(raw);
-    REQUIRE(conn.id == 4);
-    REQUIRE(conn.provider_id == "openai");
-    REQUIRE(conn.auth_type == "api_key");
-    REQUIRE(conn.account_label == "OpenAI API key");
-    REQUIRE(!conn.endpoint_url.has_value());
-    REQUIRE(conn.status == ConnectionStatus::Connected);
-    REQUIRE(conn.created_at == "2026-08-26T12:00:00Z");
-    REQUIRE(conn.updated_at == "2026-08-26T12:05:00Z");
+    const auto connection = normalize::normalize_connection(connection_json);
+    REQUIRE(connection.id == 4);
+    REQUIRE(connection.provider_id == "openai");
+    REQUIRE(connection.auth_type == "api_key");
+    REQUIRE(connection.account_label == "OpenAI API key");
+    REQUIRE(!connection.endpoint_url.has_value());
+    REQUIRE(connection.status == ConnectionStatus::Connected);
+    REQUIRE(connection.created_at == "2026-08-26T12:00:00Z");
+    REQUIRE(connection.updated_at == "2026-08-26T12:05:00Z");
 
-    const auto fallback = normalize::normalize_connection(json::object());
-    REQUIRE(fallback.id == 0);
-    REQUIRE(fallback.status == ConnectionStatus::Disconnected);
+    const auto fallback_connection = normalize::normalize_connection(json::object());
+    REQUIRE(fallback_connection.id == 0);
+    REQUIRE(fallback_connection.status == ConnectionStatus::Disconnected);
 }
 
 TEST_CASE("normalize_models propagates provider fallback and tool capabilities", "[api][normalize]") {
-    const json raw = {
+    const json models_json = {
         {"connection_id", 7},
         {"provider", "Ollama"},
         {"models",
@@ -334,7 +351,7 @@ TEST_CASE("normalize_models propagates provider fallback and tool capabilities",
          }},
     };
 
-    const auto models = normalize::normalize_models(raw);
+    const auto models = normalize::normalize_models(models_json);
     REQUIRE(models.size() == 3);
 
     REQUIRE(models[0].id == "qwen3.5:4b");
@@ -354,7 +371,7 @@ TEST_CASE("normalize_models propagates provider fallback and tool capabilities",
 }
 
 TEST_CASE("normalize_connect_result distinguishes immediate connection and OAuth", "[api][normalize]") {
-    const json immediate = {
+    const json immediate_json = {
         {"id", 9},
         {"provider", "ollama"},
         {"auth_method", "local"},
@@ -362,48 +379,48 @@ TEST_CASE("normalize_connect_result distinguishes immediate connection and OAuth
         {"endpoint_url", "http://127.0.0.1:11434"},
         {"status", "connected"},
     };
-    const auto res_conn = normalize::normalize_connect_result(immediate);
-    REQUIRE(res_conn.connected.has_value());
-    REQUIRE(!res_conn.authorize.has_value());
-    REQUIRE(res_conn.connected->id == 9);
-    REQUIRE(res_conn.connected->endpoint_url == "http://127.0.0.1:11434");
+    const auto connected_result = normalize::normalize_connect_result(immediate_json);
+    REQUIRE(connected_result.connected.has_value());
+    REQUIRE(!connected_result.authorize.has_value());
+    REQUIRE(connected_result.connected->id == 9);
+    REQUIRE(connected_result.connected->endpoint_url == "http://127.0.0.1:11434");
 
-    const json oauth_start = {
+    const json oauth_start_json = {
         {"provider", "Google-Gemini"},
         {"status", "connecting"},
         {"attempt_id", "att-123"},
         {"authorization_url", "https://accounts.example.com/auth"},
     };
-    const auto res_oauth = normalize::normalize_connect_result(oauth_start);
-    REQUIRE(!res_oauth.connected.has_value());
-    REQUIRE(res_oauth.authorize.has_value());
-    REQUIRE(res_oauth.authorize->provider_id == "google_gemini");
-    REQUIRE(res_oauth.authorize->attempt_id == "att-123");
-    REQUIRE(res_oauth.authorize->authorization_url == "https://accounts.example.com/auth");
+    const auto oauth_result = normalize::normalize_connect_result(oauth_start_json);
+    REQUIRE(!oauth_result.connected.has_value());
+    REQUIRE(oauth_result.authorize.has_value());
+    REQUIRE(oauth_result.authorize->provider_id == "google_gemini");
+    REQUIRE(oauth_result.authorize->attempt_id == "att-123");
+    REQUIRE(oauth_result.authorize->authorization_url == "https://accounts.example.com/auth");
 }
 
 TEST_CASE("normalize_oauth_status parses connecting, connected, and error states", "[api][normalize]") {
-    const auto pending =
+    const auto pending_status =
         normalize::normalize_oauth_status({{"provider", "gemini"}, {"status", "connecting"}});
-    REQUIRE(pending.provider_id == "gemini");
-    REQUIRE(pending.status == OAuthState::Connecting);
-    REQUIRE(!pending.error.has_value());
+    REQUIRE(pending_status.provider_id == "gemini");
+    REQUIRE(pending_status.status == OAuthState::Connecting);
+    REQUIRE(!pending_status.error.has_value());
 
-    const auto done =
+    const auto connected_status =
         normalize::normalize_oauth_status({{"provider", "gemini"}, {"status", "connected"}});
-    REQUIRE(done.status == OAuthState::Connected);
+    REQUIRE(connected_status.status == OAuthState::Connected);
 
-    const auto failed = normalize::normalize_oauth_status(
+    const auto failed_status = normalize::normalize_oauth_status(
         {{"provider", "gemini"}, {"status", "error"}, {"error", "Authorization denied"}});
-    REQUIRE(failed.status == OAuthState::Error);
-    REQUIRE(failed.error == "Authorization denied");
+    REQUIRE(failed_status.status == OAuthState::Error);
+    REQUIRE(failed_status.error == "Authorization denied");
 }
 
 // ── normalize: project, conversation merging, tool calls, stats ────────────
 
 TEST_CASE("normalize_project merges messages and tool calls stably sorted by timestamp",
           "[api][normalize]") {
-    const json raw = {
+    const json project_json = {
         {"id", 12},
         {"name", "Thesis"},
         {"description", "Use an academic tone."},
@@ -465,7 +482,7 @@ TEST_CASE("normalize_project merges messages and tool calls stably sorted by tim
          }}},
     };
 
-    const auto project = normalize::normalize_project(raw);
+    const auto project = normalize::normalize_project(project_json);
     REQUIRE(project.id == "12");
     REQUIRE(project.title == "Thesis");
     REQUIRE(project.path == "/home/user/thesis");
@@ -484,16 +501,16 @@ TEST_CASE("normalize_project merges messages and tool calls stably sorted by tim
     REQUIRE(std::get<Message>(project.conversation_items[0]).role == Role::User);
 
     REQUIRE(std::holds_alternative<ToolCall>(project.conversation_items[1]));
-    const auto& tc = std::get<ToolCall>(project.conversation_items[1]);
-    REQUIRE(tc.id == "tool-call-7");
-    REQUIRE(tc.provider_call_id == "call_abc");
-    REQUIRE(tc.tool_name == "read_file");
-    REQUIRE(tc.status == ToolCallStatus::Completed);
-    REQUIRE(tc.input["path"] == "main.tex");
-    REQUIRE(tc.output["content"] == "Hello");
-    REQUIRE(tc.provider == "ollama");
-    REQUIRE(tc.model == "qwen3.5:4b");
-    REQUIRE(tc.finished_at == "2026-09-19T10:00:02Z");
+    const auto& tool_call = std::get<ToolCall>(project.conversation_items[1]);
+    REQUIRE(tool_call.id == "tool-call-7");
+    REQUIRE(tool_call.provider_call_id == "call_abc");
+    REQUIRE(tool_call.tool_name == "read_file");
+    REQUIRE(tool_call.status == ToolCallStatus::Completed);
+    REQUIRE(tool_call.input["path"] == "main.tex");
+    REQUIRE(tool_call.output["content"] == "Hello");
+    REQUIRE(tool_call.provider == "ollama");
+    REQUIRE(tool_call.model == "qwen3.5:4b");
+    REQUIRE(tool_call.finished_at == "2026-09-19T10:00:02Z");
 
     REQUIRE(std::holds_alternative<Message>(project.conversation_items[2]));
     REQUIRE(std::get<Message>(project.conversation_items[2]).id == "103");
@@ -501,12 +518,12 @@ TEST_CASE("normalize_project merges messages and tool calls stably sorted by tim
 }
 
 TEST_CASE("normalize_project handles missing fields and invalid draft leniently", "[api][normalize]") {
-    const json sparse = {
+    const json sparse_project_json = {
         {"id", 5},
         {"name", "Sparse"},
         {"draft", {{"type", "paragraph"}}},
     };
-    const auto project = normalize::normalize_project(sparse);
+    const auto project = normalize::normalize_project(sparse_project_json);
     REQUIRE(project.id == "5");
     REQUIRE(project.title == "Sparse");
     REQUIRE(!project.path.has_value());
@@ -514,24 +531,24 @@ TEST_CASE("normalize_project handles missing fields and invalid draft leniently"
     REQUIRE(!project.draft.has_value());
     REQUIRE(project.conversation_items.empty());
 
-    const auto non_obj = normalize::normalize_project(json::array());
-    REQUIRE(non_obj.id.empty());
+    const auto project_from_array = normalize::normalize_project(json::array());
+    REQUIRE(project_from_array.id.empty());
 }
 
 TEST_CASE("normalize_tool_call covers statuses and id formats", "[api][normalize]") {
-    const auto pending = normalize::normalize_tool_call({{"id", "42"}, {"status", "pending"}});
-    REQUIRE(pending.id == "tool-call-42");
-    REQUIRE(pending.status == ToolCallStatus::Pending);
+    const auto pending_call = normalize::normalize_tool_call({{"id", "42"}, {"status", "pending"}});
+    REQUIRE(pending_call.id == "tool-call-42");
+    REQUIRE(pending_call.status == ToolCallStatus::Pending);
 
-    const auto prefixed =
-        normalize::normalize_tool_call({{"id", "tool-call-9"}, {"status", "failed"}, {"error", "boom"}});
-    REQUIRE(prefixed.id == "tool-call-9");
-    REQUIRE(prefixed.status == ToolCallStatus::Failed);
-    REQUIRE(prefixed.error == "boom");
+    const auto failed_call = normalize::normalize_tool_call(
+        {{"id", "tool-call-9"}, {"status", "failed"}, {"error", "boom"}});
+    REQUIRE(failed_call.id == "tool-call-9");
+    REQUIRE(failed_call.status == ToolCallStatus::Failed);
+    REQUIRE(failed_call.error == "boom");
 }
 
 TEST_CASE("normalize_conversation_stats parses totals, models, and tools", "[api][normalize]") {
-    const json raw = {
+    const json stats_json = {
         {"total_tokens", 76287},
         {"prompt_tokens", 74548},
         {"completion_tokens", 1739},
@@ -557,7 +574,7 @@ TEST_CASE("normalize_conversation_stats parses totals, models, and tools", "[api
         {"untracked_replies", 2},
     };
 
-    const auto stats = normalize::normalize_conversation_stats(raw);
+    const auto stats = normalize::normalize_conversation_stats(stats_json);
     REQUIRE(stats.total_tokens == 76287);
     REQUIRE(stats.prompt_tokens == 74548);
     REQUIRE(stats.completion_tokens == 1739);
@@ -576,7 +593,7 @@ TEST_CASE("normalize_conversation_stats parses totals, models, and tools", "[api
 // ── normalize: documents, memories, citations ──────────────────────────────
 
 TEST_CASE("normalize_document, normalize_memory, and normalize_citation", "[api][normalize]") {
-    const json raw_doc = {
+    const json document_json = {
         {"id", 3},
         {"filename", "rivers.pdf"},
         {"extension", "pdf"},
@@ -594,18 +611,18 @@ TEST_CASE("normalize_document, normalize_memory, and normalize_citation", "[api]
         {"language", "en"},
         {"details_source", "file"},
     };
-    const auto doc = normalize::normalize_document(raw_doc);
-    REQUIRE(doc.id == 3);
-    REQUIRE(doc.filename == "rivers.pdf");
-    REQUIRE(doc.index_status == DocumentIndexStatus::Ready);
-    REQUIRE(doc.extraction == "layout-ocr");
-    REQUIRE(doc.page_count == 12);
-    REQUIRE(doc.title == "River Sediment Transport");
-    REQUIRE(doc.authors == std::vector<std::string>{"Ada Lovelace", "Alan Turing"});
-    REQUIRE(doc.year == 2024);
-    REQUIRE(doc.details_source == DetailsSource::File);
+    const auto document = normalize::normalize_document(document_json);
+    REQUIRE(document.id == 3);
+    REQUIRE(document.filename == "rivers.pdf");
+    REQUIRE(document.index_status == DocumentIndexStatus::Ready);
+    REQUIRE(document.extraction == "layout-ocr");
+    REQUIRE(document.page_count == 12);
+    REQUIRE(document.title == "River Sediment Transport");
+    REQUIRE(document.authors == std::vector<std::string>{"Ada Lovelace", "Alan Turing"});
+    REQUIRE(document.year == 2024);
+    REQUIRE(document.details_source == DetailsSource::File);
 
-    const json raw_mem = {
+    const json memory_json = {
         {"id", 8},
         {"topic", "Scope"},
         {"content", "Focus on European rivers."},
@@ -613,13 +630,13 @@ TEST_CASE("normalize_document, normalize_memory, and normalize_citation", "[api]
         {"created_at", "2026-09-01T11:00:00Z"},
         {"updated_at", nullptr},
     };
-    const auto mem = normalize::normalize_memory(raw_mem);
-    REQUIRE(mem.id == 8);
-    REQUIRE(mem.topic == "Scope");
-    REQUIRE(mem.hidden);
-    REQUIRE(mem.updated_at == "2026-09-01T11:00:00Z");
+    const auto memory = normalize::normalize_memory(memory_json);
+    REQUIRE(memory.id == 8);
+    REQUIRE(memory.topic == "Scope");
+    REQUIRE(memory.hidden);
+    REQUIRE(memory.updated_at == "2026-09-01T11:00:00Z");
 
-    const json raw_cit = {
+    const json citation_json = {
         {"id", 1},
         {"document_id", 3},
         {"number", 2},
@@ -631,18 +648,19 @@ TEST_CASE("normalize_document, normalize_memory, and normalize_citation", "[api]
         {"bib_file", "refs.bib"},
         {"bib_registered", true},
     };
-    const auto cit = normalize::normalize_citation(raw_cit);
-    REQUIRE(cit.id == 1);
-    REQUIRE(cit.document_id == 3);
-    REQUIRE(cit.number == 2);
-    REQUIRE(cit.page == 4);
-    REQUIRE(cit.origin == CitationOrigin::Essay);
-    REQUIRE(cit.cite_key == "flores2021");
-    REQUIRE(cit.bib_registered);
+    const auto citation = normalize::normalize_citation(citation_json);
+    REQUIRE(citation.id == 1);
+    REQUIRE(citation.document_id == 3);
+    REQUIRE(citation.number == 2);
+    REQUIRE(citation.page == 4);
+    REQUIRE(citation.origin == CitationOrigin::Essay);
+    REQUIRE(citation.cite_key == "flores2021");
+    REQUIRE(citation.bib_registered);
 
-    const auto bad_page = normalize::normalize_citation({{"page", 0}, {"origin", "draft"}});
-    REQUIRE(!bad_page.page.has_value());
-    REQUIRE(bad_page.origin == CitationOrigin::Draft);
+    const auto invalid_page_citation =
+        normalize::normalize_citation({{"page", 0}, {"origin", "draft"}});
+    REQUIRE(!invalid_page_citation.page.has_value());
+    REQUIRE(invalid_page_citation.origin == CitationOrigin::Draft);
 }
 
 TEST_CASE("normalize_chat_event rejects incomplete events gracefully", "[api][normalize]") {
@@ -662,7 +680,7 @@ TEST_CASE("normalize_chat_event rejects incomplete events gracefully", "[api][no
 
 TEST_CASE("NdjsonStreamParser parses multi-event streams across arbitrary chunk splits",
           "[api][ndjson]") {
-    const std::string wire =
+    const std::string wire_stream =
         "\r\n"
         "{\"type\":\"assistant_start\",\"id\":\"a-1\",\"created_at\":\"2026-09-19T10:00:00Z\"}\r\n"
         "{\"type\":\"tool_call\",\"tool_call\":{\"id\":7,\"tool_name\":\"read_file\","
@@ -679,10 +697,10 @@ TEST_CASE("NdjsonStreamParser parses multi-event streams across arbitrary chunk 
         "{\"type\":\"done\"}";
 
     std::vector<ChatStreamEvent> events;
-    NdjsonStreamParser parser([&events](const ChatStreamEvent& ev) { events.push_back(ev); });
+    NdjsonStreamParser parser([&events](const ChatStreamEvent& event) { events.push_back(event); });
 
-    for (std::size_t i = 0; i < wire.size(); i += 3) {
-        parser.feed(std::string_view(wire).substr(i, 3));
+    for (std::size_t offset = 0; offset < wire_stream.size(); offset += 3) {
+        parser.feed(std::string_view(wire_stream).substr(offset, 3));
     }
     REQUIRE(events.size() == 6);
 
@@ -720,7 +738,7 @@ TEST_CASE("NdjsonStreamParser parses multi-event streams across arbitrary chunk 
 TEST_CASE("NdjsonStreamParser emits StreamErrorEvent and handles pre-cancelled stream_chat",
           "[api][ndjson]") {
     std::vector<ChatStreamEvent> events;
-    NdjsonStreamParser parser([&events](const ChatStreamEvent& ev) { events.push_back(ev); });
+    NdjsonStreamParser parser([&events](const ChatStreamEvent& event) { events.push_back(event); });
     parser.feed("{\"type\":\"error\",\"error\":\"Rate limit exceeded\"}\n");
     parser.finish();
 
@@ -729,56 +747,58 @@ TEST_CASE("NdjsonStreamParser emits StreamErrorEvent and handles pre-cancelled s
     REQUIRE(std::get<StreamErrorEvent>(events[0]).error == "Rate limit exceeded");
 
     CowriterApi api("http://127.0.0.1:1");
-    ChatRequest req;
-    req.project_id = "1";
-    req.connection_id = 1;
-    req.provider = "openai";
-    req.model = "gpt-4.1";
-    req.message = "Hello";
+    ChatRequest chat_request;
+    chat_request.project_id = "1";
+    chat_request.connection_id = 1;
+    chat_request.provider = "openai";
+    chat_request.model = "gpt-4.1";
+    chat_request.message = "Hello";
 
-    std::atomic<bool> cancel{true};
-    const auto res = api.stream_chat(req, [](const ChatStreamEvent&) {}, &cancel);
-    REQUIRE(!res.ok());
-    REQUIRE(!res.error->is_unreachable());
-    REQUIRE(res.error->status_code == 499);
+    std::atomic<bool> cancel_flag{true};
+    const auto stream_result =
+        api.stream_chat(chat_request, [](const ChatStreamEvent&) {}, &cancel_flag);
+    REQUIRE(!stream_result.ok());
+    REQUIRE(!stream_result.error->is_unreachable());
+    REQUIRE(stream_result.error->status_code == 499);
 }
 
 TEST_CASE("CowriterApi::upload_document rejects nonexistent file before network call", "[api]") {
     CowriterApi api("http://127.0.0.1:1");
-    const auto res = api.upload_document("1", "/nonexistent/cowriter_missing_file_12345.pdf");
-    REQUIRE(!res.ok());
-    REQUIRE(!res.error->is_unreachable());
-    REQUIRE(res.error->status_code == 400);
+    const auto upload_result =
+        api.upload_document("1", "/nonexistent/cowriter_missing_file_12345.pdf");
+    REQUIRE(!upload_result.ok());
+    REQUIRE(!upload_result.error->is_unreachable());
+    REQUIRE(upload_result.error->status_code == 400);
 }
 
 // ── End-to-end libcurl transport tests via loopback mock server ────────────
 
 TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handling",
           "[api][http]") {
-    CapturedRequest last_req;
-    LoopbackHttpServer server([&last_req](const CapturedRequest& req) -> MockResponse {
-        last_req = req;
-        if (req.method == "GET" && req.path == "/api/projects") {
+    CapturedRequest last_request;
+    LoopbackHttpServer server([&last_request](const CapturedRequest& request) -> MockResponse {
+        last_request = request;
+        if (request.method == "GET" && request.path == "/api/projects") {
             return {200, "application/json", R"([{"id":1,"name":"Draft","conversations":[]}])", {}};
         }
-        if (req.method == "POST" && req.path == "/api/projects") {
+        if (request.method == "POST" && request.path == "/api/projects") {
             return {201, "application/json", R"({"id":2,"name":"Created","conversations":[]})", {}};
         }
-        if (req.method == "PUT" && req.path == "/api/projects/2") {
+        if (request.method == "PUT" && request.path == "/api/projects/2") {
             return {200, "application/json", R"({"id":2,"name":"Renamed","conversations":[]})", {}};
         }
-        if (req.method == "POST" && req.path == "/api/projects/2/open") {
+        if (request.method == "POST" && request.path == "/api/projects/2/open") {
             return {200, "application/json", R"({"id":2,"name":"Renamed","conversations":[]})", {}};
         }
-        if (req.method == "DELETE" && req.path == "/api/projects/2/conversation") {
+        if (request.method == "DELETE" && request.path == "/api/projects/2/conversation") {
             return {204, "application/json", "", {}};
         }
-        if (req.method == "GET" && req.path == "/api/projects/2/conversation/stats") {
+        if (request.method == "GET" && request.path == "/api/projects/2/conversation/stats") {
             return {200, "application/json", R"({"total_tokens":50,"prompt_tokens":30,"completion_tokens":20,"models":[],"tools":{},"untracked_replies":0})", {}};
         }
-        if (req.method == "POST" && req.path == "/api/chat") {
-            const auto body = json::parse(req.body, nullptr, false);
-            if (!body.is_discarded() && body.value("model", "") == "bad-model") {
+        if (request.method == "POST" && request.path == "/api/chat") {
+            const auto request_json = json::parse(request.body, nullptr, false);
+            if (!request_json.is_discarded() && request_json.value("model", "") == "bad-model") {
                 return {400, "application/json", R"({"error":"Unknown model"})", {}};
             }
             return {
@@ -794,22 +814,22 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
                 },
             };
         }
-        if (req.method == "POST" && req.path == "/api/projects/2/documents") {
+        if (request.method == "POST" && request.path == "/api/projects/2/documents") {
             return {201, "application/json", R"({"id":11,"filename":"note.txt","extension":"txt","size_bytes":11,"created_at":"2026-09-19T10:00:00Z","index_status":"pending"})", {}};
         }
-        if (req.method == "GET" && req.path == "/api/providers/") {
+        if (request.method == "GET" && request.path == "/api/providers/") {
             return {200, "application/json", R"([{"id":"openai","name":"OpenAI","chat_supported":true,"auth_methods":["api_key"]}])", {}};
         }
-        if (req.method == "GET" && req.path == "/api/provider-connections/4/models") {
+        if (request.method == "GET" && request.path == "/api/provider-connections/4/models") {
             return {200, "application/json", R"({"connection_id":4,"provider":"openai","models":[{"id":"gpt-4.1","name":"gpt-4.1"}]})", {}};
         }
-        if (req.method == "POST" && req.path == "/api/providers/openai/connect") {
+        if (request.method == "POST" && request.path == "/api/providers/openai/connect") {
             return {200, "application/json", R"({"id":4,"provider":"openai","auth_method":"api_key","account_label":"OpenAI","status":"connected"})", {}};
         }
-        if (req.method == "DELETE" && req.path == "/api/provider-connections/4") {
+        if (request.method == "DELETE" && request.path == "/api/provider-connections/4") {
             return {204, "application/json", "", {}};
         }
-        if (req.method == "GET" && req.path == "/api/providers/gemini/oauth/status/att-1") {
+        if (request.method == "GET" && request.path == "/api/providers/gemini/oauth/status/att-1") {
             return {200, "application/json", R"({"provider":"gemini","status":"connected"})", {}};
         }
         return {404, "application/json", R"({"error":"Not found"})", {}};
@@ -828,18 +848,18 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
     REQUIRE(projects.value->size() == 1);
     REQUIRE(projects.value->at(0).title == "Draft");
 
-    CreateProjectInput create_in;
-    create_in.name = "Created";
-    const auto created = api.create_project(create_in);
+    CreateProjectInput create_input;
+    create_input.name = "Created";
+    const auto created = api.create_project(create_input);
     REQUIRE(created.ok());
     REQUIRE(created.value->id == "2");
 
-    ProjectUpdate update_in;
-    update_in.title = "Renamed";
-    const auto updated = api.update_project("2", update_in);
+    ProjectUpdate update_input;
+    update_input.title = "Renamed";
+    const auto updated = api.update_project("2", update_input);
     REQUIRE(updated.ok());
     REQUIRE(updated.value->title == "Renamed");
-    REQUIRE(json::parse(last_req.body) == json{{"name", "Renamed"}});
+    REQUIRE(json::parse(last_request.body) == json{{"name", "Renamed"}});
 
     REQUIRE(api.mark_project_opened("2").ok());
     REQUIRE(api.delete_conversation("2").ok());
@@ -849,58 +869,58 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
     REQUIRE(stats.value->total_tokens == 50);
 
     // Chat NDJSON streaming
-    ChatRequest chat_req;
-    chat_req.project_id = "2";
-    chat_req.connection_id = 4;
-    chat_req.provider = "openai";
-    chat_req.model = "gpt-4.1";
-    chat_req.message = "Hi";
+    ChatRequest chat_request;
+    chat_request.project_id = "2";
+    chat_request.connection_id = 4;
+    chat_request.provider = "openai";
+    chat_request.model = "gpt-4.1";
+    chat_request.message = "Hi";
 
     std::vector<ChatStreamEvent> events;
-    const auto stream_res = api.stream_chat(
-        chat_req, [&events](const ChatStreamEvent& ev) { events.push_back(ev); });
-    REQUIRE(stream_res.ok());
+    const auto stream_result = api.stream_chat(
+        chat_request, [&events](const ChatStreamEvent& event) { events.push_back(event); });
+    REQUIRE(stream_result.ok());
     REQUIRE(events.size() == 5);
     REQUIRE(std::get<AssistantDeltaEvent>(events[1]).content == "Hello ");
     REQUIRE(std::get<AssistantDeltaEvent>(events[2]).content == "world");
     REQUIRE(std::holds_alternative<StreamDoneEvent>(events[4]));
-    REQUIRE(json::parse(last_req.body)["project_id"] == 2);
+    REQUIRE(json::parse(last_request.body)["project_id"] == 2);
 
     // Pre-stream HTTP 400 error extraction
-    chat_req.model = "bad-model";
-    const auto bad_stream = api.stream_chat(chat_req, [](const ChatStreamEvent&) {});
-    REQUIRE(!bad_stream.ok());
-    REQUIRE(bad_stream.error->status_code == 400);
-    REQUIRE(bad_stream.error->message == "Unknown model");
+    chat_request.model = "bad-model";
+    const auto failed_stream = api.stream_chat(chat_request, [](const ChatStreamEvent&) {});
+    REQUIRE(!failed_stream.ok());
+    REQUIRE(failed_stream.error->status_code == 400);
+    REQUIRE(failed_stream.error->message == "Unknown model");
 
     // Mid-stream cancellation via cancel_flag
-    chat_req.model = "gpt-4.1";
-    std::atomic<bool> cancel{false};
+    chat_request.model = "gpt-4.1";
+    std::atomic<bool> cancel_flag{false};
     std::vector<ChatStreamEvent> cancelled_events;
-    const auto cancelled_res = api.stream_chat(
-        chat_req,
-        [&](const ChatStreamEvent& ev) {
-            cancelled_events.push_back(ev);
-            cancel.store(true, std::memory_order_release);
+    const auto cancelled_result = api.stream_chat(
+        chat_request,
+        [&](const ChatStreamEvent& event) {
+            cancelled_events.push_back(event);
+            cancel_flag.store(true, std::memory_order_release);
         },
-        &cancel);
-    REQUIRE(!cancelled_res.ok());
-    REQUIRE(cancelled_res.error->status_code == 499);
+        &cancel_flag);
+    REQUIRE(!cancelled_result.ok());
+    REQUIRE(cancelled_result.error->status_code == 499);
     REQUIRE(!cancelled_events.empty());
 
     // Multipart upload via curl_mime
-    const auto tmp_file = std::filesystem::temp_directory_path() / "cowriter_test_upload.txt";
+    const auto temp_file_path = std::filesystem::temp_directory_path() / "cowriter_test_upload.txt";
     {
-        std::ofstream out(tmp_file);
-        out << "hello world";
+        std::ofstream file_stream(temp_file_path);
+        file_stream << "hello world";
     }
-    const auto uploaded = api.upload_document("2", tmp_file.string());
-    std::filesystem::remove(tmp_file);
+    const auto uploaded = api.upload_document("2", temp_file_path.string());
+    std::filesystem::remove(temp_file_path);
     REQUIRE(uploaded.ok());
     REQUIRE(uploaded.value->id == 11);
     REQUIRE(uploaded.value->filename == "note.txt");
-    REQUIRE(last_req.body.find("name=\"file\"") != std::string::npos);
-    REQUIRE(last_req.body.find("hello world") != std::string::npos);
+    REQUIRE(last_request.body.find("name=\"file\"") != std::string::npos);
+    REQUIRE(last_request.body.find("hello world") != std::string::npos);
 
     // Providers, models, connect, disconnect, OAuth
     const auto providers = api.list_supported_providers();
@@ -913,11 +933,11 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
     REQUIRE(models.value->size() == 1);
     REQUIRE(models.value->at(0).provider_id == "openai");
 
-    ConnectProviderInput conn_in;
-    conn_in.provider_id = "openai";
-    conn_in.auth_method = ConnectableAuthMethod::ApiKey;
-    conn_in.api_key = "sk-test";
-    const auto connected = api.connect_provider(conn_in);
+    ConnectProviderInput connect_input;
+    connect_input.provider_id = "openai";
+    connect_input.auth_method = ConnectableAuthMethod::ApiKey;
+    connect_input.api_key = "sk-test";
+    const auto connected = api.connect_provider(connect_input);
     REQUIRE(connected.ok());
     REQUIRE(connected.value->connected.has_value());
     REQUIRE(connected.value->connected->id == 4);
