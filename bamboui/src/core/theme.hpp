@@ -14,6 +14,13 @@ struct IssuePalette {
     RgbHex background;
 };
 
+constexpr RgbHex with_alpha(RgbHex color, std::uint8_t percent) {
+    const std::uint8_t clamped = percent > 100 ? 100 : percent;
+    return RgbHex{color.rgb, static_cast<std::uint8_t>(clamped * 255 / 100)};
+}
+
+RgbHex mix_rgb(RgbHex a, RgbHex b, float t);
+
 struct Palette {
     bool dark = true;
     RgbHex bg;
@@ -51,6 +58,13 @@ struct Palette {
 
     static Palette dark_palette();
     static Palette light_palette();
+
+    RgbHex accent_surface() const;
+    RgbHex warning_surface() const;
+    RgbHex warning_border() const;
+    RgbHex shadow_color() const;
+    RgbHex border_alpha() const;
+    RgbHex border_alpha_strong() const;
 };
 
 namespace metrics {

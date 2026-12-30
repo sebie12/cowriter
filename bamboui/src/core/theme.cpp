@@ -1,13 +1,29 @@
 #include "core/theme.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace cowriter {
 
 namespace {
 constexpr RgbHex hex(std::uint32_t value) { return RgbHex{value, 255}; }
 constexpr RgbHex hex_alpha(std::uint32_t value, std::uint8_t pct) {
-    return RgbHex{value, static_cast<std::uint8_t>(pct * 255 / 100)};
+    return with_alpha(RgbHex{value, 255}, pct);
 }
 }  // namespace
+
+RgbHex mix_rgb(RgbHex a, RgbHex b, float t) {
+    const float k = std::clamp(t, 0.0f, 1.0f);
+    auto blend = [k](std::uint32_t ca, std::uint32_t cb) -> std::uint32_t {
+        const float v = static_cast<float>(ca) + (static_cast<float>(cb) - static_cast<float>(ca)) * k;
+        return static_cast<std::uint32_t>(std::clamp(std::lround(v), 0L, 255L));
+    };
+    const std::uint32_t r = blend((a.rgb >> 16) & 0xFFu, (b.rgb >> 16) & 0xFFu);
+    const std::uint32_t g = blend((a.rgb >> 8) & 0xFFu, (b.rgb >> 8) & 0xFFu);
+    const std::uint32_t bl = blend(a.rgb & 0xFFu, b.rgb & 0xFFu);
+    const std::uint8_t al = static_cast<std::uint8_t>(blend(a.alpha, b.alpha));
+    return RgbHex{(r << 16) | (g << 8) | bl, al};
+}
 
 Palette Palette::dark_palette() {
     return Palette{
@@ -83,6 +99,30 @@ Palette Palette::light_palette() {
         .style = {hex(0x66666f), hex_alpha(0x66666f, 8)},
         .source = {hex(0x1f6b3b), hex_alpha(0x2e9e57, 14)},
     };
+}
+
+RgbHex Palette::accent_surface() const {
+    return mix_rgb(sidebar, accent, dark ? 0.16f : 0.12f);
+}
+
+RgbHex Palette::warning_surface() const {
+    return with_alpha(status_warning, dark ? 10 : 12);
+}
+
+RgbHex Palette::warning_border() const {
+    return with_alpha(status_warning, 45);
+}
+
+RgbHex Palette::shadow_color() const {
+    return dark ? hex_alpha(0x000000, 32) : hex_alpha(0x000000, 16);
+}
+
+RgbHex Palette::border_alpha() const {
+    return dark ? hex_alpha(0xffffff, 8) : hex_alpha(0x000000, 9);
+}
+
+RgbHex Palette::border_alpha_strong() const {
+    return dark ? hex_alpha(0xffffff, 13) : hex_alpha(0x000000, 15);
 }
 
 }  // namespace cowriter
