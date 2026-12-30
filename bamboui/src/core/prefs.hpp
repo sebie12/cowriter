@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -18,7 +19,8 @@ struct DesktopPrefs {
 };
 
 std::filesystem::path default_prefs_path();
-DesktopPrefs load_prefs(const std::filesystem::path& path = default_prefs_path());
-bool save_prefs(const DesktopPrefs& prefs, const std::filesystem::path& path = default_prefs_path());
+DesktopPrefs load_prefs(const std::filesystem::path& file_path = default_prefs_path());
+bool save_prefs(const DesktopPrefs& preferences,
+                const std::filesystem::path& file_path = default_prefs_path());
 
 }  // namespace cowriter
