@@ -9,11 +9,11 @@
 namespace cowriter::normalize {
 namespace {
 
-bool is_ascii_space(char ch) {
-    return std::isspace(static_cast<unsigned char>(ch)) != 0;
+bool is_ascii_space(char character) {
+    return std::isspace(static_cast<unsigned char>(character)) != 0;
 }
 
-std::string_view trim_view(std::string_view text) {
+std::string_view trim_whitespace(std::string_view text) {
     while (!text.empty() && is_ascii_space(text.front())) {
         text.remove_prefix(1);
     }
@@ -24,182 +24,192 @@ std::string_view trim_view(std::string_view text) {
 }
 
 std::string to_lower_ascii(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (char ch : text) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    std::string lowercase_text;
+    lowercase_text.reserve(text.size());
+    for (char character : text) {
+        lowercase_text.push_back(
+            static_cast<char>(std::tolower(static_cast<unsigned char>(character))));
     }
-    return out;
+    return lowercase_text;
 }
 
-template <typename Pred>
-std::string collapse_runs(std::string_view text, Pred&& matches) {
-    std::string out;
-    out.reserve(text.size());
-    bool in_run = false;
-    for (char ch : text) {
-        if (matches(ch)) {
-            if (!in_run) {
-                out.push_back('_');
+template <typename Predicate>
+std::string collapse_runs(std::string_view text, Predicate&& matches_separator) {
+    std::string collapsed_text;
+    collapsed_text.reserve(text.size());
+    bool inside_separator_run = false;
+    for (char character : text) {
+        if (matches_separator(character)) {
+            if (!inside_separator_run) {
+                collapsed_text.push_back('_');
             }
-            in_run = true;
+            inside_separator_run = true;
         } else {
-            out.push_back(ch);
-            in_run = false;
+            collapsed_text.push_back(character);
+            inside_separator_run = false;
         }
     }
-    return out;
+    return collapsed_text;
 }
 
-const nlohmann::json* find_field(const nlohmann::json& j, const char* key) {
-    if (!j.is_object()) {
+const nlohmann::json* find_field(const nlohmann::json& json_object, const char* field_name) {
+    if (!json_object.is_object()) {
         return nullptr;
     }
-    const auto it = j.find(key);
-    if (it == j.end()) {
+    const auto entry = json_object.find(field_name);
+    if (entry == json_object.end()) {
         return nullptr;
     }
-    return &(*it);
+    return &(*entry);
 }
 
-std::optional<std::string> any_string(const nlohmann::json& j, const char* key) {
-    const auto* val = find_field(j, key);
-    if (!val || !val->is_string()) {
+std::optional<std::string> read_any_string(
+    const nlohmann::json& json_object,
+    const char* field_name) {
+    const auto* field_value = find_field(json_object, field_name);
+    if (!field_value || !field_value->is_string()) {
         return std::nullopt;
     }
-    return val->get<std::string>();
+    return field_value->get<std::string>();
 }
 
-std::string string_or_empty(const nlohmann::json& j, const char* key) {
-    if (auto s = any_string(j, key)) {
-        return *s;
+std::string read_string_or_empty(const nlohmann::json& json_object, const char* field_name) {
+    if (auto field_text = read_any_string(json_object, field_name)) {
+        return *field_text;
     }
     return {};
 }
 
-std::optional<std::string> optional_string(const nlohmann::json& j, const char* key) {
-    auto s = any_string(j, key);
-    if (!s || trim_view(*s).empty()) {
+std::optional<std::string> read_non_blank_string(
+    const nlohmann::json& json_object,
+    const char* field_name) {
+    auto field_text = read_any_string(json_object, field_name);
+    if (!field_text || trim_whitespace(*field_text).empty()) {
         return std::nullopt;
     }
-    return s;
+    return field_text;
 }
 
-std::optional<bool> optional_bool(const nlohmann::json* val) {
-    if (!val || !val->is_boolean()) {
+std::optional<bool> read_optional_bool(const nlohmann::json* field_value) {
+    if (!field_value || !field_value->is_boolean()) {
         return std::nullopt;
     }
-    return val->get<bool>();
+    return field_value->get<bool>();
 }
 
-std::optional<std::int64_t> optional_int64(const nlohmann::json* val) {
-    if (!val || val->is_null()) {
+std::optional<std::int64_t> read_optional_int64(const nlohmann::json* field_value) {
+    if (!field_value || field_value->is_null()) {
         return std::nullopt;
     }
-    if (val->is_number_integer()) {
-        return val->get<std::int64_t>();
+    if (field_value->is_number_integer()) {
+        return field_value->get<std::int64_t>();
     }
-    if (val->is_number_unsigned()) {
-        const auto u = val->get<std::uint64_t>();
-        if (u <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-            return static_cast<std::int64_t>(u);
+    if (field_value->is_number_unsigned()) {
+        const auto unsigned_value = field_value->get<std::uint64_t>();
+        if (unsigned_value <=
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            return static_cast<std::int64_t>(unsigned_value);
         }
         return std::nullopt;
     }
-    if (val->is_number_float()) {
-        const double d = val->get<double>();
-        if (std::isfinite(d) && std::trunc(d) == d &&
-            d >= static_cast<double>(std::numeric_limits<std::int64_t>::min()) &&
-            d < 9223372036854775808.0) {
-            return static_cast<std::int64_t>(d);
-        }
-    }
-    return std::nullopt;
-}
-
-std::optional<std::uint64_t> token_count(const nlohmann::json* val) {
-    if (!val || val->is_null()) {
-        return std::nullopt;
-    }
-    if (val->is_number_unsigned()) {
-        return val->get<std::uint64_t>();
-    }
-    if (val->is_number_integer()) {
-        const auto n = val->get<std::int64_t>();
-        if (n >= 0) {
-            return static_cast<std::uint64_t>(n);
-        }
-        return std::nullopt;
-    }
-    if (val->is_number_float()) {
-        const double d = val->get<double>();
-        if (std::isfinite(d) && d >= 0.0 && d < 18446744073709551616.0) {
-            return static_cast<std::uint64_t>(d);
+    if (field_value->is_number_float()) {
+        const double floating_value = field_value->get<double>();
+        if (std::isfinite(floating_value) && std::trunc(floating_value) == floating_value &&
+            floating_value >=
+                static_cast<double>(std::numeric_limits<std::int64_t>::min()) &&
+            floating_value < 9223372036854775808.0) {
+            return static_cast<std::int64_t>(floating_value);
         }
     }
     return std::nullopt;
 }
 
-std::string id_to_string(const nlohmann::json* val) {
-    if (!val || val->is_null()) {
+std::optional<std::uint64_t> read_token_count(const nlohmann::json* field_value) {
+    if (!field_value || field_value->is_null()) {
+        return std::nullopt;
+    }
+    if (field_value->is_number_unsigned()) {
+        return field_value->get<std::uint64_t>();
+    }
+    if (field_value->is_number_integer()) {
+        const auto signed_value = field_value->get<std::int64_t>();
+        if (signed_value >= 0) {
+            return static_cast<std::uint64_t>(signed_value);
+        }
+        return std::nullopt;
+    }
+    if (field_value->is_number_float()) {
+        const double floating_value = field_value->get<double>();
+        if (std::isfinite(floating_value) && floating_value >= 0.0 &&
+            floating_value < 18446744073709551616.0) {
+            return static_cast<std::uint64_t>(floating_value);
+        }
+    }
+    return std::nullopt;
+}
+
+std::string read_id_as_string(const nlohmann::json* field_value) {
+    if (!field_value || field_value->is_null()) {
         return {};
     }
-    if (val->is_string()) {
-        return val->get<std::string>();
+    if (field_value->is_string()) {
+        return field_value->get<std::string>();
     }
-    if (val->is_number_integer()) {
-        return std::to_string(val->get<std::int64_t>());
+    if (field_value->is_number_integer()) {
+        return std::to_string(field_value->get<std::int64_t>());
     }
-    if (val->is_number_unsigned()) {
-        return std::to_string(val->get<std::uint64_t>());
+    if (field_value->is_number_unsigned()) {
+        return std::to_string(field_value->get<std::uint64_t>());
     }
-    if (auto n = optional_int64(val)) {
-        return std::to_string(*n);
+    if (auto parsed_integer = read_optional_int64(field_value)) {
+        return std::to_string(*parsed_integer);
     }
     return {};
 }
 
-std::vector<std::string> string_list(const nlohmann::json* val) {
-    std::vector<std::string> out;
-    if (!val || !val->is_array()) {
-        return out;
+std::vector<std::string> read_non_blank_string_list(const nlohmann::json* field_value) {
+    std::vector<std::string> strings;
+    if (!field_value || !field_value->is_array()) {
+        return strings;
     }
-    for (const auto& item : *val) {
-        if (item.is_string()) {
-            auto text = item.get<std::string>();
-            if (!trim_view(text).empty()) {
-                out.push_back(std::move(text));
+    for (const auto& element : *field_value) {
+        if (element.is_string()) {
+            auto text = element.get<std::string>();
+            if (!trim_whitespace(text).empty()) {
+                strings.push_back(std::move(text));
             }
         }
     }
-    return out;
+    return strings;
 }
 
-std::map<std::string, std::uint64_t> tool_counts(const nlohmann::json* val) {
-    std::map<std::string, std::uint64_t> out;
-    if (!val || !val->is_object()) {
-        return out;
+std::map<std::string, std::uint64_t> read_tool_counts(const nlohmann::json* field_value) {
+    std::map<std::string, std::uint64_t> counts;
+    if (!field_value || !field_value->is_object()) {
+        return counts;
     }
-    for (auto it = val->begin(); it != val->end(); ++it) {
-        if (auto count = token_count(&(*it))) {
-            out.emplace(it.key(), *count);
+    for (auto entry = field_value->begin(); entry != field_value->end(); ++entry) {
+        if (auto count = read_token_count(&(*entry))) {
+            counts.emplace(entry.key(), *count);
         }
     }
-    return out;
+    return counts;
 }
 
-std::optional<ProjectSettings> normalize_project_settings(const nlohmann::json* val) {
-    if (!val || !val->is_object() || val->empty()) {
+std::optional<ProjectSettings> normalize_project_settings(const nlohmann::json* settings_json) {
+    if (!settings_json || !settings_json->is_object() || settings_json->empty()) {
         return std::nullopt;
     }
-    const auto tone = any_string(*val, "tone");
-    const auto writing_style = any_string(*val, "writing_style");
-    const auto academic_level = any_string(*val, "academic_level");
-    const auto language = any_string(*val, "language");
-    const auto essay_type = any_string(*val, "essay_type");
-    const auto additional = any_string(*val, "additional_instructions");
+    const auto tone = read_any_string(*settings_json, "tone");
+    const auto writing_style = read_any_string(*settings_json, "writing_style");
+    const auto academic_level = read_any_string(*settings_json, "academic_level");
+    const auto language = read_any_string(*settings_json, "language");
+    const auto essay_type = read_any_string(*settings_json, "essay_type");
+    const auto additional_instructions =
+        read_any_string(*settings_json, "additional_instructions");
 
-    if (!tone && !writing_style && !academic_level && !language && !essay_type && !additional) {
+    if (!tone && !writing_style && !academic_level && !language && !essay_type &&
+        !additional_instructions) {
         return std::nullopt;
     }
 
@@ -209,104 +219,107 @@ std::optional<ProjectSettings> normalize_project_settings(const nlohmann::json* 
     settings.academic_level = academic_level.value_or("");
     settings.language = language.value_or("");
     settings.essay_type = essay_type.value_or("");
-    settings.additional_instructions = additional.value_or("");
+    settings.additional_instructions = additional_instructions.value_or("");
     return settings;
 }
 
-std::map<std::string, std::string> normalize_prompt_overrides(const nlohmann::json* val) {
-    std::map<std::string, std::string> out;
-    if (!val || !val->is_object()) {
-        return out;
+std::map<std::string, std::string> normalize_prompt_overrides(const nlohmann::json* overrides_json) {
+    std::map<std::string, std::string> overrides;
+    if (!overrides_json || !overrides_json->is_object()) {
+        return overrides;
     }
-    for (auto it = val->begin(); it != val->end(); ++it) {
-        if (it.value().is_string()) {
-            out.emplace(it.key(), it.value().get<std::string>());
+    for (auto entry = overrides_json->begin(); entry != overrides_json->end(); ++entry) {
+        if (entry.value().is_string()) {
+            overrides.emplace(entry.key(), entry.value().get<std::string>());
         }
     }
-    return out;
+    return overrides;
 }
 
-std::optional<Message> normalize_project_message(const nlohmann::json& j) {
-    if (!j.is_object()) {
+std::optional<Message> normalize_project_message(const nlohmann::json& message_json) {
+    if (!message_json.is_object()) {
         return std::nullopt;
     }
-    const std::string id = id_to_string(find_field(j, "id"));
-    if (id.empty()) {
+    const std::string message_id = read_id_as_string(find_field(message_json, "id"));
+    if (message_id.empty()) {
         return std::nullopt;
     }
-    const auto role_str = any_string(j, "role");
-    if (!role_str) {
+    const auto role_text = read_any_string(message_json, "role");
+    if (!role_text) {
         return std::nullopt;
     }
     Role role = Role::User;
-    if (*role_str == "user") {
+    if (*role_text == "user") {
         role = Role::User;
-    } else if (*role_str == "assistant") {
+    } else if (*role_text == "assistant") {
         role = Role::Assistant;
     } else {
         return std::nullopt;
     }
 
-    const auto content = any_string(j, "content");
-    const auto created_at = any_string(j, "created_at");
+    const auto content = read_any_string(message_json, "content");
+    const auto created_at = read_any_string(message_json, "created_at");
     if (!content || !created_at) {
         return std::nullopt;
     }
 
-    Message msg;
-    msg.id = id;
-    msg.role = role;
-    msg.content = *content;
-    msg.created_at = *created_at;
-    msg.status = MessageStatus::Complete;
-    return msg;
+    Message message;
+    message.id = message_id;
+    message.role = role;
+    message.content = *content;
+    message.created_at = *created_at;
+    message.status = MessageStatus::Complete;
+    return message;
 }
 
-ConnectionStatus normalize_connection_status(const nlohmann::json* val) {
-    if (!val || !val->is_string()) {
+ConnectionStatus normalize_connection_status(const nlohmann::json* status_json) {
+    if (!status_json || !status_json->is_string()) {
         return ConnectionStatus::Disconnected;
     }
-    const auto& s = val->get_ref<const std::string&>();
-    if (s == "connecting") return ConnectionStatus::Connecting;
-    if (s == "connected") return ConnectionStatus::Connected;
-    if (s == "error") return ConnectionStatus::Error;
+    const auto& status_text = status_json->get_ref<const std::string&>();
+    if (status_text == "connecting") return ConnectionStatus::Connecting;
+    if (status_text == "connected") return ConnectionStatus::Connected;
+    if (status_text == "error") return ConnectionStatus::Error;
     return ConnectionStatus::Disconnected;
 }
 
-ToolCallStatus normalize_tool_call_status(const nlohmann::json* val) {
-    if (!val || !val->is_string()) {
+ToolCallStatus normalize_tool_call_status(const nlohmann::json* status_json) {
+    if (!status_json || !status_json->is_string()) {
         return ToolCallStatus::Pending;
     }
-    const auto& s = val->get_ref<const std::string&>();
-    if (s == "pending") return ToolCallStatus::Pending;
-    if (s == "running") return ToolCallStatus::Running;
-    if (s == "completed") return ToolCallStatus::Completed;
-    if (s == "failed") return ToolCallStatus::Failed;
+    const auto& status_text = status_json->get_ref<const std::string&>();
+    if (status_text == "pending") return ToolCallStatus::Pending;
+    if (status_text == "running") return ToolCallStatus::Running;
+    if (status_text == "completed") return ToolCallStatus::Completed;
+    if (status_text == "failed") return ToolCallStatus::Failed;
     return ToolCallStatus::Pending;
 }
 
-DocumentIndexStatus normalize_index_status(const nlohmann::json* val) {
-    if (!val || !val->is_string()) {
+DocumentIndexStatus normalize_index_status(const nlohmann::json* status_json) {
+    if (!status_json || !status_json->is_string()) {
         return DocumentIndexStatus::Pending;
     }
-    const auto& s = val->get_ref<const std::string&>();
-    if (s == "extracting") return DocumentIndexStatus::Extracting;
-    if (s == "ready") return DocumentIndexStatus::Ready;
-    if (s == "failed") return DocumentIndexStatus::Failed;
+    const auto& status_text = status_json->get_ref<const std::string&>();
+    if (status_text == "extracting") return DocumentIndexStatus::Extracting;
+    if (status_text == "ready") return DocumentIndexStatus::Ready;
+    if (status_text == "failed") return DocumentIndexStatus::Failed;
     return DocumentIndexStatus::Pending;
 }
 
 }  // namespace
 
-std::string normalize_provider_id(std::string_view value) {
-    const auto lowered = to_lower_ascii(trim_view(value));
-    return collapse_runs(lowered, [](char ch) { return is_ascii_space(ch) || ch == '-'; });
+std::string normalize_provider_id(std::string_view raw_provider_id) {
+    const auto lowered = to_lower_ascii(trim_whitespace(raw_provider_id));
+    return collapse_runs(lowered, [](char character) {
+        return is_ascii_space(character) || character == '-';
+    });
 }
 
-std::string normalize_auth_method(std::string_view value) {
-    const auto lowered = to_lower_ascii(trim_view(value));
-    const auto normalized =
-        collapse_runs(lowered, [](char ch) { return is_ascii_space(ch) || ch == '.' || ch == '-'; });
+std::string normalize_auth_method(std::string_view raw_auth_method) {
+    const auto lowered = to_lower_ascii(trim_whitespace(raw_auth_method));
+    const auto normalized = collapse_runs(lowered, [](char character) {
+        return is_ascii_space(character) || character == '.' || character == '-';
+    });
     if (normalized == "oauth" || normalized == "oauth2" || normalized == "oauth_2" ||
         normalized == "oauth_2_0") {
         return "oauth";
@@ -317,581 +330,602 @@ std::string normalize_auth_method(std::string_view value) {
     return normalized;
 }
 
-ToolCall normalize_tool_call(const nlohmann::json& j) {
-    ToolCall call;
-    if (!j.is_object()) {
-        return call;
+ToolCall normalize_tool_call(const nlohmann::json& tool_call_json) {
+    ToolCall tool_call;
+    if (!tool_call_json.is_object()) {
+        return tool_call;
     }
 
-    const std::string raw_id = id_to_string(find_field(j, "id"));
+    const std::string raw_id = read_id_as_string(find_field(tool_call_json, "id"));
     if (!raw_id.empty()) {
         if (raw_id.starts_with("tool-call-")) {
-            call.id = raw_id;
+            tool_call.id = raw_id;
         } else {
-            call.id = "tool-call-" + raw_id;
+            tool_call.id = "tool-call-" + raw_id;
         }
     }
 
-    call.provider_call_id = any_string(j, "provider_call_id");
-    call.tool_name = string_or_empty(j, "tool_name");
+    tool_call.provider_call_id = read_any_string(tool_call_json, "provider_call_id");
+    tool_call.tool_name = read_string_or_empty(tool_call_json, "tool_name");
 
-    if (const auto* in = find_field(j, "input_data")) {
-        call.input = *in;
-    } else if (const auto* in_alt = find_field(j, "input")) {
-        call.input = *in_alt;
+    if (const auto* input_data_field = find_field(tool_call_json, "input_data")) {
+        tool_call.input = *input_data_field;
+    } else if (const auto* input_field = find_field(tool_call_json, "input")) {
+        tool_call.input = *input_field;
     } else {
-        call.input = nullptr;
+        tool_call.input = nullptr;
     }
 
-    if (const auto* out = find_field(j, "output_data")) {
-        call.output = *out;
-    } else if (const auto* out_alt = find_field(j, "output")) {
-        call.output = *out_alt;
+    if (const auto* output_data_field = find_field(tool_call_json, "output_data")) {
+        tool_call.output = *output_data_field;
+    } else if (const auto* output_field = find_field(tool_call_json, "output")) {
+        tool_call.output = *output_field;
     } else {
-        call.output = nullptr;
+        tool_call.output = nullptr;
     }
 
-    call.status = normalize_tool_call_status(find_field(j, "status"));
-    call.error = any_string(j, "error");
+    tool_call.status = normalize_tool_call_status(find_field(tool_call_json, "status"));
+    tool_call.error = read_any_string(tool_call_json, "error");
 
-    if (auto created = any_string(j, "created_at")) {
-        call.called_at = std::move(*created);
+    if (auto created_at = read_any_string(tool_call_json, "created_at")) {
+        tool_call.called_at = std::move(*created_at);
     } else {
-        call.called_at = string_or_empty(j, "called_at");
+        tool_call.called_at = read_string_or_empty(tool_call_json, "called_at");
     }
 
-    if (auto completed = any_string(j, "completed_at")) {
-        call.finished_at = std::move(*completed);
+    if (auto completed_at = read_any_string(tool_call_json, "completed_at")) {
+        tool_call.finished_at = std::move(*completed_at);
     } else {
-        call.finished_at = any_string(j, "finished_at");
+        tool_call.finished_at = read_any_string(tool_call_json, "finished_at");
     }
 
-    call.provider = optional_string(j, "provider");
-    call.model = optional_string(j, "model");
-    return call;
+    tool_call.provider = read_non_blank_string(tool_call_json, "provider");
+    tool_call.model = read_non_blank_string(tool_call_json, "model");
+    return tool_call;
 }
 
-Project normalize_project(const nlohmann::json& j) {
+Project normalize_project(const nlohmann::json& project_json) {
     Project project;
-    if (!j.is_object()) {
+    if (!project_json.is_object()) {
         return project;
     }
 
-    project.id = id_to_string(find_field(j, "id"));
-    if (auto name = any_string(j, "name")) {
+    project.id = read_id_as_string(find_field(project_json, "id"));
+    if (auto name = read_any_string(project_json, "name")) {
         project.title = std::move(*name);
     } else {
-        project.title = string_or_empty(j, "title");
+        project.title = read_string_or_empty(project_json, "title");
     }
-    project.path = any_string(j, "path");
-    project.path_missing = optional_bool(find_field(j, "path_missing")).value_or(false);
-    project.writing_context = any_string(j, "description");
-    project.settings = normalize_project_settings(find_field(j, "settings"));
-    project.prompt_overrides = normalize_prompt_overrides(find_field(j, "prompt_overrides"));
+    project.path = read_any_string(project_json, "path");
+    project.path_missing = read_optional_bool(find_field(project_json, "path_missing")).value_or(false);
+    project.writing_context = read_any_string(project_json, "description");
+    project.settings = normalize_project_settings(find_field(project_json, "settings"));
+    project.prompt_overrides = normalize_prompt_overrides(find_field(project_json, "prompt_overrides"));
 
-    if (const auto* draft = find_field(j, "draft"); draft && draft->is_object()) {
-        if (any_string(*draft, "type") == "doc") {
-            project.draft = *draft;
+    if (const auto* draft_json = find_field(project_json, "draft");
+        draft_json && draft_json->is_object()) {
+        if (read_any_string(*draft_json, "type") == "doc") {
+            project.draft.emplace(*draft_json);
         }
     }
 
-    project.created_at = string_or_empty(j, "created_at");
-    project.updated_at = string_or_empty(j, "updated_at");
+    project.created_at = read_string_or_empty(project_json, "created_at");
+    project.updated_at = read_string_or_empty(project_json, "updated_at");
 
-    if (const auto* conversations = find_field(j, "conversations");
+    if (const auto* conversations = find_field(project_json, "conversations");
         conversations && conversations->is_array()) {
-        for (const auto& conv : *conversations) {
-            if (!conv.is_object()) {
+        for (const auto& conversation : *conversations) {
+            if (!conversation.is_object()) {
                 continue;
             }
-            std::vector<ConversationItem> items;
-            if (const auto* messages = find_field(conv, "messages");
+            std::vector<ConversationItem> merged_items;
+            if (const auto* messages = find_field(conversation, "messages");
                 messages && messages->is_array()) {
-                for (const auto& raw_msg : *messages) {
-                    if (auto msg = normalize_project_message(raw_msg)) {
-                        items.emplace_back(std::move(*msg));
+                for (const auto& raw_message : *messages) {
+                    if (auto message = normalize_project_message(raw_message)) {
+                        merged_items.emplace_back(std::move(*message));
                     }
                 }
             }
-            if (const auto* calls = find_field(conv, "tool_calls");
-                calls && calls->is_array()) {
-                for (const auto& raw_call : *calls) {
-                    if (raw_call.is_object()) {
-                        items.emplace_back(normalize_tool_call(raw_call));
+            if (const auto* tool_calls = find_field(conversation, "tool_calls");
+                tool_calls && tool_calls->is_array()) {
+                for (const auto& raw_tool_call : *tool_calls) {
+                    if (raw_tool_call.is_object()) {
+                        merged_items.emplace_back(normalize_tool_call(raw_tool_call));
                     }
                 }
             }
             // Stable sort keeps messages before tool calls on identical UTC ISO timestamps.
             std::stable_sort(
-                items.begin(),
-                items.end(),
-                [](const ConversationItem& lhs, const ConversationItem& rhs) {
-                    return conversation_item_time(lhs) < conversation_item_time(rhs);
+                merged_items.begin(),
+                merged_items.end(),
+                [](const ConversationItem& left_item, const ConversationItem& right_item) {
+                    return conversation_item_time(left_item) < conversation_item_time(right_item);
                 });
             project.conversation_items.insert(
                 project.conversation_items.end(),
-                std::make_move_iterator(items.begin()),
-                std::make_move_iterator(items.end()));
+                std::make_move_iterator(merged_items.begin()),
+                std::make_move_iterator(merged_items.end()));
         }
     }
 
     return project;
 }
 
-std::vector<Project> normalize_projects(const nlohmann::json& j) {
-    const nlohmann::json* arr = nullptr;
-    if (j.is_array()) {
-        arr = &j;
-    } else if (const auto* nested = find_field(j, "projects"); nested && nested->is_array()) {
-        arr = nested;
+std::vector<Project> normalize_projects(const nlohmann::json& projects_json) {
+    const nlohmann::json* json_array = nullptr;
+    if (projects_json.is_array()) {
+        json_array = &projects_json;
+    } else if (const auto* nested = find_field(projects_json, "projects");
+               nested && nested->is_array()) {
+        json_array = nested;
     }
-    std::vector<Project> out;
-    if (!arr) {
-        return out;
+    std::vector<Project> projects;
+    if (!json_array) {
+        return projects;
     }
-    out.reserve(arr->size());
-    for (const auto& item : *arr) {
-        if (item.is_object()) {
-            out.push_back(normalize_project(item));
+    projects.reserve(json_array->size());
+    for (const auto& project_json : *json_array) {
+        if (project_json.is_object()) {
+            projects.push_back(normalize_project(project_json));
         }
     }
-    return out;
+    return projects;
 }
 
-ConversationStats normalize_conversation_stats(const nlohmann::json& j) {
+ConversationStats normalize_conversation_stats(const nlohmann::json& stats_json) {
     ConversationStats stats;
-    if (!j.is_object()) {
+    if (!stats_json.is_object()) {
         return stats;
     }
 
-    stats.total_tokens = token_count(find_field(j, "total_tokens")).value_or(0);
-    stats.prompt_tokens = token_count(find_field(j, "prompt_tokens")).value_or(0);
-    stats.completion_tokens = token_count(find_field(j, "completion_tokens")).value_or(0);
-    stats.tools = tool_counts(find_field(j, "tools"));
-    stats.untracked_replies = token_count(find_field(j, "untracked_replies")).value_or(0);
+    stats.total_tokens = read_token_count(find_field(stats_json, "total_tokens")).value_or(0);
+    stats.prompt_tokens = read_token_count(find_field(stats_json, "prompt_tokens")).value_or(0);
+    stats.completion_tokens =
+        read_token_count(find_field(stats_json, "completion_tokens")).value_or(0);
+    stats.tools = read_tool_counts(find_field(stats_json, "tools"));
+    stats.untracked_replies =
+        read_token_count(find_field(stats_json, "untracked_replies")).value_or(0);
 
-    if (const auto* models = find_field(j, "models"); models && models->is_array()) {
+    if (const auto* models = find_field(stats_json, "models"); models && models->is_array()) {
         stats.models.reserve(models->size());
-        for (const auto& entry : *models) {
-            if (!entry.is_object()) {
+        for (const auto& model_entry : *models) {
+            if (!model_entry.is_object()) {
                 continue;
             }
-            ModelStats ms;
-            ms.provider = optional_string(entry, "provider");
-            ms.model = optional_string(entry, "model");
-            ms.calls = token_count(find_field(entry, "calls")).value_or(0);
-            ms.prompt_tokens = token_count(find_field(entry, "prompt_tokens")).value_or(0);
-            ms.completion_tokens = token_count(find_field(entry, "completion_tokens")).value_or(0);
-            ms.total_tokens = token_count(find_field(entry, "total_tokens")).value_or(0);
-            ms.tools = tool_counts(find_field(entry, "tools"));
-            stats.models.push_back(std::move(ms));
+            ModelStats model_stats;
+            model_stats.provider = read_non_blank_string(model_entry, "provider");
+            model_stats.model = read_non_blank_string(model_entry, "model");
+            model_stats.calls = read_token_count(find_field(model_entry, "calls")).value_or(0);
+            model_stats.prompt_tokens =
+                read_token_count(find_field(model_entry, "prompt_tokens")).value_or(0);
+            model_stats.completion_tokens =
+                read_token_count(find_field(model_entry, "completion_tokens")).value_or(0);
+            model_stats.total_tokens =
+                read_token_count(find_field(model_entry, "total_tokens")).value_or(0);
+            model_stats.tools = read_tool_counts(find_field(model_entry, "tools"));
+            stats.models.push_back(std::move(model_stats));
         }
     }
 
     return stats;
 }
 
-ProjectDocument normalize_document(const nlohmann::json& j) {
-    ProjectDocument doc;
-    if (!j.is_object()) {
-        return doc;
+ProjectDocument normalize_document(const nlohmann::json& document_json) {
+    ProjectDocument document;
+    if (!document_json.is_object()) {
+        return document;
     }
 
-    doc.id = optional_int64(find_field(j, "id")).value_or(0);
-    doc.filename = string_or_empty(j, "filename");
-    doc.extension = string_or_empty(j, "extension");
-    doc.content_type = string_or_empty(j, "content_type");
-    doc.size_bytes = optional_int64(find_field(j, "size_bytes")).value_or(0);
-    doc.created_at = string_or_empty(j, "created_at");
-    doc.index_status = normalize_index_status(find_field(j, "index_status"));
-    doc.index_error = any_string(j, "index_error");
-    doc.extraction = any_string(j, "extraction");
-    doc.pages_done = optional_int64(find_field(j, "pages_done")).value_or(0);
-    doc.page_count = optional_int64(find_field(j, "page_count"));
-    doc.title = optional_string(j, "title");
-    doc.authors = string_list(find_field(j, "authors"));
-    doc.year = optional_int64(find_field(j, "year"));
-    doc.language = optional_string(j, "language");
+    document.id = read_optional_int64(find_field(document_json, "id")).value_or(0);
+    document.filename = read_string_or_empty(document_json, "filename");
+    document.extension = read_string_or_empty(document_json, "extension");
+    document.content_type = read_string_or_empty(document_json, "content_type");
+    document.size_bytes = read_optional_int64(find_field(document_json, "size_bytes")).value_or(0);
+    document.created_at = read_string_or_empty(document_json, "created_at");
+    document.index_status = normalize_index_status(find_field(document_json, "index_status"));
+    document.index_error = read_any_string(document_json, "index_error");
+    document.extraction = read_any_string(document_json, "extraction");
+    document.pages_done = read_optional_int64(find_field(document_json, "pages_done")).value_or(0);
+    document.page_count = read_optional_int64(find_field(document_json, "page_count"));
+    document.title = read_non_blank_string(document_json, "title");
+    document.authors = read_non_blank_string_list(find_field(document_json, "authors"));
+    document.year = read_optional_int64(find_field(document_json, "year"));
+    document.language = read_non_blank_string(document_json, "language");
 
-    if (const auto src = any_string(j, "details_source")) {
-        if (*src == "file") {
-            doc.details_source = DetailsSource::File;
-        } else if (*src == "user") {
-            doc.details_source = DetailsSource::User;
+    if (const auto details_source_text = read_any_string(document_json, "details_source")) {
+        if (*details_source_text == "file") {
+            document.details_source = DetailsSource::File;
+        } else if (*details_source_text == "user") {
+            document.details_source = DetailsSource::User;
         }
     }
 
-    return doc;
+    return document;
 }
 
-std::vector<ProjectDocument> normalize_documents(const nlohmann::json& j) {
-    const nlohmann::json* arr = nullptr;
-    if (j.is_array()) {
-        arr = &j;
-    } else if (const auto* nested = find_field(j, "documents"); nested && nested->is_array()) {
-        arr = nested;
+std::vector<ProjectDocument> normalize_documents(const nlohmann::json& documents_json) {
+    const nlohmann::json* json_array = nullptr;
+    if (documents_json.is_array()) {
+        json_array = &documents_json;
+    } else if (const auto* nested = find_field(documents_json, "documents");
+               nested && nested->is_array()) {
+        json_array = nested;
     }
-    std::vector<ProjectDocument> out;
-    if (!arr) {
-        return out;
+    std::vector<ProjectDocument> documents;
+    if (!json_array) {
+        return documents;
     }
-    out.reserve(arr->size());
-    for (const auto& item : *arr) {
-        if (item.is_object()) {
-            out.push_back(normalize_document(item));
+    documents.reserve(json_array->size());
+    for (const auto& document_json : *json_array) {
+        if (document_json.is_object()) {
+            documents.push_back(normalize_document(document_json));
         }
     }
-    return out;
+    return documents;
 }
 
-Memory normalize_memory(const nlohmann::json& j) {
-    Memory mem;
-    if (!j.is_object()) {
-        return mem;
+Memory normalize_memory(const nlohmann::json& memory_json) {
+    Memory memory;
+    if (!memory_json.is_object()) {
+        return memory;
     }
 
-    mem.id = optional_int64(find_field(j, "id")).value_or(0);
-    mem.topic = string_or_empty(j, "topic");
-    mem.content = string_or_empty(j, "content");
-    mem.hidden = optional_bool(find_field(j, "hidden")).value_or(false);
-    mem.created_at = string_or_empty(j, "created_at");
-    mem.updated_at = any_string(j, "updated_at").value_or(mem.created_at);
-    return mem;
+    memory.id = read_optional_int64(find_field(memory_json, "id")).value_or(0);
+    memory.topic = read_string_or_empty(memory_json, "topic");
+    memory.content = read_string_or_empty(memory_json, "content");
+    memory.hidden = read_optional_bool(find_field(memory_json, "hidden")).value_or(false);
+    memory.created_at = read_string_or_empty(memory_json, "created_at");
+    memory.updated_at = read_any_string(memory_json, "updated_at").value_or(memory.created_at);
+    return memory;
 }
 
-std::vector<Memory> normalize_memories(const nlohmann::json& j) {
-    const nlohmann::json* arr = nullptr;
-    if (j.is_array()) {
-        arr = &j;
-    } else if (const auto* nested = find_field(j, "memories"); nested && nested->is_array()) {
-        arr = nested;
+std::vector<Memory> normalize_memories(const nlohmann::json& memories_json) {
+    const nlohmann::json* json_array = nullptr;
+    if (memories_json.is_array()) {
+        json_array = &memories_json;
+    } else if (const auto* nested = find_field(memories_json, "memories");
+               nested && nested->is_array()) {
+        json_array = nested;
     }
-    std::vector<Memory> out;
-    if (!arr) {
-        return out;
+    std::vector<Memory> memories;
+    if (!json_array) {
+        return memories;
     }
-    out.reserve(arr->size());
-    for (const auto& item : *arr) {
-        if (item.is_object()) {
-            out.push_back(normalize_memory(item));
+    memories.reserve(json_array->size());
+    for (const auto& memory_json : *json_array) {
+        if (memory_json.is_object()) {
+            memories.push_back(normalize_memory(memory_json));
         }
     }
-    return out;
+    return memories;
 }
 
-Citation normalize_citation(const nlohmann::json& j) {
-    Citation cit;
-    if (!j.is_object()) {
-        return cit;
+Citation normalize_citation(const nlohmann::json& citation_json) {
+    Citation citation;
+    if (!citation_json.is_object()) {
+        return citation;
     }
 
-    cit.id = optional_int64(find_field(j, "id")).value_or(0);
-    cit.document_id = optional_int64(find_field(j, "document_id")).value_or(0);
-    if (const auto num = optional_int64(find_field(j, "number")); num && *num > 0) {
-        cit.number = *num;
+    citation.id = read_optional_int64(find_field(citation_json, "id")).value_or(0);
+    citation.document_id = read_optional_int64(find_field(citation_json, "document_id")).value_or(0);
+    if (const auto citation_number = read_optional_int64(find_field(citation_json, "number"));
+        citation_number && *citation_number > 0) {
+        citation.number = *citation_number;
     }
-    cit.claim = string_or_empty(j, "claim");
-    cit.passage = optional_string(j, "passage");
-    if (const auto page = optional_int64(find_field(j, "page")); page && *page > 0) {
-        cit.page = *page;
+    citation.claim = read_string_or_empty(citation_json, "claim");
+    citation.passage = read_non_blank_string(citation_json, "passage");
+    if (const auto page_number = read_optional_int64(find_field(citation_json, "page"));
+        page_number && *page_number > 0) {
+        citation.page = *page_number;
     }
-    cit.origin = (any_string(j, "origin") == "essay") ? CitationOrigin::Essay : CitationOrigin::Draft;
-    cit.cite_key = optional_string(j, "cite_key");
-    cit.bib_file = optional_string(j, "bib_file");
-    cit.bib_registered = optional_bool(find_field(j, "bib_registered")).value_or(false);
-    return cit;
+    citation.origin = (read_any_string(citation_json, "origin") == "essay") ? CitationOrigin::Essay
+                                                                            : CitationOrigin::Draft;
+    citation.cite_key = read_non_blank_string(citation_json, "cite_key");
+    citation.bib_file = read_non_blank_string(citation_json, "bib_file");
+    citation.bib_registered =
+        read_optional_bool(find_field(citation_json, "bib_registered")).value_or(false);
+    return citation;
 }
 
-std::vector<Citation> normalize_citations(const nlohmann::json& j) {
-    const nlohmann::json* arr = nullptr;
-    if (j.is_array()) {
-        arr = &j;
-    } else if (const auto* nested = find_field(j, "citations"); nested && nested->is_array()) {
-        arr = nested;
+std::vector<Citation> normalize_citations(const nlohmann::json& citations_json) {
+    const nlohmann::json* json_array = nullptr;
+    if (citations_json.is_array()) {
+        json_array = &citations_json;
+    } else if (const auto* nested = find_field(citations_json, "citations");
+               nested && nested->is_array()) {
+        json_array = nested;
     }
-    std::vector<Citation> out;
-    if (!arr) {
-        return out;
+    std::vector<Citation> citations;
+    if (!json_array) {
+        return citations;
     }
-    out.reserve(arr->size());
-    for (const auto& item : *arr) {
-        if (item.is_object()) {
-            out.push_back(normalize_citation(item));
+    citations.reserve(json_array->size());
+    for (const auto& citation_json : *json_array) {
+        if (citation_json.is_object()) {
+            citations.push_back(normalize_citation(citation_json));
         }
     }
-    return out;
+    return citations;
 }
 
-SupportedProvider normalize_supported_provider(const nlohmann::json& j) {
+SupportedProvider normalize_supported_provider(const nlohmann::json& provider_json) {
     SupportedProvider provider;
     provider.chat_supported = false;
-    if (!j.is_object()) {
+    if (!provider_json.is_object()) {
         return provider;
     }
 
-    provider.id = normalize_provider_id(string_or_empty(j, "id"));
-    provider.name = string_or_empty(j, "name");
-    provider.description = any_string(j, "description");
-    for (const auto& raw_method : string_list(find_field(j, "auth_methods"))) {
-        auto method = normalize_auth_method(raw_method);
-        if (std::find(provider.auth_methods.begin(), provider.auth_methods.end(), method) ==
+    provider.id = normalize_provider_id(read_string_or_empty(provider_json, "id"));
+    provider.name = read_string_or_empty(provider_json, "name");
+    provider.description = read_any_string(provider_json, "description");
+    for (const auto& raw_method : read_non_blank_string_list(find_field(provider_json, "auth_methods"))) {
+        auto normalized_method = normalize_auth_method(raw_method);
+        if (std::find(provider.auth_methods.begin(), provider.auth_methods.end(), normalized_method) ==
             provider.auth_methods.end()) {
-            provider.auth_methods.push_back(std::move(method));
+            provider.auth_methods.push_back(std::move(normalized_method));
         }
     }
-    provider.chat_supported = optional_bool(find_field(j, "chat_supported")).value_or(false);
+    provider.chat_supported =
+        read_optional_bool(find_field(provider_json, "chat_supported")).value_or(false);
     return provider;
 }
 
-std::vector<SupportedProvider> normalize_supported_providers(const nlohmann::json& j) {
-    std::vector<SupportedProvider> out;
-    if (!j.is_array()) {
-        return out;
+std::vector<SupportedProvider> normalize_supported_providers(const nlohmann::json& providers_json) {
+    std::vector<SupportedProvider> providers;
+    if (!providers_json.is_array()) {
+        return providers;
     }
-    out.reserve(j.size());
-    for (const auto& item : j) {
-        if (item.is_object()) {
-            out.push_back(normalize_supported_provider(item));
+    providers.reserve(providers_json.size());
+    for (const auto& provider_json : providers_json) {
+        if (provider_json.is_object()) {
+            providers.push_back(normalize_supported_provider(provider_json));
         }
     }
-    return out;
+    return providers;
 }
 
-ProviderConnection normalize_connection(const nlohmann::json& j) {
-    ProviderConnection conn;
-    conn.status = ConnectionStatus::Disconnected;
-    if (!j.is_object()) {
-        return conn;
+ProviderConnection normalize_connection(const nlohmann::json& connection_json) {
+    ProviderConnection connection;
+    connection.status = ConnectionStatus::Disconnected;
+    if (!connection_json.is_object()) {
+        return connection;
     }
 
-    conn.id = optional_int64(find_field(j, "id")).value_or(0);
-    if (auto provider = any_string(j, "provider")) {
-        conn.provider_id = normalize_provider_id(*provider);
-    } else if (auto provider_id = any_string(j, "provider_id")) {
-        conn.provider_id = normalize_provider_id(*provider_id);
+    connection.id = read_optional_int64(find_field(connection_json, "id")).value_or(0);
+    if (auto provider = read_any_string(connection_json, "provider")) {
+        connection.provider_id = normalize_provider_id(*provider);
+    } else if (auto provider_id = read_any_string(connection_json, "provider_id")) {
+        connection.provider_id = normalize_provider_id(*provider_id);
     }
 
-    if (auto auth = any_string(j, "auth_method")) {
-        conn.auth_type = normalize_auth_method(*auth);
-    } else if (auto auth_type = any_string(j, "auth_type")) {
-        conn.auth_type = normalize_auth_method(*auth_type);
+    if (auto auth_method_text = read_any_string(connection_json, "auth_method")) {
+        connection.auth_type = normalize_auth_method(*auth_method_text);
+    } else if (auto auth_type_text = read_any_string(connection_json, "auth_type")) {
+        connection.auth_type = normalize_auth_method(*auth_type_text);
     }
 
-    conn.account_label = string_or_empty(j, "account_label");
-    conn.endpoint_url = any_string(j, "endpoint_url");
-    conn.created_at = any_string(j, "created_at");
-    conn.updated_at = any_string(j, "updated_at");
-    conn.status = normalize_connection_status(find_field(j, "status"));
-    return conn;
+    connection.account_label = read_string_or_empty(connection_json, "account_label");
+    connection.endpoint_url = read_any_string(connection_json, "endpoint_url");
+    connection.created_at = read_any_string(connection_json, "created_at");
+    connection.updated_at = read_any_string(connection_json, "updated_at");
+    connection.status = normalize_connection_status(find_field(connection_json, "status"));
+    return connection;
 }
 
-std::vector<ProviderConnection> normalize_connections(const nlohmann::json& j) {
-    std::vector<ProviderConnection> out;
-    if (!j.is_array()) {
-        return out;
+std::vector<ProviderConnection> normalize_connections(const nlohmann::json& connections_json) {
+    std::vector<ProviderConnection> connections;
+    if (!connections_json.is_array()) {
+        return connections;
     }
-    out.reserve(j.size());
-    for (const auto& item : j) {
-        if (item.is_object()) {
-            out.push_back(normalize_connection(item));
+    connections.reserve(connections_json.size());
+    for (const auto& connection_json : connections_json) {
+        if (connection_json.is_object()) {
+            connections.push_back(normalize_connection(connection_json));
         }
     }
-    return out;
+    return connections;
 }
 
-ProviderModel normalize_model(const nlohmann::json& j, const std::string& fallback_provider_id) {
+ProviderModel normalize_model(
+    const nlohmann::json& model_json,
+    const std::string& fallback_provider_id) {
     ProviderModel model;
-    if (!j.is_object()) {
+    if (!model_json.is_object()) {
         if (!fallback_provider_id.empty()) {
             model.provider_id = normalize_provider_id(fallback_provider_id);
         }
         return model;
     }
 
-    model.id = string_or_empty(j, "id");
-    model.name = any_string(j, "name");
+    model.id = read_string_or_empty(model_json, "id");
+    model.name = read_any_string(model_json, "name");
 
-    if (auto provider = optional_string(j, "provider")) {
+    if (auto provider = read_non_blank_string(model_json, "provider")) {
         model.provider_id = normalize_provider_id(*provider);
-    } else if (auto provider_id = optional_string(j, "provider_id")) {
+    } else if (auto provider_id = read_non_blank_string(model_json, "provider_id")) {
         model.provider_id = normalize_provider_id(*provider_id);
     } else if (!fallback_provider_id.empty()) {
         model.provider_id = normalize_provider_id(fallback_provider_id);
     }
 
-    if (const auto* caps = find_field(j, "capabilities"); caps && caps->is_array()) {
-        std::vector<std::string> parsed_caps;
-        parsed_caps.reserve(caps->size());
-        for (const auto& item : *caps) {
-            if (item.is_string()) {
-                parsed_caps.push_back(item.get<std::string>());
+    if (const auto* capabilities_json = find_field(model_json, "capabilities");
+        capabilities_json && capabilities_json->is_array()) {
+        std::vector<std::string> parsed_capabilities;
+        parsed_capabilities.reserve(capabilities_json->size());
+        for (const auto& capability_entry : *capabilities_json) {
+            if (capability_entry.is_string()) {
+                parsed_capabilities.push_back(capability_entry.get<std::string>());
             }
         }
-        model.capabilities = std::move(parsed_caps);
+        model.capabilities = std::move(parsed_capabilities);
     }
 
-    model.parameter_size = any_string(j, "parameter_size");
+    model.parameter_size = read_any_string(model_json, "parameter_size");
     return model;
 }
 
-std::vector<ProviderModel> normalize_models(const nlohmann::json& j) {
-    std::vector<ProviderModel> out;
-    const nlohmann::json* arr = nullptr;
+std::vector<ProviderModel> normalize_models(const nlohmann::json& models_json) {
+    std::vector<ProviderModel> models;
+    const nlohmann::json* json_array = nullptr;
     std::string fallback_provider;
 
-    if (j.is_object()) {
-        fallback_provider = normalize_provider_id(string_or_empty(j, "provider"));
-        if (const auto* models = find_field(j, "models"); models && models->is_array()) {
-            arr = models;
+    if (models_json.is_object()) {
+        fallback_provider = normalize_provider_id(read_string_or_empty(models_json, "provider"));
+        if (const auto* nested_models = find_field(models_json, "models");
+            nested_models && nested_models->is_array()) {
+            json_array = nested_models;
         }
-    } else if (j.is_array()) {
-        arr = &j;
+    } else if (models_json.is_array()) {
+        json_array = &models_json;
     }
 
-    if (!arr) {
-        return out;
+    if (!json_array) {
+        return models;
     }
 
-    out.reserve(arr->size());
-    for (const auto& item : *arr) {
-        if (!item.is_object()) {
+    models.reserve(json_array->size());
+    for (const auto& model_json : *json_array) {
+        if (!model_json.is_object()) {
             continue;
         }
-        auto m = normalize_model(item, fallback_provider);
-        if (!trim_view(m.id).empty()) {
-            out.push_back(std::move(m));
+        auto normalized_model = normalize_model(model_json, fallback_provider);
+        if (!trim_whitespace(normalized_model.id).empty()) {
+            models.push_back(std::move(normalized_model));
         }
     }
-    return out;
+    return models;
 }
 
-ConnectResult normalize_connect_result(const nlohmann::json& j) {
+ConnectResult normalize_connect_result(const nlohmann::json& connect_result_json) {
     ConnectResult result;
-    if (!j.is_object()) {
+    if (!connect_result_json.is_object()) {
         return result;
     }
 
-    if (any_string(j, "status") == "connecting") {
-        const auto provider = any_string(j, "provider");
-        const auto attempt_id = any_string(j, "attempt_id");
-        const auto auth_url = any_string(j, "authorization_url");
-        if (provider && attempt_id && auth_url) {
-            ProviderAuthorization auth;
-            auth.provider_id = normalize_provider_id(*provider);
-            auth.attempt_id = *attempt_id;
-            auth.authorization_url = *auth_url;
-            result.authorize = std::move(auth);
+    if (read_any_string(connect_result_json, "status") == "connecting") {
+        const auto provider = read_any_string(connect_result_json, "provider");
+        const auto attempt_id = read_any_string(connect_result_json, "attempt_id");
+        const auto authorization_url = read_any_string(connect_result_json, "authorization_url");
+        if (provider && attempt_id && authorization_url) {
+            ProviderAuthorization authorization;
+            authorization.provider_id = normalize_provider_id(*provider);
+            authorization.attempt_id = *attempt_id;
+            authorization.authorization_url = *authorization_url;
+            result.authorize = std::move(authorization);
             return result;
         }
     }
 
-    if (find_field(j, "id") != nullptr || find_field(j, "provider") != nullptr) {
-        result.connected = normalize_connection(j);
+    if (find_field(connect_result_json, "id") != nullptr ||
+        find_field(connect_result_json, "provider") != nullptr) {
+        result.connected = normalize_connection(connect_result_json);
     }
     return result;
 }
 
-OAuthConnectionStatus normalize_oauth_status(const nlohmann::json& j) {
+OAuthConnectionStatus normalize_oauth_status(const nlohmann::json& oauth_status_json) {
     OAuthConnectionStatus status;
-    if (!j.is_object()) {
+    if (!oauth_status_json.is_object()) {
         return status;
     }
 
-    if (auto provider = any_string(j, "provider")) {
+    if (auto provider = read_any_string(oauth_status_json, "provider")) {
         status.provider_id = normalize_provider_id(*provider);
-    } else if (auto provider_id = any_string(j, "provider_id")) {
+    } else if (auto provider_id = read_any_string(oauth_status_json, "provider_id")) {
         status.provider_id = normalize_provider_id(*provider_id);
     }
 
-    if (auto state = any_string(j, "status")) {
-        if (*state == "connecting") {
+    if (auto state_text = read_any_string(oauth_status_json, "status")) {
+        if (*state_text == "connecting") {
             status.status = OAuthState::Connecting;
-        } else if (*state == "connected") {
+        } else if (*state_text == "connected") {
             status.status = OAuthState::Connected;
         } else {
             status.status = OAuthState::Error;
         }
     }
 
-    status.error = any_string(j, "error");
+    status.error = read_any_string(oauth_status_json, "error");
     return status;
 }
 
-std::optional<ChatStreamEvent> normalize_chat_event(const nlohmann::json& j) {
-    if (!j.is_object()) {
+std::optional<ChatStreamEvent> normalize_chat_event(const nlohmann::json& event_json) {
+    if (!event_json.is_object()) {
         return std::nullopt;
     }
 
-    const auto kind = any_string(j, "type");
-    if (!kind) {
+    const auto event_type = read_any_string(event_json, "type");
+    if (!event_type) {
         return std::nullopt;
     }
 
-    if (*kind == "assistant_start") {
-        const auto id = any_string(j, "id");
-        if (!id || id->empty()) {
+    if (*event_type == "assistant_start") {
+        const auto message_id = read_any_string(event_json, "id");
+        if (!message_id || message_id->empty()) {
             return std::nullopt;
         }
-        AssistantStartEvent ev;
-        ev.message_id = *id;
-        ev.created_at = string_or_empty(j, "created_at");
-        return ChatStreamEvent{std::move(ev)};
+        AssistantStartEvent start_event;
+        start_event.message_id = *message_id;
+        start_event.created_at = read_string_or_empty(event_json, "created_at");
+        return ChatStreamEvent{std::move(start_event)};
     }
 
-    if (*kind == "assistant_delta") {
-        const auto id = any_string(j, "id");
-        const auto content = any_string(j, "content");
-        if (!id || id->empty() || !content) {
+    if (*event_type == "assistant_delta") {
+        const auto message_id = read_any_string(event_json, "id");
+        const auto content = read_any_string(event_json, "content");
+        if (!message_id || message_id->empty() || !content) {
             return std::nullopt;
         }
-        AssistantDeltaEvent ev;
-        ev.message_id = *id;
-        ev.content = *content;
-        return ChatStreamEvent{std::move(ev)};
+        AssistantDeltaEvent delta_event;
+        delta_event.message_id = *message_id;
+        delta_event.content = *content;
+        return ChatStreamEvent{std::move(delta_event)};
     }
 
-    if (*kind == "assistant_end") {
-        const auto id = any_string(j, "id");
-        if (!id || id->empty()) {
+    if (*event_type == "assistant_end") {
+        const auto message_id = read_any_string(event_json, "id");
+        if (!message_id || message_id->empty()) {
             return std::nullopt;
         }
-        AssistantEndEvent ev;
-        ev.message_id = *id;
-        ev.finished_at = string_or_empty(j, "finished_at");
-        return ChatStreamEvent{std::move(ev)};
+        AssistantEndEvent end_event;
+        end_event.message_id = *message_id;
+        end_event.finished_at = read_string_or_empty(event_json, "finished_at");
+        return ChatStreamEvent{std::move(end_event)};
     }
 
-    if (*kind == "tool_call") {
-        const auto* tc = find_field(j, "tool_call");
-        if (!tc || !tc->is_object()) {
+    if (*event_type == "tool_call") {
+        const auto* tool_call_json = find_field(event_json, "tool_call");
+        if (!tool_call_json || !tool_call_json->is_object()) {
             return std::nullopt;
         }
-        ToolCallEvent ev;
-        ev.tool_call = normalize_tool_call(*tc);
-        return ChatStreamEvent{std::move(ev)};
+        ToolCallEvent tool_call_event;
+        tool_call_event.tool_call = normalize_tool_call(*tool_call_json);
+        return ChatStreamEvent{std::move(tool_call_event)};
     }
 
-    if (*kind == "usage") {
-        const auto provider = any_string(j, "provider");
-        const auto model = any_string(j, "model");
+    if (*event_type == "usage") {
+        const auto provider = read_any_string(event_json, "provider");
+        const auto model = read_any_string(event_json, "model");
         if (!provider || !model) {
             return std::nullopt;
         }
-        UsageEvent ev;
-        ev.usage.provider = *provider;
-        ev.usage.model = *model;
-        ev.usage.prompt_tokens = token_count(find_field(j, "prompt_tokens"));
-        ev.usage.completion_tokens = token_count(find_field(j, "completion_tokens"));
-        return ChatStreamEvent{std::move(ev)};
+        UsageEvent usage_event;
+        usage_event.usage.provider = *provider;
+        usage_event.usage.model = *model;
+        usage_event.usage.prompt_tokens = read_token_count(find_field(event_json, "prompt_tokens"));
+        usage_event.usage.completion_tokens =
+            read_token_count(find_field(event_json, "completion_tokens"));
+        return ChatStreamEvent{std::move(usage_event)};
     }
 
-    if (*kind == "error") {
-        StreamErrorEvent ev;
-        ev.error = any_string(j, "error").value_or("Unknown stream error");
-        return ChatStreamEvent{std::move(ev)};
+    if (*event_type == "error") {
+        StreamErrorEvent error_event;
+        error_event.error = read_any_string(event_json, "error").value_or("Unknown stream error");
+        return ChatStreamEvent{std::move(error_event)};
     }
 
-    if (*kind == "done") {
+    if (*event_type == "done") {
         return ChatStreamEvent{StreamDoneEvent{}};
     }
 
