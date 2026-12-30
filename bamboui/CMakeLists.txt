@@ -24,6 +24,10 @@ add_library(cowriter_core STATIC
     src/core/sources.cpp
     src/core/providers.cpp
     src/core/theme.cpp
+    src/controllers/document_controller.cpp
+    src/controllers/instructions_controller.cpp
+    src/controllers/project_modal_controller.cpp
+    src/controllers/work_controller.cpp
 )
 
 target_include_directories(cowriter_core
@@ -89,6 +93,10 @@ if(COWRITER_BUILD_GUI)
         src/ui/landing.cpp
         src/ui/chat_view.cpp
         src/ui/settings_view.cpp
+        src/ui/documents_view.cpp
+        src/ui/instructions_view.cpp
+        src/ui/project_modal_view.cpp
+        src/ui/work_view.cpp
     )
 
     target_include_directories(cowriter_bamboui
@@ -122,6 +130,10 @@ if(COWRITER_BUILD_TESTS)
         tests/test_smoke.cpp
         tests/test_api_client.cpp
         tests/test_domain.cpp
+        tests/test_documents_controller.cpp
+        tests/test_instructions_controller.cpp
+        tests/test_project_modal_controller.cpp
+        tests/test_work_controller.cpp
     )
 
     target_link_libraries(cowriter_tests

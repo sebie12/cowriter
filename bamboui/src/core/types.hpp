@@ -200,6 +200,98 @@ struct Memory {
     bool operator==(const Memory&) const = default;
 };
 
+struct MemoryChanges {
+    std::optional<std::string> topic;
+    std::optional<std::string> content;
+    std::optional<bool> hidden;
+};
+
+struct DocumentDetailsInput {
+    std::optional<std::string> title;
+    std::optional<std::vector<std::string>> authors;
+    std::optional<std::optional<std::int64_t>> year;
+    std::optional<std::optional<std::string>> language;
+};
+
+struct SuggestedSettings {
+    std::optional<std::string> tone;
+    std::optional<std::string> writing_style;
+    std::optional<std::string> academic_level;
+    std::optional<std::string> language;
+    std::optional<std::string> essay_type;
+
+    bool operator==(const SuggestedSettings&) const = default;
+};
+
+struct ProjectSettingsSuggestion {
+    std::optional<std::string> title;
+    SuggestedSettings settings;
+    std::optional<std::string> essay_file;
+
+    bool operator==(const ProjectSettingsSuggestion&) const = default;
+};
+
+struct SuggestSettingsRequest {
+    std::int64_t connection_id = 0;
+    std::string provider;
+    std::string model;
+    std::optional<std::string> brief;
+    std::optional<std::string> path;
+};
+
+enum class IssueType { Spelling, Grammar, Claim, Style, Source };
+enum class Verdict { Supports, Contradicts };
+
+struct IssueSource {
+    Verdict verdict = Verdict::Supports;
+    std::int64_t document_id = 0;
+    std::string filename;
+    std::optional<std::int64_t> chunk_id;
+    std::optional<std::int64_t> page;
+    std::string passage;
+    std::optional<std::int64_t> number;
+    std::optional<std::string> cite_key;
+
+    bool operator==(const IssueSource&) const = default;
+};
+
+struct ProofreadIssue {
+    std::string id;
+    IssueType kind = IssueType::Style;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::string quote;
+    std::string explanation;
+    std::optional<std::string> suggestion;
+    std::optional<IssueSource> source;
+
+    bool operator==(const ProofreadIssue&) const = default;
+};
+
+struct ProofreadTopic {
+    bool on_topic = true;
+    std::string explanation;
+
+    bool operator==(const ProofreadTopic&) const = default;
+};
+
+struct ProofreadResult {
+    std::vector<ProofreadIssue> issues;
+    std::optional<ProofreadTopic> topic;
+    std::optional<std::string> essay_file;
+    bool essay_truncated = false;
+
+    bool operator==(const ProofreadResult&) const = default;
+};
+
+struct ProofreadRequest {
+    std::string project_id;
+    std::int64_t connection_id = 0;
+    std::string provider;
+    std::string model;
+    std::string text;
+};
+
 enum class CitationOrigin { Draft, Essay };
 
 struct Citation {

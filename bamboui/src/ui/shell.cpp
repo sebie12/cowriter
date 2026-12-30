@@ -13,9 +13,13 @@
 
 #include "core/prefs.hpp"
 #include "ui/chat_view.hpp"
+#include "ui/documents_view.hpp"
+#include "ui/instructions_view.hpp"
 #include "ui/landing.hpp"
+#include "ui/project_modal_view.hpp"
 #include "ui/settings_view.hpp"
 #include "ui/sidebar.hpp"
+#include "ui/work_view.hpp"
 
 namespace cowriter::ui {
 
@@ -294,6 +298,18 @@ bamboo::Element build_header_bar(
             ui_label("Syncing...", 11.5f, to_bamboo_color(palette.text_3), FontWeight::Medium));
         right_cluster.child(status_pill);
     }
+
+    right_cluster.child(build_header_button(
+        icons::kProjects,
+        "New Project",
+        state.project_modal_controller && state.project_modal_controller->is_open(),
+        palette,
+        [&state, &ui]() {
+            if (state.project_modal_controller) {
+                state.project_modal_controller->open();
+                ui.request_repaint();
+            }
+        }));
 
     right_cluster.child(build_header_button(
         icons::kAppearance,
@@ -962,9 +978,17 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
             content_pane.child(build_settings_view(ui, state));
             break;
         case WorkspaceTab::Work:
+            content_pane.child(WorkView(state).render(ui));
+            break;
         case WorkspaceTab::Documents:
+            content_pane.child(DocumentsView(state).render(ui));
+            break;
         case WorkspaceTab::Memories:
+            content_pane.child(MemoriesView(state).render(ui));
+            break;
         case WorkspaceTab::Instructions:
+            content_pane.child(InstructionsView(state).render(ui));
+            break;
         case WorkspaceTab::Citations:
             content_pane.child(
                 build_wave2_placeholder(ui, state, palette, effective_tab, project_title));
@@ -974,6 +998,10 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
     content_frame.child(content_pane);
     workspace_column.child(content_frame);
     root.child(workspace_column);
+
+    if (state.project_modal_controller && state.project_modal_controller->is_open()) {
+        root.child(ProjectModalView(state).render(ui));
+    }
     return root;
 }
 

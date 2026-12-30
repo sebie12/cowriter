@@ -8,6 +8,10 @@
 #include <string>
 #include <vector>
 
+#include "controllers/document_controller.hpp"
+#include "controllers/instructions_controller.hpp"
+#include "controllers/project_modal_controller.hpp"
+#include "controllers/work_controller.hpp"
 #include "core/api_client.hpp"
 #include "core/theme.hpp"
 #include "core/types.hpp"
@@ -42,6 +46,12 @@ inline const char* workspace_tab_label(WorkspaceTab tab) {
 struct AppState {
     mutable std::mutex mu;
     std::shared_ptr<CowriterApi> api;
+
+    // Composition-first OOP controllers (each encapsulates its own state & mutex)
+    std::shared_ptr<DocumentController> document_controller;
+    std::shared_ptr<InstructionsController> instructions_controller;
+    std::shared_ptr<ProjectModalController> project_modal_controller;
+    std::shared_ptr<WorkController> work_controller;
 
     // Navigation & layout
     WorkspaceTab active_tab = WorkspaceTab::Landing;
@@ -83,7 +93,11 @@ struct AppState {
     bool settings_busy = false;
 
     explicit AppState(std::shared_ptr<CowriterApi> client = std::make_shared<CowriterApi>())
-        : api(std::move(client)) {}
+        : api(std::move(client)),
+          document_controller(std::make_shared<DocumentController>(api)),
+          instructions_controller(std::make_shared<InstructionsController>(api)),
+          project_modal_controller(std::make_shared<ProjectModalController>(api)),
+          work_controller(std::make_shared<WorkController>(api)) {}
 
     Palette palette() const {
         return dark_mode ? Palette::dark_palette() : Palette::light_palette();

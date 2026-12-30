@@ -743,4 +743,406 @@ ApiResult<OAuthConnectionStatus> CowriterApi::poll_oauth_status(
         normalize::normalize_oauth_status(*json_response.value));
 }
 
+ApiResult<ProjectSettingsSuggestion> CowriterApi::suggest_project_settings(
+    const SuggestSettingsRequest& request) const {
+    nlohmann::json request_body = {
+        {"connection_id", request.connection_id},
+        {"provider", request.provider},
+        {"model", request.model},
+        {"brief", request.brief ? nlohmann::json(*request.brief) : nlohmann::json(nullptr)},
+        {"path", request.path ? nlohmann::json(*request.path) : nlohmann::json(nullptr)},
+    };
+    auto json_response =
+        request_json(base_url_ + "/api/projects/suggest-settings", "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<ProjectSettingsSuggestion>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<ProjectSettingsSuggestion>::failure(
+            502, "Backend returned an invalid settings suggestion.");
+    }
+    const auto& payload = *json_response.value;
+    auto read_optional_string = [&](const char* key) -> std::optional<std::string> {
+        const auto entry = payload.find(key);
+        if (entry == payload.end() || !entry->is_string()) {
+            return std::nullopt;
+        }
+        const std::string value = trim_copy(entry->get<std::string>());
+        return value.empty() ? std::nullopt : std::optional<std::string>(value);
+    };
+
+    ProjectSettingsSuggestion suggestion;
+    suggestion.title = read_optional_string("title");
+    suggestion.settings.tone = read_optional_string("tone");
+    suggestion.settings.writing_style = read_optional_string("writing_style");
+    suggestion.settings.academic_level = read_optional_string("academic_level");
+    suggestion.settings.language = read_optional_string("language");
+    suggestion.settings.essay_type = read_optional_string("essay_type");
+    suggestion.essay_file = read_optional_string("essay_file");
+    return ApiResult<ProjectSettingsSuggestion>::success(std::move(suggestion));
+}
+
+ApiResult<std::vector<PromptSection>> CowriterApi::list_prompt_sections() const {
+    auto json_response = request_json(base_url_ + "/api/chat/prompt-sections", "GET");
+    if (!json_response.ok()) {
+        return ApiResult<std::vector<PromptSection>>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_array()) {
+        return ApiResult<std::vector<PromptSection>>::failure(
+            502, "Backend returned an invalid prompt sections list.");
+    }
+    std::vector<PromptSection> sections;
+    for (const auto& entry : *json_response.value) {
+        if (!entry.is_object()) {
+            continue;
+        }
+        PromptSection section;
+        if (entry.contains("key") && entry["key"].is_string()) {
+            section.key = entry["key"].get<std::string>();
+        }
+        if (entry.contains("label") && entry["label"].is_string()) {
+            section.label = entry["label"].get<std::string>();
+        }
+        if (entry.contains("description") && entry["description"].is_string()) {
+            section.description = entry["description"].get<std::string>();
+        }
+        if (entry.contains("default") && entry["default"].is_string()) {
+            section.default_text = entry["default"].get<std::string>();
+        }
+        if (entry.contains("tools") && entry["tools"].is_array()) {
+            for (const auto& tool_entry : entry["tools"]) {
+                if (tool_entry.is_string()) {
+                    section.tools.push_back(tool_entry.get<std::string>());
+                }
+            }
+        }
+        if (!section.key.empty()) {
+            sections.push_back(std::move(section));
+        }
+    }
+    return ApiResult<std::vector<PromptSection>>::success(std::move(sections));
+}
+
+EmptyResult CowriterApi::delete_document(
+    const std::string& project_id, std::int64_t document_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/documents/" + std::to_string(document_id);
+    return request_empty(url, "DELETE");
+}
+
+ApiResult<ProjectDocument> CowriterApi::reindex_document(
+    const std::string& project_id, std::int64_t document_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/documents/" + std::to_string(document_id) + "/reindex";
+    auto json_response = request_json(url, "POST", "{}");
+    if (!json_response.ok()) {
+        return ApiResult<ProjectDocument>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<ProjectDocument>::failure(502, "Backend returned an invalid document.");
+    }
+    return ApiResult<ProjectDocument>::success(normalize::normalize_document(*json_response.value));
+}
+
+ApiResult<std::vector<DocumentPage>> CowriterApi::list_document_pages(
+    const std::string& project_id, std::int64_t document_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/documents/" + std::to_string(document_id) + "/pages";
+    auto json_response = request_json(url, "GET");
+    if (!json_response.ok()) {
+        return ApiResult<std::vector<DocumentPage>>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object() || !json_response.value->contains("pages") ||
+        !(*json_response.value)["pages"].is_array()) {
+        return ApiResult<std::vector<DocumentPage>>::failure(
+            502, "Backend returned an invalid document pages response.");
+    }
+    std::vector<DocumentPage> pages;
+    for (const auto& page_json : (*json_response.value)["pages"]) {
+        if (!page_json.is_object()) {
+            continue;
+        }
+        DocumentPage page;
+        if (page_json.contains("number") && page_json["number"].is_number_integer()) {
+            page.number = page_json["number"].get<std::int64_t>();
+        }
+        if (page_json.contains("text") && page_json["text"].is_string()) {
+            page.text = page_json["text"].get<std::string>();
+        }
+        pages.push_back(std::move(page));
+    }
+    return ApiResult<std::vector<DocumentPage>>::success(std::move(pages));
+}
+
+ApiResult<std::vector<DocumentSearchHit>> CowriterApi::search_document(
+    const std::string& project_id,
+    std::int64_t document_id,
+    const std::string& query) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/documents/" + std::to_string(document_id) +
+                            "/search?q=" + encode_uri_component(query);
+    auto json_response = request_json(url, "GET");
+    if (!json_response.ok()) {
+        return ApiResult<std::vector<DocumentSearchHit>>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object() || !json_response.value->contains("results") ||
+        !(*json_response.value)["results"].is_array()) {
+        return ApiResult<std::vector<DocumentSearchHit>>::failure(
+            502, "Backend returned an invalid document search response.");
+    }
+    std::vector<DocumentSearchHit> hits;
+    for (const auto& hit_json : (*json_response.value)["results"]) {
+        if (!hit_json.is_object()) {
+            continue;
+        }
+        DocumentSearchHit hit;
+        if (hit_json.contains("kind") && hit_json["kind"].is_string()) {
+            hit.kind = hit_json["kind"].get<std::string>();
+        }
+        if (hit_json.contains("pages") && hit_json["pages"].is_string()) {
+            hit.pages = hit_json["pages"].get<std::string>();
+        }
+        if (hit_json.contains("text") && hit_json["text"].is_string()) {
+            hit.text = hit_json["text"].get<std::string>();
+        }
+        if (hit_json.contains("offset") && hit_json["offset"].is_number_integer()) {
+            hit.offset = hit_json["offset"].get<std::int64_t>();
+        }
+        hits.push_back(std::move(hit));
+    }
+    return ApiResult<std::vector<DocumentSearchHit>>::success(std::move(hits));
+}
+
+ApiResult<DocumentEmbeddingStatus> CowriterApi::get_document_embedding_status(
+    const std::string& project_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/documents/embedding";
+    auto json_response = request_json(url, "GET");
+    if (!json_response.ok()) {
+        return ApiResult<DocumentEmbeddingStatus>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<DocumentEmbeddingStatus>::failure(
+            502, "Backend returned an invalid embedding status.");
+    }
+    const auto& payload = *json_response.value;
+    DocumentEmbeddingStatus status;
+    if (payload.contains("state") && payload["state"].is_string()) {
+        const std::string raw_state = payload["state"].get<std::string>();
+        if (raw_state == "embedding") {
+            status.state = EmbeddingState::Embedding;
+        } else if (raw_state == "ready") {
+            status.state = EmbeddingState::Ready;
+        } else if (raw_state == "failed") {
+            status.state = EmbeddingState::Failed;
+        } else {
+            status.state = EmbeddingState::Off;
+        }
+    }
+    if (payload.contains("connection_id") && payload["connection_id"].is_number_integer()) {
+        status.connection_id = payload["connection_id"].get<std::int64_t>();
+    }
+    if (payload.contains("model") && payload["model"].is_string()) {
+        status.model = payload["model"].get<std::string>();
+    }
+    if (payload.contains("embedded") && payload["embedded"].is_number_integer()) {
+        status.embedded = payload["embedded"].get<std::int64_t>();
+    }
+    if (payload.contains("total") && payload["total"].is_number_integer()) {
+        status.total = payload["total"].get<std::int64_t>();
+    }
+    if (payload.contains("error") && payload["error"].is_string()) {
+        status.error = payload["error"].get<std::string>();
+    }
+    return ApiResult<DocumentEmbeddingStatus>::success(std::move(status));
+}
+
+ApiResult<Memory> CowriterApi::create_memory(
+    const std::string& project_id,
+    const std::string& topic,
+    const std::string& content,
+    bool hidden) const {
+    const std::string url =
+        base_url_ + "/api/projects/" + encode_uri_component(project_id) + "/memories";
+    nlohmann::json request_body = {{"topic", topic}, {"content", content}, {"hidden", hidden}};
+    auto json_response = request_json(url, "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<Memory>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<Memory>::failure(502, "Backend returned an invalid memory.");
+    }
+    return ApiResult<Memory>::success(normalize::normalize_memory(*json_response.value));
+}
+
+ApiResult<Memory> CowriterApi::update_memory(
+    const std::string& project_id,
+    std::int64_t memory_id,
+    const MemoryChanges& changes) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/memories/" + std::to_string(memory_id);
+    nlohmann::json request_body = nlohmann::json::object();
+    if (changes.topic.has_value()) {
+        request_body["topic"] = *changes.topic;
+    }
+    if (changes.content.has_value()) {
+        request_body["content"] = *changes.content;
+    }
+    if (changes.hidden.has_value()) {
+        request_body["hidden"] = *changes.hidden;
+    }
+    auto json_response = request_json(url, "PUT", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<Memory>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<Memory>::failure(502, "Backend returned an invalid memory.");
+    }
+    return ApiResult<Memory>::success(normalize::normalize_memory(*json_response.value));
+}
+
+EmptyResult CowriterApi::delete_memory(
+    const std::string& project_id, std::int64_t memory_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/memories/" + std::to_string(memory_id);
+    return request_empty(url, "DELETE");
+}
+
+ApiResult<std::string> CowriterApi::save_draft(
+    const std::string& project_id, const std::optional<nlohmann::json>& draft) const {
+    const std::string url =
+        base_url_ + "/api/projects/" + encode_uri_component(project_id) + "/draft";
+    nlohmann::json request_body = {
+        {"draft", draft.has_value() ? *draft : nlohmann::json(nullptr)},
+    };
+    auto json_response = request_json(url, "PUT", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<std::string>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    std::string updated_at;
+    if (json_response.value->is_object() && json_response.value->contains("updated_at") &&
+        (*json_response.value)["updated_at"].is_string()) {
+        updated_at = (*json_response.value)["updated_at"].get<std::string>();
+    }
+    return ApiResult<std::string>::success(std::move(updated_at));
+}
+
+ApiResult<ProofreadResult> CowriterApi::proofread_draft(const ProofreadRequest& request) const {
+    const std::string url =
+        base_url_ + "/api/projects/" + encode_uri_component(request.project_id) + "/proofread";
+    nlohmann::json request_body = {
+        {"connection_id", request.connection_id},
+        {"provider", request.provider},
+        {"model", request.model},
+        {"text", request.text},
+    };
+    auto json_response = request_json(url, "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<ProofreadResult>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<ProofreadResult>::failure(
+            502, "Backend returned an invalid proofread result.");
+    }
+    const auto& payload = *json_response.value;
+    ProofreadResult result;
+    if (payload.contains("essay_file") && payload["essay_file"].is_string()) {
+        result.essay_file = payload["essay_file"].get<std::string>();
+    }
+    if (payload.contains("essay_truncated") && payload["essay_truncated"].is_boolean()) {
+        result.essay_truncated = payload["essay_truncated"].get<bool>();
+    }
+    if (payload.contains("topic") && payload["topic"].is_object()) {
+        ProofreadTopic topic;
+        if (payload["topic"].contains("on_topic") && payload["topic"]["on_topic"].is_boolean()) {
+            topic.on_topic = payload["topic"]["on_topic"].get<bool>();
+        }
+        if (payload["topic"].contains("explanation") &&
+            payload["topic"]["explanation"].is_string()) {
+            topic.explanation = payload["topic"]["explanation"].get<std::string>();
+        }
+        result.topic = std::move(topic);
+    }
+    if (payload.contains("issues") && payload["issues"].is_array()) {
+        for (const auto& issue_json : payload["issues"]) {
+            if (!issue_json.is_object()) {
+                continue;
+            }
+            ProofreadIssue issue;
+            if (issue_json.contains("id") && issue_json["id"].is_string()) {
+                issue.id = issue_json["id"].get<std::string>();
+            }
+            if (issue_json.contains("type") && issue_json["type"].is_string()) {
+                const std::string raw_type = issue_json["type"].get<std::string>();
+                if (raw_type == "spelling") {
+                    issue.kind = IssueType::Spelling;
+                } else if (raw_type == "grammar") {
+                    issue.kind = IssueType::Grammar;
+                } else if (raw_type == "claim") {
+                    issue.kind = IssueType::Claim;
+                } else if (raw_type == "source") {
+                    issue.kind = IssueType::Source;
+                } else {
+                    issue.kind = IssueType::Style;
+                }
+            }
+            if (issue_json.contains("start") && issue_json["start"].is_number_unsigned()) {
+                issue.start = issue_json["start"].get<std::size_t>();
+            }
+            if (issue_json.contains("end") && issue_json["end"].is_number_unsigned()) {
+                issue.end = issue_json["end"].get<std::size_t>();
+            }
+            if (issue_json.contains("quote") && issue_json["quote"].is_string()) {
+                issue.quote = issue_json["quote"].get<std::string>();
+            }
+            if (issue_json.contains("explanation") && issue_json["explanation"].is_string()) {
+                issue.explanation = issue_json["explanation"].get<std::string>();
+            }
+            if (issue_json.contains("suggestion") && issue_json["suggestion"].is_string()) {
+                issue.suggestion = issue_json["suggestion"].get<std::string>();
+            }
+            result.issues.push_back(std::move(issue));
+        }
+    }
+    return ApiResult<ProofreadResult>::success(std::move(result));
+}
+
+ApiResult<std::vector<Citation>> CowriterApi::list_citations(const std::string& project_id) const {
+    const std::string url =
+        base_url_ + "/api/projects/" + encode_uri_component(project_id) + "/citations";
+    auto json_response = request_json(url, "GET");
+    if (!json_response.ok()) {
+        return ApiResult<std::vector<Citation>>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    const nlohmann::json* array_ptr = nullptr;
+    if (json_response.value->is_array()) {
+        array_ptr = &(*json_response.value);
+    } else if (json_response.value->is_object() && json_response.value->contains("citations") &&
+               (*json_response.value)["citations"].is_array()) {
+        array_ptr = &(*json_response.value)["citations"];
+    }
+    if (!array_ptr) {
+        return ApiResult<std::vector<Citation>>::failure(
+            502, "Backend returned an invalid citations list.");
+    }
+    std::vector<Citation> citations;
+    for (const auto& entry : *array_ptr) {
+        if (entry.is_object()) {
+            citations.push_back(normalize::normalize_citation(entry));
+        }
+    }
+    return ApiResult<std::vector<Citation>>::success(std::move(citations));
+}
+
 }  // namespace cowriter
