@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,12 @@ enum class SortOrder {
     NameAsc,
     Status,
 };
+
+std::string surname(const std::string& author);
+std::optional<std::string> authors_short(const std::vector<std::string>& authors);
+bool is_flattened(const ProjectDocument& doc);
+bool is_indexing(const ProjectDocument& doc);
+bool has_accepted_extension(const std::string& filename);
 
 std::string document_heading(const ProjectDocument& doc);
 std::string document_status_label(const ProjectDocument& doc);
