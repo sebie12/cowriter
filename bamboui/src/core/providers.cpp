@@ -8,125 +8,129 @@ namespace cowriter::providers {
 
 namespace {
 
-std::string trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
-        s.remove_prefix(1);
+std::string trim_whitespace(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+        text.remove_prefix(1);
     }
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
-        s.remove_suffix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+        text.remove_suffix(1);
     }
-    return std::string(s);
+    return std::string(text);
 }
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char ch : s) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
+std::string to_lower_ascii(std::string_view text) {
+    std::string lowercase_text;
+    lowercase_text.reserve(text.size());
+    for (unsigned char character : text) {
+        lowercase_text.push_back(static_cast<char>(std::tolower(character)));
     }
-    return out;
+    return lowercase_text;
 }
 
-bool is_valid_scheme_char(unsigned char ch) {
-    return std::isalnum(ch) || ch == '+' || ch == '-' || ch == '.';
+bool is_valid_scheme_character(unsigned char character) {
+    return std::isalnum(character) || character == '+' || character == '-' || character == '.';
 }
 
 bool is_ipv4_loopback(std::string_view host) {
-    std::vector<std::string_view> parts;
-    std::size_t start = 0;
+    std::vector<std::string_view> octets;
+    std::size_t segment_start = 0;
     while (true) {
-        const auto dot = host.find('.', start);
-        if (dot == std::string_view::npos) {
-            parts.push_back(host.substr(start));
+        const auto dot_index = host.find('.', segment_start);
+        if (dot_index == std::string_view::npos) {
+            octets.push_back(host.substr(segment_start));
             break;
         }
-        parts.push_back(host.substr(start, dot - start));
-        start = dot + 1;
+        octets.push_back(host.substr(segment_start, dot_index - segment_start));
+        segment_start = dot_index + 1;
     }
 
-    if (parts.size() != 4 || parts[0] != "127") {
+    if (octets.size() != 4 || octets[0] != "127") {
         return false;
     }
-    for (const auto part : parts) {
-        if (part.empty() || part.size() > 3) {
+    for (const auto octet : octets) {
+        if (octet.empty() || octet.size() > 3) {
             return false;
         }
-        std::uint32_t value = 0;
-        for (unsigned char ch : part) {
-            if (!std::isdigit(ch)) {
+        std::uint32_t octet_value = 0;
+        for (unsigned char digit_character : octet) {
+            if (!std::isdigit(digit_character)) {
                 return false;
             }
-            value = value * 10 + static_cast<std::uint32_t>(ch - '0');
+            octet_value = octet_value * 10 + static_cast<std::uint32_t>(digit_character - '0');
         }
-        if (value > 255) {
+        if (octet_value > 255) {
             return false;
         }
     }
     return true;
 }
 
-bool is_valid_port(std::string_view digits) {
-    if (digits.empty()) {
+bool is_valid_port(std::string_view port_digits) {
+    if (port_digits.empty()) {
         return true;
     }
-    if (digits.size() > 5) {
+    if (port_digits.size() > 5) {
         return false;
     }
-    std::uint32_t value = 0;
-    for (unsigned char ch : digits) {
-        if (!std::isdigit(ch)) {
+    std::uint32_t port_number = 0;
+    for (unsigned char digit_character : port_digits) {
+        if (!std::isdigit(digit_character)) {
             return false;
         }
-        value = value * 10 + static_cast<std::uint32_t>(ch - '0');
+        port_number = port_number * 10 + static_cast<std::uint32_t>(digit_character - '0');
     }
-    return value <= 65535;
+    return port_number <= 65535;
 }
 
 }  // namespace
 
 std::string provider_display_name(const std::string& provider_id) {
-    const std::string key = to_lower_ascii(trim(provider_id));
-    if (key == "openai") {
+    const std::string normalized_provider_id = to_lower_ascii(trim_whitespace(provider_id));
+    if (normalized_provider_id == "openai") {
         return "OpenAI";
     }
-    if (key == "gemini" || key == "google" || key == "google_gemini") {
+    if (normalized_provider_id == "gemini" || normalized_provider_id == "google" ||
+        normalized_provider_id == "google_gemini") {
         return "Google Gemini";
     }
-    if (key == "ollama") {
+    if (normalized_provider_id == "ollama") {
         return "Ollama";
     }
     return provider_id;
 }
 
 std::optional<std::string> validate_ollama_url(const std::string& raw_url) {
-    static constexpr const char* kInvalid = "Enter a valid server URL.";
+    static constexpr const char* kInvalidServerUrlMessage = "Enter a valid server URL.";
 
-    const std::string value = trim(raw_url);
-    const auto sep = value.find("://");
-    if (sep == std::string::npos) {
-        return kInvalid;
+    const std::string trimmed_url = trim_whitespace(raw_url);
+    const auto scheme_separator_index = trimmed_url.find("://");
+    if (scheme_separator_index == std::string::npos) {
+        return kInvalidServerUrlMessage;
     }
 
-    const std::string_view scheme_view(value.data(), sep);
-    const std::string scheme = to_lower_ascii(scheme_view);
-    if (scheme != "http" && scheme != "https") {
-        if (scheme_view.empty()) {
-            return kInvalid;
+    const std::string_view raw_scheme(trimmed_url.data(), scheme_separator_index);
+    const std::string lowercase_scheme = to_lower_ascii(raw_scheme);
+    if (lowercase_scheme != "http" && lowercase_scheme != "https") {
+        if (raw_scheme.empty()) {
+            return kInvalidServerUrlMessage;
         }
-        for (unsigned char ch : scheme_view) {
-            if (!is_valid_scheme_char(ch)) {
-                return kInvalid;
+        for (unsigned char scheme_character : raw_scheme) {
+            if (!is_valid_scheme_character(scheme_character)) {
+                return kInvalidServerUrlMessage;
             }
         }
         return "Use an HTTP or HTTPS URL.";
     }
 
-    const std::string_view rest(value.data() + sep + 3, value.size() - (sep + 3));
-    const auto tail_pos = rest.find_first_of("/?#");
-    const std::string_view authority =
-        (tail_pos == std::string_view::npos) ? rest : rest.substr(0, tail_pos);
-    const std::string_view tail =
-        (tail_pos == std::string_view::npos) ? std::string_view{} : rest.substr(tail_pos);
+    const std::string_view after_scheme(trimmed_url.data() + scheme_separator_index + 3,
+                                        trimmed_url.size() - (scheme_separator_index + 3));
+    const auto path_or_query_index = after_scheme.find_first_of("/?#");
+    const std::string_view authority = (path_or_query_index == std::string_view::npos)
+                                           ? after_scheme
+                                           : after_scheme.substr(0, path_or_query_index);
+    const std::string_view path_or_query = (path_or_query_index == std::string_view::npos)
+                                               ? std::string_view{}
+                                               : after_scheme.substr(path_or_query_index);
 
     if (authority.find('@') != std::string_view::npos) {
         return "Do not include credentials in the server URL.";
@@ -135,38 +139,39 @@ std::optional<std::string> validate_ollama_url(const std::string& raw_url) {
     std::string_view host;
     std::string_view port;
     if (!authority.empty() && authority.front() == '[') {
-        const auto close = authority.find(']', 1);
-        if (close == std::string_view::npos) {
-            return kInvalid;
+        const auto closing_bracket_index = authority.find(']', 1);
+        if (closing_bracket_index == std::string_view::npos) {
+            return kInvalidServerUrlMessage;
         }
-        host = authority.substr(0, close + 1);
-        port = authority.substr(close + 1);
+        host = authority.substr(0, closing_bracket_index + 1);
+        port = authority.substr(closing_bracket_index + 1);
     } else {
-        const auto colon = authority.rfind(':');
-        if (colon != std::string_view::npos) {
-            host = authority.substr(0, colon);
-            port = authority.substr(colon);
+        const auto port_separator_index = authority.rfind(':');
+        if (port_separator_index != std::string_view::npos) {
+            host = authority.substr(0, port_separator_index);
+            port = authority.substr(port_separator_index);
         } else {
             host = authority;
         }
     }
 
     if (host.empty()) {
-        return kInvalid;
+        return kInvalidServerUrlMessage;
     }
 
     if (!port.empty()) {
         if (port.front() != ':' || !is_valid_port(port.substr(1))) {
-            return kInvalid;
+            return kInvalidServerUrlMessage;
         }
     }
 
-    const std::string lower_host = to_lower_ascii(host);
-    if (lower_host != "localhost" && lower_host != "[::1]" && !is_ipv4_loopback(lower_host)) {
+    const std::string lowercase_host = to_lower_ascii(host);
+    if (lowercase_host != "localhost" && lowercase_host != "[::1]" &&
+        !is_ipv4_loopback(lowercase_host)) {
         return "Use an Ollama server running on this computer.";
     }
 
-    if (!tail.empty() && tail != "/") {
+    if (!path_or_query.empty() && path_or_query != "/") {
         return "Enter only the server address, without a path, query, or fragment.";
     }
 
@@ -174,82 +179,92 @@ std::optional<std::string> validate_ollama_url(const std::string& raw_url) {
 }
 
 std::string normalize_ollama_url(const std::string& raw_url) {
-    std::string value = trim(raw_url);
-    if (value.empty()) {
+    std::string normalized_url = trim_whitespace(raw_url);
+    if (normalized_url.empty()) {
         return kDefaultOllamaUrl;
     }
 
-    if (value.find("://") == std::string::npos) {
-        value = "http://" + value;
+    if (normalized_url.find("://") == std::string::npos) {
+        normalized_url = "http://" + normalized_url;
     }
 
-    const auto sep = value.find("://");
-    const std::string scheme = to_lower_ascii(std::string_view(value.data(), sep));
-    std::string rest = value.substr(sep + 3);
+    const auto scheme_separator_index = normalized_url.find("://");
+    const std::string lowercase_scheme =
+        to_lower_ascii(std::string_view(normalized_url.data(), scheme_separator_index));
+    std::string after_scheme = normalized_url.substr(scheme_separator_index + 3);
 
-    const auto tail_pos = rest.find_first_of("/?#");
-    std::string authority =
-        (tail_pos == std::string::npos) ? rest : rest.substr(0, tail_pos);
-    std::string tail = (tail_pos == std::string::npos) ? std::string{} : rest.substr(tail_pos);
+    const auto path_or_query_index = after_scheme.find_first_of("/?#");
+    std::string authority = (path_or_query_index == std::string::npos)
+                                ? after_scheme
+                                : after_scheme.substr(0, path_or_query_index);
+    std::string path_or_query = (path_or_query_index == std::string::npos)
+                                    ? std::string{}
+                                    : after_scheme.substr(path_or_query_index);
 
     if (!authority.empty() && authority.front() == '[') {
-        if (const auto close = authority.find(']', 1); close != std::string::npos) {
-            authority = to_lower_ascii(std::string_view(authority.data(), close + 1)) +
-                        authority.substr(close + 1);
+        if (const auto closing_bracket_index = authority.find(']', 1);
+            closing_bracket_index != std::string::npos) {
+            authority =
+                to_lower_ascii(std::string_view(authority.data(), closing_bracket_index + 1)) +
+                authority.substr(closing_bracket_index + 1);
         }
-    } else if (const auto colon = authority.rfind(':'); colon != std::string::npos) {
-        authority = to_lower_ascii(std::string_view(authority.data(), colon)) +
-                    authority.substr(colon);
+    } else if (const auto port_separator_index = authority.rfind(':');
+               port_separator_index != std::string::npos) {
+        authority = to_lower_ascii(std::string_view(authority.data(), port_separator_index)) +
+                    authority.substr(port_separator_index);
     } else {
         authority = to_lower_ascii(authority);
     }
 
-    while (!tail.empty() && tail.back() == '/') {
-        tail.pop_back();
+    while (!path_or_query.empty() && path_or_query.back() == '/') {
+        path_or_query.pop_back();
     }
 
-    return scheme + "://" + authority + tail;
+    return lowercase_scheme + "://" + authority + path_or_query;
 }
 
 std::vector<ProviderModel> filter_chat_models(const std::vector<ProviderModel>& models) {
-    std::vector<ProviderModel> result;
-    result.reserve(models.size());
+    std::vector<ProviderModel> chat_models;
+    chat_models.reserve(models.size());
     for (const auto& model : models) {
         if (model.can_use_tools()) {
-            result.push_back(model);
+            chat_models.push_back(model);
         }
     }
-    return result;
+    return chat_models;
 }
 
 std::string display_model_name(const ProviderModel& model) {
-    std::string name;
+    std::string model_name;
     if (model.name.has_value()) {
-        name = trim(*model.name);
+        model_name = trim_whitespace(*model.name);
     }
-    if (name.empty()) {
-        name = model.id;
+    if (model_name.empty()) {
+        model_name = model.id;
     }
 
-    constexpr std::string_view kHfPrefix = "hf.co/";
-    if (name.size() > kHfPrefix.size() && name.compare(0, kHfPrefix.size(), kHfPrefix) == 0) {
-        const auto slash = name.find('/', kHfPrefix.size());
-        if (slash != std::string::npos && slash > kHfPrefix.size() && slash + 1 < name.size()) {
-            return name.substr(slash + 1);
+    constexpr std::string_view kHuggingFacePrefix = "hf.co/";
+    if (model_name.size() > kHuggingFacePrefix.size() &&
+        model_name.compare(0, kHuggingFacePrefix.size(), kHuggingFacePrefix) == 0) {
+        const auto organization_slash_index = model_name.find('/', kHuggingFacePrefix.size());
+        if (organization_slash_index != std::string::npos &&
+            organization_slash_index > kHuggingFacePrefix.size() &&
+            organization_slash_index + 1 < model_name.size()) {
+            return model_name.substr(organization_slash_index + 1);
         }
     }
-    return name;
+    return model_name;
 }
 
 std::string format_model_label(const ProviderModel& model) {
-    const std::string base = display_model_name(model);
+    const std::string display_name = display_model_name(model);
     if (model.parameter_size.has_value()) {
-        const std::string size = trim(*model.parameter_size);
-        if (!size.empty()) {
-            return base + " (" + size + ")";
+        const std::string trimmed_parameter_size = trim_whitespace(*model.parameter_size);
+        if (!trimmed_parameter_size.empty()) {
+            return display_name + " (" + trimmed_parameter_size + ")";
         }
     }
-    return base;
+    return display_name;
 }
 
 }  // namespace cowriter::providers

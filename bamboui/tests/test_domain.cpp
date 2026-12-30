@@ -15,59 +15,59 @@
 
 namespace {
 
-struct TempDir {
+struct TemporaryDirectory {
     std::filesystem::path path;
 
-    explicit TempDir(const std::string& tag) {
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    explicit TemporaryDirectory(const std::string& directory_tag) {
+        const auto timestamp_ticks = std::chrono::steady_clock::now().time_since_epoch().count();
         path = std::filesystem::temp_directory_path() /
-               ("cowriter-domain-test-" + tag + "-" + std::to_string(stamp));
+               ("cowriter-domain-test-" + directory_tag + "-" + std::to_string(timestamp_ticks));
         std::filesystem::create_directories(path);
     }
 
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
+    ~TemporaryDirectory() {
+        std::error_code filesystem_error;
+        std::filesystem::remove_all(path, filesystem_error);
     }
 };
 
-cowriter::Message make_message(const std::string& id, cowriter::Role role,
+cowriter::Message make_message(const std::string& message_id, cowriter::Role role,
                                const std::string& content = "hello") {
-    cowriter::Message m;
-    m.id = id;
-    m.role = role;
-    m.content = content;
-    m.created_at = "2026-12-13T10:00:00";
-    m.status = cowriter::MessageStatus::Complete;
-    return m;
+    cowriter::Message message;
+    message.id = message_id;
+    message.role = role;
+    message.content = content;
+    message.created_at = "2026-12-13T10:00:00";
+    message.status = cowriter::MessageStatus::Complete;
+    return message;
 }
 
-cowriter::ToolCall make_tool_call(const std::string& id, const std::string& tool,
-                                  nlohmann::json output,
-                                  cowriter::ToolCallStatus status = cowriter::ToolCallStatus::Completed) {
-    cowriter::ToolCall c;
-    c.id = id;
-    c.tool_name = tool;
-    c.input = nlohmann::json{{"text", "energy"}};
-    c.output = std::move(output);
-    c.status = status;
-    c.called_at = "2026-12-13T10:00:00";
-    c.finished_at = "2026-12-13T10:00:01";
-    return c;
+cowriter::ToolCall make_tool_call(
+    const std::string& call_id, const std::string& tool_name, nlohmann::json output,
+    cowriter::ToolCallStatus status = cowriter::ToolCallStatus::Completed) {
+    cowriter::ToolCall tool_call;
+    tool_call.id = call_id;
+    tool_call.tool_name = tool_name;
+    tool_call.input = nlohmann::json{{"text", "energy"}};
+    tool_call.output = std::move(output);
+    tool_call.status = status;
+    tool_call.called_at = "2026-12-13T10:00:00";
+    tool_call.finished_at = "2026-12-13T10:00:01";
+    return tool_call;
 }
 
-cowriter::ProjectDocument make_doc(std::int64_t id) {
-    cowriter::ProjectDocument d;
-    d.id = id;
-    d.filename = "paper-" + std::to_string(id) + ".pdf";
-    d.extension = "pdf";
-    d.content_type = "application/pdf";
-    d.size_bytes = 2048;
-    d.created_at = "2026-12-0" + std::to_string(id) + "T10:00:00";
-    d.index_status = cowriter::DocumentIndexStatus::Ready;
-    d.extraction = "layout-ocr";
-    d.page_count = 10;
-    return d;
+cowriter::ProjectDocument make_document(std::int64_t document_id) {
+    cowriter::ProjectDocument document;
+    document.id = document_id;
+    document.filename = "paper-" + std::to_string(document_id) + ".pdf";
+    document.extension = "pdf";
+    document.content_type = "application/pdf";
+    document.size_bytes = 2048;
+    document.created_at = "2026-12-0" + std::to_string(document_id) + "T10:00:00";
+    document.index_status = cowriter::DocumentIndexStatus::Ready;
+    document.extraction = "layout-ocr";
+    document.page_count = 10;
+    return document;
 }
 
 }  // namespace
@@ -75,51 +75,51 @@ cowriter::ProjectDocument make_doc(std::int64_t id) {
 // ── Prefs ────────────────────────────────────────────────────────────────────
 
 TEST_CASE("prefs returns defaults when file is missing or corrupt", "[domain][prefs]") {
-    TempDir tmp("missing");
-    const auto missing = tmp.path / "does-not-exist" / "prefs.json";
-    REQUIRE(cowriter::load_prefs(missing) == cowriter::DesktopPrefs{});
+    TemporaryDirectory temp_directory("missing");
+    const auto missing_file = temp_directory.path / "does-not-exist" / "prefs.json";
+    REQUIRE(cowriter::load_prefs(missing_file) == cowriter::DesktopPrefs{});
 
-    const auto corrupt = tmp.path / "corrupt.json";
+    const auto corrupt_file = temp_directory.path / "corrupt.json";
     {
-        std::ofstream out(corrupt);
-        out << "{ not valid json";
+        std::ofstream output_stream(corrupt_file);
+        output_stream << "{ not valid json";
     }
-    REQUIRE(cowriter::load_prefs(corrupt) == cowriter::DesktopPrefs{});
+    REQUIRE(cowriter::load_prefs(corrupt_file) == cowriter::DesktopPrefs{});
 
-    const auto array_json = tmp.path / "array.json";
+    const auto array_json_file = temp_directory.path / "array.json";
     {
-        std::ofstream out(array_json);
-        out << "[1, 2, 3]";
+        std::ofstream output_stream(array_json_file);
+        output_stream << "[1, 2, 3]";
     }
-    REQUIRE(cowriter::load_prefs(array_json) == cowriter::DesktopPrefs{});
+    REQUIRE(cowriter::load_prefs(array_json_file) == cowriter::DesktopPrefs{});
 }
 
 TEST_CASE("prefs saves creates parent dirs and round-trips cleanly", "[domain][prefs]") {
-    TempDir tmp("roundtrip");
-    const auto nested = tmp.path / "a" / "b" / "desktop-prefs.json";
+    TemporaryDirectory temp_directory("roundtrip");
+    const auto nested_file = temp_directory.path / "nested" / "config" / "desktop-prefs.json";
 
-    cowriter::DesktopPrefs prefs;
-    prefs.last_project_id = "proj-42";
-    prefs.last_connection_id = 7;
-    prefs.last_model_id = "gpt-4.1";
-    prefs.appearance = "light";
-    prefs.sidebar_collapsed = true;
-    prefs.sidebar_ratio = 0.28f;
+    cowriter::DesktopPrefs preferences;
+    preferences.last_project_id = "proj-42";
+    preferences.last_connection_id = 7;
+    preferences.last_model_id = "gpt-4.1";
+    preferences.appearance = "light";
+    preferences.sidebar_collapsed = true;
+    preferences.sidebar_ratio = 0.28f;
 
-    REQUIRE(cowriter::save_prefs(prefs, nested));
-    REQUIRE(std::filesystem::exists(nested));
+    REQUIRE(cowriter::save_prefs(preferences, nested_file));
+    REQUIRE(std::filesystem::exists(nested_file));
 
-    const auto loaded = cowriter::load_prefs(nested);
-    REQUIRE(loaded == prefs);
+    const auto loaded_preferences = cowriter::load_prefs(nested_file);
+    REQUIRE(loaded_preferences == preferences);
 }
 
 TEST_CASE("prefs sanitizes invalid values on load and fails safely on directory target",
           "[domain][prefs]") {
-    TempDir tmp("sanitize");
-    const auto path = tmp.path / "prefs.json";
+    TemporaryDirectory temp_directory("sanitize");
+    const auto preferences_file = temp_directory.path / "prefs.json";
     {
-        std::ofstream out(path);
-        out << R"({
+        std::ofstream output_stream(preferences_file);
+        output_stream << R"({
             "last_project_id": "",
             "last_connection_id": -5,
             "last_model_id": "",
@@ -129,15 +129,15 @@ TEST_CASE("prefs sanitizes invalid values on load and fails safely on directory 
         })";
     }
 
-    const auto loaded = cowriter::load_prefs(path);
-    REQUIRE(!loaded.last_project_id.has_value());
-    REQUIRE(!loaded.last_connection_id.has_value());
-    REQUIRE(!loaded.last_model_id.has_value());
-    REQUIRE(loaded.appearance == "dark");
-    REQUIRE(loaded.sidebar_collapsed);
-    REQUIRE(loaded.sidebar_ratio == 0.21f);
+    const auto loaded_preferences = cowriter::load_prefs(preferences_file);
+    REQUIRE(!loaded_preferences.last_project_id.has_value());
+    REQUIRE(!loaded_preferences.last_connection_id.has_value());
+    REQUIRE(!loaded_preferences.last_model_id.has_value());
+    REQUIRE(loaded_preferences.appearance == "dark");
+    REQUIRE(loaded_preferences.sidebar_collapsed);
+    REQUIRE(loaded_preferences.sidebar_ratio == 0.21f);
 
-    REQUIRE(!cowriter::save_prefs(loaded, tmp.path));
+    REQUIRE(!cowriter::save_prefs(loaded_preferences, temp_directory.path));
 }
 
 // ── Conversation ─────────────────────────────────────────────────────────────
@@ -165,21 +165,21 @@ TEST_CASE("tool_activity_phrase maps known tools and fallback", "[domain][conver
 
 TEST_CASE("extract_source_cards parses, classifies, and deduplicates document outputs",
           "[domain][conversation]") {
-    const nlohmann::json hit_passage = {
+    const nlohmann::json passage_hit = {
         {"text", "Energy conservation holds in closed systems."},
         {"filename", "physics.pdf"},
         {"document_id", 4},
         {"offset", 1},
         {"pages", "3-4"},
     };
-    const nlohmann::json hit_formula = {
+    const nlohmann::json formula_hit = {
         {"text", "$$E = mc^2$$ (2)"},
         {"filename", "physics.pdf"},
         {"document_id", 4},
         {"offset", 2},
         {"pages", "5"},
     };
-    const nlohmann::json hit_table = {
+    const nlohmann::json table_hit = {
         {"text", "| col1 | col2 |"},
         {"filename", "physics.pdf"},
         {"document_id", 4},
@@ -190,13 +190,13 @@ TEST_CASE("extract_source_cards parses, classifies, and deduplicates document ou
 
     const auto find_call = make_tool_call(
         "t1", "find_in_documents",
-        nlohmann::json{{"results", nlohmann::json::array({hit_passage, hit_formula, hit_table})},
+        nlohmann::json{{"results", nlohmann::json::array({passage_hit, formula_hit, table_hit})},
                        {"note", "Top matches"}});
 
     // Duplicate hit encoded as a JSON string output (as returned by some backends)
-    const auto dup_search = make_tool_call(
+    const auto duplicate_search_call = make_tool_call(
         "t2", "search_documents",
-        nlohmann::json{{"results", nlohmann::json::array({hit_passage})}}.dump());
+        nlohmann::json{{"results", nlohmann::json::array({passage_hit})}}.dump());
 
     const auto read_call = make_tool_call(
         "t3", "read_document",
@@ -210,29 +210,30 @@ TEST_CASE("extract_source_cards parses, classifies, and deduplicates document ou
         nlohmann::json{{"content", "Still running"}, {"filename", "draft.pdf"}, {"page", 1}},
         cowriter::ToolCallStatus::Running);
 
-    const auto non_source = make_tool_call("t5", "list_files", nlohmann::json{{"files", {"a.md"}}});
+    const auto non_source_call =
+        make_tool_call("t5", "list_files", nlohmann::json{{"files", {"a.md"}}});
 
-    const auto cards = cowriter::conversation::extract_source_cards(
-        {find_call, dup_search, read_call, running_call, non_source});
+    const auto source_cards = cowriter::conversation::extract_source_cards(
+        {find_call, duplicate_search_call, read_call, running_call, non_source_call});
 
-    REQUIRE(cards.size() == 4);
+    REQUIRE(source_cards.size() == 4);
 
-    REQUIRE(cards[0].filename == "physics.pdf");
-    REQUIRE(cards[0].pages == "pp. 3\xE2\x80\x93" "4");
-    REQUIRE(cards[0].kind == "Passage");
-    REQUIRE(cards[0].excerpt == "Energy conservation holds in closed systems.");
-    REQUIRE(cards[0].note == std::optional<std::string>("Top matches"));
+    REQUIRE(source_cards[0].filename == "physics.pdf");
+    REQUIRE(source_cards[0].pages == "pp. 3\xE2\x80\x93" "4");
+    REQUIRE(source_cards[0].kind == "Passage");
+    REQUIRE(source_cards[0].excerpt == "Energy conservation holds in closed systems.");
+    REQUIRE(source_cards[0].note == std::optional<std::string>("Top matches"));
 
-    REQUIRE(cards[1].kind == "Formula");
-    REQUIRE(cards[1].pages == "p. 5");
+    REQUIRE(source_cards[1].kind == "Formula");
+    REQUIRE(source_cards[1].pages == "p. 5");
 
-    REQUIRE(cards[2].kind == "Table");
-    REQUIRE(cards[2].pages == "p. 6");
+    REQUIRE(source_cards[2].kind == "Table");
+    REQUIRE(source_cards[2].pages == "p. 6");
 
-    REQUIRE(cards[3].filename == "notes.pdf");
-    REQUIRE(cards[3].pages == "p. 7");
-    REQUIRE(cards[3].kind == "Reading");
-    REQUIRE(cards[3].excerpt == "Full page excerpt");
+    REQUIRE(source_cards[3].filename == "notes.pdf");
+    REQUIRE(source_cards[3].pages == "p. 7");
+    REQUIRE(source_cards[3].kind == "Reading");
+    REQUIRE(source_cards[3].excerpt == "Full page excerpt");
 }
 
 TEST_CASE("group_conversation folds tool calls and sources under assistant replies",
@@ -247,40 +248,41 @@ TEST_CASE("group_conversation folds tool calls and sources under assistant repli
                                                 {"pages", "2"}}})}});
     const auto list_call = make_tool_call("t2", "list_files", nlohmann::json::object());
 
-    std::vector<cowriter::ConversationItem> items = {
+    std::vector<cowriter::ConversationItem> conversation_items = {
         make_message("u1", cowriter::Role::User, "Find evidence"),
         find_call,
         list_call,
         make_message("a1", cowriter::Role::Assistant, "Here is what I found."),
     };
 
-    const auto grouped = cowriter::conversation::group_conversation(items);
-    REQUIRE(grouped.size() == 2);
-    REQUIRE(grouped[0].message.id == "u1");
-    REQUIRE(grouped[0].tool_calls.empty());
-    REQUIRE(grouped[0].sources.empty());
+    const auto grouped_replies = cowriter::conversation::group_conversation(conversation_items);
+    REQUIRE(grouped_replies.size() == 2);
+    REQUIRE(grouped_replies[0].message.id == "u1");
+    REQUIRE(grouped_replies[0].tool_calls.empty());
+    REQUIRE(grouped_replies[0].sources.empty());
 
-    REQUIRE(grouped[1].message.id == "a1");
-    REQUIRE(grouped[1].tool_calls.size() == 2);
-    REQUIRE(grouped[1].sources.size() == 1);
-    REQUIRE(grouped[1].sources[0].filename == "a.pdf");
+    REQUIRE(grouped_replies[1].message.id == "a1");
+    REQUIRE(grouped_replies[1].tool_calls.size() == 2);
+    REQUIRE(grouped_replies[1].sources.size() == 1);
+    REQUIRE(grouped_replies[1].sources[0].filename == "a.pdf");
 
     // Trailing tool calls after an assistant reply settle onto that reply
     const auto read_call = make_tool_call(
         "t3", "read_document",
         nlohmann::json{{"content", "Follow-up"}, {"filename", "b.pdf"}, {"page", 9}});
-    items.push_back(read_call);
-    const auto grouped_trailing = cowriter::conversation::group_conversation(items);
-    REQUIRE(grouped_trailing.size() == 2);
-    REQUIRE(grouped_trailing[1].tool_calls.size() == 3);
-    REQUIRE(grouped_trailing[1].sources.size() == 2);
+    conversation_items.push_back(read_call);
+    const auto grouped_with_trailing =
+        cowriter::conversation::group_conversation(conversation_items);
+    REQUIRE(grouped_with_trailing.size() == 2);
+    REQUIRE(grouped_with_trailing[1].tool_calls.size() == 3);
+    REQUIRE(grouped_with_trailing[1].sources.size() == 2);
 
     // Tool calls without any assistant message yet stay visible in a synthetic assistant block
-    const std::vector<cowriter::ConversationItem> pending_turn = {
+    const std::vector<cowriter::ConversationItem> pending_turn_items = {
         make_message("u2", cowriter::Role::User, "Search"),
         find_call,
     };
-    const auto grouped_pending = cowriter::conversation::group_conversation(pending_turn);
+    const auto grouped_pending = cowriter::conversation::group_conversation(pending_turn_items);
     REQUIRE(grouped_pending.size() == 2);
     REQUIRE(grouped_pending[1].message.role == cowriter::Role::Assistant);
     REQUIRE(grouped_pending[1].tool_calls.size() == 1);
@@ -313,55 +315,55 @@ TEST_CASE("document_heading formats title, authors, year, and filename fallback"
           "[domain][sources]") {
     using cowriter::sources::document_heading;
 
-    auto d = make_doc(1);
-    REQUIRE(document_heading(d) == "paper-1.pdf");
+    auto document = make_document(1);
+    REQUIRE(document_heading(document) == "paper-1.pdf");
 
-    d.title = "   ";
-    REQUIRE(document_heading(d) == "paper-1.pdf");
+    document.title = "   ";
+    REQUIRE(document_heading(document) == "paper-1.pdf");
 
-    d.title = "Remote teaching";
-    REQUIRE(document_heading(d) == "Remote teaching");
+    document.title = "Remote teaching";
+    REQUIRE(document_heading(document) == "Remote teaching");
 
-    d.year = 2021;
-    REQUIRE(document_heading(d) == "Remote teaching (2021)");
+    document.year = 2021;
+    REQUIRE(document_heading(document) == "Remote teaching (2021)");
 
-    d.authors = {"Maria Assun\xC3\xA7\xC3\xA3o Flores", "Sim\xC3\xA3o, Ana"};
-    REQUIRE(document_heading(d) ==
+    document.authors = {"Maria Assun\xC3\xA7\xC3\xA3o Flores", "Sim\xC3\xA3o, Ana"};
+    REQUIRE(document_heading(document) ==
             "Remote teaching \xE2\x80\x94 Flores & Sim\xC3\xA3o (2021)");
 
-    d.authors.push_back("C. Pereira");
-    REQUIRE(document_heading(d) ==
+    document.authors.push_back("C. Pereira");
+    REQUIRE(document_heading(document) ==
             "Remote teaching \xE2\x80\x94 Flores et al. (2021)");
 
-    d.title = std::nullopt;
-    REQUIRE(document_heading(d) == "Flores et al. (2021)");
+    document.title = std::nullopt;
+    REQUIRE(document_heading(document) == "Flores et al. (2021)");
 }
 
 TEST_CASE("document_status_label and format_file_size handle all states", "[domain][sources]") {
     using cowriter::sources::document_status_label;
     using cowriter::sources::format_file_size;
 
-    auto d = make_doc(1);
-    d.index_status = cowriter::DocumentIndexStatus::Pending;
-    REQUIRE(document_status_label(d) == "Queued");
+    auto document = make_document(1);
+    document.index_status = cowriter::DocumentIndexStatus::Pending;
+    REQUIRE(document_status_label(document) == "Queued");
 
-    d.index_status = cowriter::DocumentIndexStatus::Extracting;
-    d.pages_done = 4;
-    d.page_count = 10;
-    REQUIRE(document_status_label(d) == "Reading p. 5 of 10");
+    document.index_status = cowriter::DocumentIndexStatus::Extracting;
+    document.pages_done = 4;
+    document.page_count = 10;
+    REQUIRE(document_status_label(document) == "Reading p. 5 of 10");
 
-    d.page_count = std::nullopt;
-    REQUIRE(document_status_label(d) == "Reading\xE2\x80\xA6");
+    document.page_count = std::nullopt;
+    REQUIRE(document_status_label(document) == "Reading\xE2\x80\xA6");
 
-    d.index_status = cowriter::DocumentIndexStatus::Ready;
-    d.extraction = "layout-ocr";
-    REQUIRE(document_status_label(d) == "Ready");
+    document.index_status = cowriter::DocumentIndexStatus::Ready;
+    document.extraction = "layout-ocr";
+    REQUIRE(document_status_label(document) == "Ready");
 
-    d.extraction = "text-layer";
-    REQUIRE(document_status_label(d) == "Ready, tables flattened");
+    document.extraction = "text-layer";
+    REQUIRE(document_status_label(document) == "Ready, tables flattened");
 
-    d.index_status = cowriter::DocumentIndexStatus::Failed;
-    REQUIRE(document_status_label(d) == "Couldn't be read");
+    document.index_status = cowriter::DocumentIndexStatus::Failed;
+    REQUIRE(document_status_label(document) == "Couldn't be read");
 
     REQUIRE(format_file_size(-5) == "0 B");
     REQUIRE(format_file_size(0) == "0 B");
@@ -376,53 +378,54 @@ TEST_CASE("filter_and_sort filters case-insensitively and sorts by each SortOrde
     using cowriter::sources::filter_and_sort;
     using cowriter::sources::SortOrder;
 
-    auto d1 = make_doc(1);
-    d1.title = "Zebra Ecology";
-    d1.authors = {"Ada Lovelace"};
-    d1.year = 2020;
-    d1.index_status = cowriter::DocumentIndexStatus::Ready;
+    auto ecology_document = make_document(1);
+    ecology_document.title = "Zebra Ecology";
+    ecology_document.authors = {"Ada Lovelace"};
+    ecology_document.year = 2020;
+    ecology_document.index_status = cowriter::DocumentIndexStatus::Ready;
 
-    auto d2 = make_doc(2);
-    d2.title = "Alpha Physics";
-    d2.authors = {"Grace Hopper"};
-    d2.year = 2024;
-    d2.index_status = cowriter::DocumentIndexStatus::Failed;
+    auto physics_document = make_document(2);
+    physics_document.title = "Alpha Physics";
+    physics_document.authors = {"Grace Hopper"};
+    physics_document.year = 2024;
+    physics_document.index_status = cowriter::DocumentIndexStatus::Failed;
 
-    auto d3 = make_doc(3);
-    d3.filename = "midterm_notes.pdf";
-    d3.index_status = cowriter::DocumentIndexStatus::Extracting;
+    auto notes_document = make_document(3);
+    notes_document.filename = "midterm_notes.pdf";
+    notes_document.index_status = cowriter::DocumentIndexStatus::Extracting;
 
-    auto d4 = make_doc(4);
-    d4.title = "Beta Chemistry";
-    d4.index_status = cowriter::DocumentIndexStatus::Pending;
+    auto chemistry_document = make_document(4);
+    chemistry_document.title = "Beta Chemistry";
+    chemistry_document.index_status = cowriter::DocumentIndexStatus::Pending;
 
-    const std::vector<cowriter::ProjectDocument> docs = {d1, d2, d3, d4};
+    const std::vector<cowriter::ProjectDocument> documents = {
+        ecology_document, physics_document, notes_document, chemistry_document};
 
-    const auto newest = filter_and_sort(docs, "", SortOrder::NewestFirst);
-    REQUIRE(newest.size() == 4);
-    REQUIRE(newest[0].id == 4);
-    REQUIRE(newest[1].id == 3);
-    REQUIRE(newest[2].id == 2);
-    REQUIRE(newest[3].id == 1);
+    const auto sorted_newest = filter_and_sort(documents, "", SortOrder::NewestFirst);
+    REQUIRE(sorted_newest.size() == 4);
+    REQUIRE(sorted_newest[0].id == 4);
+    REQUIRE(sorted_newest[1].id == 3);
+    REQUIRE(sorted_newest[2].id == 2);
+    REQUIRE(sorted_newest[3].id == 1);
 
-    const auto by_name = filter_and_sort(docs, "   ", SortOrder::NameAsc);
-    REQUIRE(by_name[0].id == 2);  // Alpha Physics
-    REQUIRE(by_name[1].id == 4);  // Beta Chemistry
-    REQUIRE(by_name[2].id == 3);  // midterm_notes.pdf
-    REQUIRE(by_name[3].id == 1);  // Zebra Ecology
+    const auto sorted_by_name = filter_and_sort(documents, "   ", SortOrder::NameAsc);
+    REQUIRE(sorted_by_name[0].id == 2);  // Alpha Physics
+    REQUIRE(sorted_by_name[1].id == 4);  // Beta Chemistry
+    REQUIRE(sorted_by_name[2].id == 3);  // midterm_notes.pdf
+    REQUIRE(sorted_by_name[3].id == 1);  // Zebra Ecology
 
-    const auto by_status = filter_and_sort(docs, "", SortOrder::Status);
-    REQUIRE(by_status[0].id == 2);  // Failed
-    REQUIRE(by_status[1].id == 3);  // Extracting
-    REQUIRE(by_status[2].id == 4);  // Pending
-    REQUIRE(by_status[3].id == 1);  // Ready
+    const auto sorted_by_status = filter_and_sort(documents, "", SortOrder::Status);
+    REQUIRE(sorted_by_status[0].id == 2);  // Failed
+    REQUIRE(sorted_by_status[1].id == 3);  // Extracting
+    REQUIRE(sorted_by_status[2].id == 4);  // Pending
+    REQUIRE(sorted_by_status[3].id == 1);  // Ready
 
     // Case-insensitive query across title, author, year, filename
-    REQUIRE(filter_and_sort(docs, "ALPHA", SortOrder::NewestFirst).size() == 1);
-    REQUIRE(filter_and_sort(docs, "lovelace", SortOrder::NewestFirst)[0].id == 1);
-    REQUIRE(filter_and_sort(docs, "2024", SortOrder::NewestFirst)[0].id == 2);
-    REQUIRE(filter_and_sort(docs, "MIDTERM", SortOrder::NewestFirst)[0].id == 3);
-    REQUIRE(filter_and_sort(docs, "nonexistent", SortOrder::NewestFirst).empty());
+    REQUIRE(filter_and_sort(documents, "ALPHA", SortOrder::NewestFirst).size() == 1);
+    REQUIRE(filter_and_sort(documents, "lovelace", SortOrder::NewestFirst)[0].id == 1);
+    REQUIRE(filter_and_sort(documents, "2024", SortOrder::NewestFirst)[0].id == 2);
+    REQUIRE(filter_and_sort(documents, "MIDTERM", SortOrder::NewestFirst)[0].id == 3);
+    REQUIRE(filter_and_sort(documents, "nonexistent", SortOrder::NewestFirst).empty());
 
     using cowriter::sources::has_accepted_extension;
     REQUIRE(has_accepted_extension("paper.PDF"));
@@ -478,30 +481,31 @@ TEST_CASE("filter_chat_models and format_model_label filter by tools and format 
     using cowriter::providers::filter_chat_models;
     using cowriter::providers::format_model_label;
 
-    cowriter::ProviderModel gpt;
-    gpt.id = "gpt-4.1";
-    gpt.name = "GPT-4.1";
-    gpt.provider_id = "openai";
+    cowriter::ProviderModel openai_model;
+    openai_model.id = "gpt-4.1";
+    openai_model.name = "GPT-4.1";
+    openai_model.provider_id = "openai";
 
-    cowriter::ProviderModel qwen;
-    qwen.id = "qwen3:8b";
-    qwen.name = "Qwen 3";
-    qwen.provider_id = "ollama";
-    qwen.capabilities = std::vector<std::string>{"tools", "completion"};
-    qwen.parameter_size = "8B";
+    cowriter::ProviderModel ollama_chat_model;
+    ollama_chat_model.id = "qwen3:8b";
+    ollama_chat_model.name = "Qwen 3";
+    ollama_chat_model.provider_id = "ollama";
+    ollama_chat_model.capabilities = std::vector<std::string>{"tools", "completion"};
+    ollama_chat_model.parameter_size = "8B";
 
-    cowriter::ProviderModel ocr;
-    ocr.id = "hf.co/PaddlePaddle/PaddleOCR-VL:q4";
-    ocr.provider_id = "ollama";
-    ocr.capabilities = std::vector<std::string>{"vision"};
-    ocr.parameter_size = "0.9B";
+    cowriter::ProviderModel ollama_vision_model;
+    ollama_vision_model.id = "hf.co/PaddlePaddle/PaddleOCR-VL:q4";
+    ollama_vision_model.provider_id = "ollama";
+    ollama_vision_model.capabilities = std::vector<std::string>{"vision"};
+    ollama_vision_model.parameter_size = "0.9B";
 
-    const auto chat = filter_chat_models({gpt, qwen, ocr});
-    REQUIRE(chat.size() == 2);
-    REQUIRE(chat[0].id == "gpt-4.1");
-    REQUIRE(chat[1].id == "qwen3:8b");
+    const auto chat_models =
+        filter_chat_models({openai_model, ollama_chat_model, ollama_vision_model});
+    REQUIRE(chat_models.size() == 2);
+    REQUIRE(chat_models[0].id == "gpt-4.1");
+    REQUIRE(chat_models[1].id == "qwen3:8b");
 
-    REQUIRE(format_model_label(gpt) == "GPT-4.1");
-    REQUIRE(format_model_label(qwen) == "Qwen 3 (8B)");
-    REQUIRE(format_model_label(ocr) == "PaddleOCR-VL:q4 (0.9B)");
+    REQUIRE(format_model_label(openai_model) == "GPT-4.1");
+    REQUIRE(format_model_label(ollama_chat_model) == "Qwen 3 (8B)");
+    REQUIRE(format_model_label(ollama_vision_model) == "PaddleOCR-VL:q4 (0.9B)");
 }

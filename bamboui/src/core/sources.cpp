@@ -12,37 +12,37 @@ namespace cowriter::sources {
 
 namespace {
 
-std::string trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
-        s.remove_prefix(1);
+std::string trim_whitespace(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+        text.remove_prefix(1);
     }
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
-        s.remove_suffix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+        text.remove_suffix(1);
     }
-    return std::string(s);
+    return std::string(text);
 }
 
-std::string to_lower_ascii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char ch : s) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
+std::string to_lower_ascii(std::string_view text) {
+    std::string lowercase_text;
+    lowercase_text.reserve(text.size());
+    for (unsigned char character : text) {
+        lowercase_text.push_back(static_cast<char>(std::tolower(character)));
     }
-    return out;
+    return lowercase_text;
 }
 
-bool contains_case_insensitive(std::string_view haystack, std::string_view lower_needle) {
-    return to_lower_ascii(haystack).find(lower_needle) != std::string::npos;
+bool contains_case_insensitive(std::string_view text, std::string_view lowercase_query) {
+    return to_lower_ascii(text).find(lowercase_query) != std::string::npos;
 }
 
-std::string sort_name_key(const ProjectDocument& doc) {
-    if (doc.title.has_value()) {
-        const std::string t = trim(*doc.title);
-        if (!t.empty()) {
-            return to_lower_ascii(t);
+std::string sort_name_key(const ProjectDocument& document) {
+    if (document.title.has_value()) {
+        const std::string trimmed_title = trim_whitespace(*document.title);
+        if (!trimmed_title.empty()) {
+            return to_lower_ascii(trimmed_title);
         }
     }
-    return to_lower_ascii(doc.filename);
+    return to_lower_ascii(document.filename);
 }
 
 int status_sort_rank(DocumentIndexStatus status) {
@@ -59,106 +59,111 @@ int status_sort_rank(DocumentIndexStatus status) {
 }  // namespace
 
 std::string surname(const std::string& author) {
-    const std::string trimmed = trim(author);
-    if (trimmed.empty()) {
+    const std::string trimmed_author = trim_whitespace(author);
+    if (trimmed_author.empty()) {
         return {};
     }
-    if (const auto comma = trimmed.find(','); comma != std::string::npos) {
-        return trim(std::string_view(trimmed).substr(0, comma));
+    if (const auto comma_index = trimmed_author.find(','); comma_index != std::string::npos) {
+        return trim_whitespace(std::string_view(trimmed_author).substr(0, comma_index));
     }
-    std::size_t end = trimmed.size();
-    std::size_t pos = end;
-    while (pos > 0 && !std::isspace(static_cast<unsigned char>(trimmed[pos - 1]))) {
-        --pos;
+    std::size_t surname_start_index = trimmed_author.size();
+    while (surname_start_index > 0 &&
+           !std::isspace(static_cast<unsigned char>(trimmed_author[surname_start_index - 1]))) {
+        --surname_start_index;
     }
-    return trimmed.substr(pos);
+    return trimmed_author.substr(surname_start_index);
 }
 
 std::optional<std::string> authors_short(const std::vector<std::string>& authors) {
-    std::vector<std::string> cleaned;
-    cleaned.reserve(authors.size());
+    std::vector<std::string> surnames;
+    surnames.reserve(authors.size());
     for (const auto& author : authors) {
-        const std::string name = surname(author);
-        if (!name.empty()) {
-            cleaned.push_back(name);
+        const std::string author_surname = surname(author);
+        if (!author_surname.empty()) {
+            surnames.push_back(author_surname);
         }
     }
-    if (cleaned.empty()) {
+    if (surnames.empty()) {
         return std::nullopt;
     }
-    if (cleaned.size() == 1) {
-        return cleaned[0];
+    if (surnames.size() == 1) {
+        return surnames[0];
     }
-    if (cleaned.size() == 2) {
-        return cleaned[0] + " & " + cleaned[1];
+    if (surnames.size() == 2) {
+        return surnames[0] + " & " + surnames[1];
     }
-    return cleaned[0] + " et al.";
+    return surnames[0] + " et al.";
 }
 
-bool is_flattened(const ProjectDocument& doc) {
-    return doc.index_status == DocumentIndexStatus::Ready && doc.extension == "pdf" &&
-           doc.extraction.has_value() &&
-           (*doc.extraction == "layout" || *doc.extraction == "text-layer");
+bool is_flattened(const ProjectDocument& document) {
+    return document.index_status == DocumentIndexStatus::Ready && document.extension == "pdf" &&
+           document.extraction.has_value() &&
+           (*document.extraction == "layout" || *document.extraction == "text-layer");
 }
 
-bool is_indexing(const ProjectDocument& doc) {
-    return doc.index_status == DocumentIndexStatus::Pending ||
-           doc.index_status == DocumentIndexStatus::Extracting;
+bool is_indexing(const ProjectDocument& document) {
+    return document.index_status == DocumentIndexStatus::Pending ||
+           document.index_status == DocumentIndexStatus::Extracting;
 }
 
 bool has_accepted_extension(const std::string& filename) {
-    constexpr std::array<std::string_view, 5> kAccepted = {".pdf", ".docx", ".tex", ".txt", ".md"};
-    const std::string lower = to_lower_ascii(filename);
-    for (const auto ext : kAccepted) {
-        if (lower.size() >= ext.size() &&
-            lower.compare(lower.size() - ext.size(), ext.size(), ext) == 0) {
+    constexpr std::array<std::string_view, 5> kAcceptedExtensions = {
+        ".pdf", ".docx", ".tex", ".txt", ".md"};
+    const std::string lowercase_filename = to_lower_ascii(filename);
+    for (const auto accepted_extension : kAcceptedExtensions) {
+        if (lowercase_filename.size() >= accepted_extension.size() &&
+            lowercase_filename.compare(lowercase_filename.size() - accepted_extension.size(),
+                                       accepted_extension.size(), accepted_extension) == 0) {
             return true;
         }
     }
     return false;
 }
 
-std::string document_heading(const ProjectDocument& doc) {
-    const std::string title = doc.title.has_value() ? trim(*doc.title) : std::string{};
-    const auto authors = authors_short(doc.authors);
+std::string document_heading(const ProjectDocument& document) {
+    const std::string title =
+        document.title.has_value() ? trim_whitespace(*document.title) : std::string{};
+    const auto formatted_authors = authors_short(document.authors);
 
     if (!title.empty()) {
-        if (authors.has_value()) {
-            if (doc.year.has_value()) {
-                return title + " \xE2\x80\x94 " + *authors + " (" + std::to_string(*doc.year) + ")";
+        if (formatted_authors.has_value()) {
+            if (document.year.has_value()) {
+                return title + " \xE2\x80\x94 " + *formatted_authors + " (" +
+                       std::to_string(*document.year) + ")";
             }
-            return title + " \xE2\x80\x94 " + *authors;
+            return title + " \xE2\x80\x94 " + *formatted_authors;
         }
-        if (doc.year.has_value()) {
-            return title + " (" + std::to_string(*doc.year) + ")";
+        if (document.year.has_value()) {
+            return title + " (" + std::to_string(*document.year) + ")";
         }
         return title;
     }
 
-    if (authors.has_value()) {
-        if (doc.year.has_value()) {
-            return *authors + " (" + std::to_string(*doc.year) + ")";
+    if (formatted_authors.has_value()) {
+        if (document.year.has_value()) {
+            return *formatted_authors + " (" + std::to_string(*document.year) + ")";
         }
-        return *authors;
+        return *formatted_authors;
     }
 
-    return doc.filename;
+    return document.filename;
 }
 
-std::string document_status_label(const ProjectDocument& doc) {
-    switch (doc.index_status) {
+std::string document_status_label(const ProjectDocument& document) {
+    switch (document.index_status) {
         case DocumentIndexStatus::Pending:
             return "Queued";
         case DocumentIndexStatus::Extracting:
-            if (doc.page_count.has_value() && *doc.page_count > 0) {
-                const std::int64_t done = std::max<std::int64_t>(0, doc.pages_done);
-                const std::int64_t current = std::min(done + 1, *doc.page_count);
-                return "Reading p. " + std::to_string(current) + " of " +
-                       std::to_string(*doc.page_count);
+            if (document.page_count.has_value() && *document.page_count > 0) {
+                const std::int64_t completed_pages = std::max<std::int64_t>(0, document.pages_done);
+                const std::int64_t current_page =
+                    std::min(completed_pages + 1, *document.page_count);
+                return "Reading p. " + std::to_string(current_page) + " of " +
+                       std::to_string(*document.page_count);
             }
             return "Reading\xE2\x80\xA6";
         case DocumentIndexStatus::Ready:
-            if (is_flattened(doc)) {
+            if (is_flattened(document)) {
                 return "Ready, tables flattened";
             }
             return "Ready";
@@ -176,91 +181,99 @@ std::string format_file_size(std::int64_t bytes) {
         return std::to_string(bytes) + " B";
     }
 
-    constexpr std::array<const char*, 3> kUnits = {"KB", "MB", "GB"};
-    double value = static_cast<double>(bytes) / 1024.0;
-    std::size_t unit = 0;
-    while (value >= 1024.0 && unit + 1 < kUnits.size()) {
-        value /= 1024.0;
-        ++unit;
+    constexpr std::array<const char*, 3> kSizeUnits = {"KB", "MB", "GB"};
+    double scaled_size = static_cast<double>(bytes) / 1024.0;
+    std::size_t unit_index = 0;
+    while (scaled_size >= 1024.0 && unit_index + 1 < kSizeUnits.size()) {
+        scaled_size /= 1024.0;
+        ++unit_index;
     }
 
-    if (value < 10.0) {
-        std::ostringstream oss;
-        oss << std::fixed << std::setprecision(1) << value << ' ' << kUnits[unit];
-        return oss.str();
+    if (scaled_size < 10.0) {
+        std::ostringstream formatted_stream;
+        formatted_stream << std::fixed << std::setprecision(1) << scaled_size << ' '
+                         << kSizeUnits[unit_index];
+        return formatted_stream.str();
     }
-    return std::to_string(static_cast<std::int64_t>(std::llround(value))) + " " + kUnits[unit];
+    return std::to_string(static_cast<std::int64_t>(std::llround(scaled_size))) + " " +
+           kSizeUnits[unit_index];
 }
 
 std::vector<ProjectDocument> filter_and_sort(
-    const std::vector<ProjectDocument>& docs,
+    const std::vector<ProjectDocument>& documents,
     const std::string& query,
-    SortOrder order) {
-    const std::string needle = to_lower_ascii(trim(query));
-    std::vector<ProjectDocument> filtered;
-    filtered.reserve(docs.size());
+    SortOrder sort_order) {
+    const std::string lowercase_query = to_lower_ascii(trim_whitespace(query));
+    std::vector<ProjectDocument> matching_documents;
+    matching_documents.reserve(documents.size());
 
-    for (const auto& doc : docs) {
-        if (needle.empty()) {
-            filtered.push_back(doc);
+    for (const auto& document : documents) {
+        if (lowercase_query.empty()) {
+            matching_documents.push_back(document);
             continue;
         }
 
-        bool match = contains_case_insensitive(doc.filename, needle);
-        if (!match && doc.title.has_value()) {
-            match = contains_case_insensitive(*doc.title, needle);
+        bool matches_query = contains_case_insensitive(document.filename, lowercase_query);
+        if (!matches_query && document.title.has_value()) {
+            matches_query = contains_case_insensitive(*document.title, lowercase_query);
         }
-        if (!match && !doc.authors.empty()) {
+        if (!matches_query && !document.authors.empty()) {
             std::string joined_authors;
-            for (std::size_t i = 0; i < doc.authors.size(); ++i) {
-                if (i > 0) joined_authors.push_back(' ');
-                joined_authors += doc.authors[i];
+            for (std::size_t author_index = 0; author_index < document.authors.size();
+                 ++author_index) {
+                if (author_index > 0) {
+                    joined_authors.push_back(' ');
+                }
+                joined_authors += document.authors[author_index];
             }
-            match = contains_case_insensitive(joined_authors, needle);
+            matches_query = contains_case_insensitive(joined_authors, lowercase_query);
         }
-        if (!match && doc.year.has_value()) {
-            match = contains_case_insensitive(std::to_string(*doc.year), needle);
+        if (!matches_query && document.year.has_value()) {
+            matches_query =
+                contains_case_insensitive(std::to_string(*document.year), lowercase_query);
         }
 
-        if (match) {
-            filtered.push_back(doc);
+        if (matches_query) {
+            matching_documents.push_back(document);
         }
     }
 
-    std::sort(filtered.begin(), filtered.end(), [order](const ProjectDocument& a,
-                                                        const ProjectDocument& b) {
-        switch (order) {
-            case SortOrder::NewestFirst:
-                if (a.created_at != b.created_at) {
-                    return a.created_at > b.created_at;
-                }
-                return a.id > b.id;
-            case SortOrder::NameAsc: {
-                const std::string ka = sort_name_key(a);
-                const std::string kb = sort_name_key(b);
-                if (ka != kb) {
-                    return ka < kb;
-                }
-                return a.id < b.id;
-            }
-            case SortOrder::Status: {
-                const int ra = status_sort_rank(a.index_status);
-                const int rb = status_sort_rank(b.index_status);
-                if (ra != rb) {
-                    return ra < rb;
-                }
-                const std::string ka = sort_name_key(a);
-                const std::string kb = sort_name_key(b);
-                if (ka != kb) {
-                    return ka < kb;
-                }
-                return a.id < b.id;
-            }
-        }
-        return a.id < b.id;
-    });
+    std::sort(matching_documents.begin(), matching_documents.end(),
+              [sort_order](const ProjectDocument& left_document,
+                           const ProjectDocument& right_document) {
+                  switch (sort_order) {
+                      case SortOrder::NewestFirst:
+                          if (left_document.created_at != right_document.created_at) {
+                              return left_document.created_at > right_document.created_at;
+                          }
+                          return left_document.id > right_document.id;
+                      case SortOrder::NameAsc: {
+                          const std::string left_sort_key = sort_name_key(left_document);
+                          const std::string right_sort_key = sort_name_key(right_document);
+                          if (left_sort_key != right_sort_key) {
+                              return left_sort_key < right_sort_key;
+                          }
+                          return left_document.id < right_document.id;
+                      }
+                      case SortOrder::Status: {
+                          const int left_status_rank = status_sort_rank(left_document.index_status);
+                          const int right_status_rank =
+                              status_sort_rank(right_document.index_status);
+                          if (left_status_rank != right_status_rank) {
+                              return left_status_rank < right_status_rank;
+                          }
+                          const std::string left_sort_key = sort_name_key(left_document);
+                          const std::string right_sort_key = sort_name_key(right_document);
+                          if (left_sort_key != right_sort_key) {
+                              return left_sort_key < right_sort_key;
+                          }
+                          return left_document.id < right_document.id;
+                      }
+                  }
+                  return left_document.id < right_document.id;
+              });
 
-    return filtered;
+    return matching_documents;
 }
 
 }  // namespace cowriter::sources
