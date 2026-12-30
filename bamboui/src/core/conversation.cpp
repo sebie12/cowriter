@@ -24,12 +24,12 @@ std::string_view trim_view(std::string_view s) {
 
 std::optional<nlohmann::json> as_object(const nlohmann::json& value) {
     if (value.is_object()) {
-        return value;
+        return std::optional<nlohmann::json>(std::in_place, value);
     }
     if (value.is_string()) {
-        const auto parsed = nlohmann::json::parse(value.get<std::string>(), nullptr, false);
+        auto parsed = nlohmann::json::parse(value.get<std::string>(), nullptr, false);
         if (!parsed.is_discarded() && parsed.is_object()) {
-            return parsed;
+            return std::optional<nlohmann::json>(std::in_place, std::move(parsed));
         }
     }
     return std::nullopt;
