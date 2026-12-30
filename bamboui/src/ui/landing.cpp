@@ -17,111 +17,120 @@ struct LandingProjectCard {
     std::optional<std::string> path;
     bool path_missing = false;
     std::string updated_at;
-    std::size_t item_count = 0;
+    std::size_t conversation_item_count = 0;
     std::string essay_type;
     std::string writing_style;
 };
 
 bamboo::Element build_project_card(
-    const LandingProjectCard& card,
-    const Palette& pal,
+    const LandingProjectCard& project_card,
+    const Palette& palette,
     bool is_selected,
     bamboo::Ui& ui,
     AppState& state) {
     using namespace bamboo;
 
-    Element box = div()
-                      .flex_col()
-                      .gap(8.0f)
-                      .p(16.0f)
-                      .full_width()
-                      .rounded(metrics::kRadiusLg)
-                      .bg(to_bamboo_color(pal.elevated))
-                      .border(
-                          1.0f,
-                          to_bamboo_color(is_selected ? pal.accent : pal.border_soft))
-                      .cursor(Cursor::Hand);
+    Element card_element = div()
+                               .flex_col()
+                               .gap(8.0f)
+                               .p(16.0f)
+                               .full_width()
+                               .rounded(metrics::kRadiusLg)
+                               .bg(to_bamboo_color(palette.elevated))
+                               .border(
+                                   1.0f,
+                                   to_bamboo_color(
+                                       is_selected ? palette.accent : palette.border_soft))
+                               .cursor(Cursor::Hand);
 
-    Style hover = box.style();
-    hover.bg = to_bamboo_color(pal.hover);
-    hover.border_color = to_bamboo_color(is_selected ? pal.accent : pal.border);
-    box.hover_style(hover);
+    Style hover_style = card_element.style();
+    hover_style.bg = to_bamboo_color(palette.hover);
+    hover_style.border_color =
+        to_bamboo_color(is_selected ? palette.accent : palette.border);
+    card_element.hover_style(hover_style);
 
     // Top row: title + relative date
-    Element top = div().flex().items_center().justify_between().gap(12.0f).full_width();
-    top.child(ui_label(card.title, 14.5f, to_bamboo_color(pal.text), FontWeight::SemiBold)
-                  .grow(1.0f)
-                  .basis(px(0.0f))
-                  .ellipsis());
-    if (!card.updated_at.empty()) {
-        top.child(ui_label(
-                      format_relative_time(card.updated_at),
-                      11.5f,
-                      to_bamboo_color(pal.text_3),
-                      FontWeight::Medium)
-                      .shrink(0.0f));
+    Element top_row = div().flex().items_center().justify_between().gap(12.0f).full_width();
+    top_row.child(
+        ui_label(project_card.title, 14.5f, to_bamboo_color(palette.text), FontWeight::SemiBold)
+            .grow(1.0f)
+            .basis(px(0.0f))
+            .ellipsis());
+    if (!project_card.updated_at.empty()) {
+        top_row.child(ui_label(
+                          format_relative_time(project_card.updated_at),
+                          11.5f,
+                          to_bamboo_color(palette.text_3),
+                          FontWeight::Medium)
+                          .shrink(0.0f));
     }
-    box.child(top);
+    card_element.child(top_row);
 
     // Path row
     Element path_row = div().flex().items_center().gap(6.0f).full_width();
-    if (card.path_missing) {
-        path_row.child(svg_icon(icons::kWarning, 13.0f, to_bamboo_color(pal.status_warning)));
-        const std::string display =
-            card.path.has_value() ? format_display_path(*card.path) : std::string("Unknown folder");
+    if (project_card.path_missing) {
+        path_row.child(
+            svg_icon(icons::kWarning, 13.0f, to_bamboo_color(palette.status_warning)));
+        const std::string display_path = project_card.path.has_value()
+                                             ? format_display_path(*project_card.path)
+                                             : std::string("Unknown folder");
         path_row.child(ui_label(
-                           "Folder not found: " + display,
+                           "Folder not found: " + display_path,
                            12.0f,
-                           to_bamboo_color(pal.status_warning))
+                           to_bamboo_color(palette.status_warning))
                            .grow(1.0f)
                            .basis(px(0.0f))
                            .ellipsis());
-    } else if (card.path.has_value() && !card.path->empty()) {
-        path_row.child(svg_icon(icons::kFolder, 13.0f, to_bamboo_color(pal.text_3)));
+    } else if (project_card.path.has_value() && !project_card.path->empty()) {
+        path_row.child(svg_icon(icons::kFolder, 13.0f, to_bamboo_color(palette.text_3)));
         path_row.child(ui_label(
-                           format_display_path(*card.path),
+                           format_display_path(*project_card.path),
                            12.0f,
-                           to_bamboo_color(pal.text_3))
+                           to_bamboo_color(palette.text_3))
                            .grow(1.0f)
                            .basis(px(0.0f))
                            .ellipsis());
     } else {
-        path_row.child(ui_label("No project folder", 12.0f, to_bamboo_color(pal.text_3)));
+        path_row.child(ui_label("No project folder", 12.0f, to_bamboo_color(palette.text_3)));
     }
-    box.child(path_row);
+    card_element.child(path_row);
 
     // Footer tags + Open cue
-    Element foot = div().flex().items_center().justify_between().gap(8.0f).pt(4.0f).full_width();
-    Element tags = div().flex().items_center().gap(6.0f);
+    Element footer_row =
+        div().flex().items_center().justify_between().gap(8.0f).pt(4.0f).full_width();
+    Element tags_row = div().flex().items_center().gap(6.0f);
 
-    if (!card.essay_type.empty()) {
-        Element tag = div()
-                          .px(7.0f)
-                          .py(2.0f)
-                          .rounded(4.0f)
-                          .bg(to_bamboo_color(pal.bg))
-                          .border(1.0f, to_bamboo_color(pal.border_soft));
-        tag.child(ui_label(card.essay_type, 11.0f, to_bamboo_color(pal.text_2)));
-        tags.child(tag);
+    if (!project_card.essay_type.empty()) {
+        Element essay_tag = div()
+                                .px(7.0f)
+                                .py(2.0f)
+                                .rounded(4.0f)
+                                .bg(to_bamboo_color(palette.bg))
+                                .border(1.0f, to_bamboo_color(palette.border_soft));
+        essay_tag.child(
+            ui_label(project_card.essay_type, 11.0f, to_bamboo_color(palette.text_2)));
+        tags_row.child(essay_tag);
     }
 
-    if (card.item_count > 0) {
-        const std::string count_str = std::to_string(card.item_count) +
-                                      (card.item_count == 1 ? " message" : " messages");
-        tags.child(ui_label(count_str, 11.5f, to_bamboo_color(pal.text_3)));
+    if (project_card.conversation_item_count > 0) {
+        const std::string message_count_label =
+            std::to_string(project_card.conversation_item_count) +
+            (project_card.conversation_item_count == 1 ? " message" : " messages");
+        tags_row.child(ui_label(message_count_label, 11.5f, to_bamboo_color(palette.text_3)));
     }
-    foot.child(tags);
+    footer_row.child(tags_row);
 
-    foot.child(ui_label(
+    footer_row.child(ui_label(
         is_selected ? "Active" : "Open",
         12.0f,
-        to_bamboo_color(pal.accent),
+        to_bamboo_color(palette.accent),
         FontWeight::Medium));
-    box.child(foot);
+    card_element.child(footer_row);
 
-    const std::string pid = card.id;
-    box.on_click([&state, &ui, pid]() { select_project_and_open(state, ui, pid); });
-    return box;
+    const std::string project_id = project_card.id;
+    card_element.on_click(
+        [&state, &ui, project_id]() { select_project_and_open(state, ui, project_id); });
+    return card_element;
 }
 
 }  // namespace
@@ -129,73 +138,74 @@ bamboo::Element build_project_card(
 bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
     using namespace bamboo;
 
-    Palette pal;
+    Palette palette;
     bool loading_projects = false;
     bool server_unreachable = false;
     std::optional<std::string> last_error;
     std::optional<std::string> selected_project_id;
-    std::vector<LandingProjectCard> cards;
+    std::vector<LandingProjectCard> project_cards;
     std::string model_summary;
     bool has_model = false;
 
     {
         std::lock_guard<std::mutex> lock(state.mu);
-        pal = state.palette();
+        palette = state.palette();
         loading_projects = state.loading_projects;
         server_unreachable = state.server_unreachable;
         last_error = state.last_error;
         selected_project_id = state.selected_project_id;
 
-        cards.reserve(state.projects.size());
-        for (const auto& p : state.projects) {
-            LandingProjectCard c;
-            c.id = p.id;
-            c.title = p.title;
-            c.path = p.path;
-            c.path_missing = p.path_missing;
-            c.updated_at = p.updated_at;
-            c.item_count = p.conversation_items.size();
-            if (p.settings.has_value()) {
-                c.essay_type = p.settings->essay_type;
-                c.writing_style = p.settings->writing_style;
+        project_cards.reserve(state.projects.size());
+        for (const auto& project : state.projects) {
+            LandingProjectCard project_card;
+            project_card.id = project.id;
+            project_card.title = project.title;
+            project_card.path = project.path;
+            project_card.path_missing = project.path_missing;
+            project_card.updated_at = project.updated_at;
+            project_card.conversation_item_count = project.conversation_items.size();
+            if (project.settings.has_value()) {
+                project_card.essay_type = project.settings->essay_type;
+                project_card.writing_style = project.settings->writing_style;
             }
-            cards.push_back(std::move(c));
+            project_cards.push_back(std::move(project_card));
         }
 
         if (!state.connections.empty()) {
             has_model = true;
-            const ProviderConnection* conn = &state.connections.front();
+            const ProviderConnection* active_connection = &state.connections.front();
             if (state.selected_connection_id.has_value()) {
-                for (const auto& item : state.connections) {
-                    if (item.id == *state.selected_connection_id) {
-                        conn = &item;
+                for (const auto& connection : state.connections) {
+                    if (connection.id == *state.selected_connection_id) {
+                        active_connection = &connection;
                         break;
                     }
                 }
             }
             if (state.selected_model_id.has_value() && !state.selected_model_id->empty()) {
                 model_summary = *state.selected_model_id + " · " +
-                                providers::provider_display_name(conn->provider_id);
+                                providers::provider_display_name(active_connection->provider_id);
             } else {
-                model_summary = providers::provider_display_name(conn->provider_id) + " connected";
+                model_summary =
+                    providers::provider_display_name(active_connection->provider_id) + " connected";
             }
         }
     }
 
-    ScrollOptions scroll_opts;
-    scroll_opts.enabled = true;
-    scroll_opts.mode = ScrollbarMode::Auto;
-    scroll_opts.width = 5.0f;
-    scroll_opts.hover_width = 8.0f;
-    scroll_opts.inset = 2.0f;
-    scroll_opts.reserve_space = false;
+    ScrollOptions scroll_options;
+    scroll_options.enabled = true;
+    scroll_options.mode = ScrollbarMode::Auto;
+    scroll_options.width = 5.0f;
+    scroll_options.hover_width = 8.0f;
+    scroll_options.inset = 2.0f;
+    scroll_options.reserve_space = false;
 
     Element viewport = div()
                            .flex_col()
                            .items_center()
                            .size_full()
-                           .bg(to_bamboo_color(pal.bg))
-                           .scroll_options(scroll_opts)
+                           .bg(to_bamboo_color(palette.bg))
+                           .scroll_options(scroll_options)
                            .scroll_key("cowriter_landing_scroll");
 
     Element container = div()
@@ -215,22 +225,22 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
     Element emblem = div()
                          .size(px(42.0f), px(42.0f))
                          .rounded(metrics::kRadiusLg)
-                         .bg(to_bamboo_color(pal.accent_surface()))
-                         .border(1.0f, to_bamboo_color(pal.border_soft))
+                         .bg(to_bamboo_color(palette.accent_surface()))
+                         .border(1.0f, to_bamboo_color(palette.border_soft))
                          .flex()
                          .items_center()
                          .justify_center()
                          .shrink(0.0f);
-    emblem.child(svg_icon(icons::kQuill, 22.0f, to_bamboo_color(pal.accent)));
+    emblem.child(svg_icon(icons::kQuill, 22.0f, to_bamboo_color(palette.accent)));
     title_group.child(emblem);
 
     Element hero_copy = div().flex_col().gap(2.0f);
     hero_copy.child(
-        ui_label("Cowriter", 26.0f, to_bamboo_color(pal.wordmark), FontWeight::SemiBold));
+        ui_label("Cowriter", 26.0f, to_bamboo_color(palette.wordmark), FontWeight::SemiBold));
     hero_copy.child(ui_label(
         "Write from your own sources — search, cite, and refine with full control.",
         13.5f,
-        to_bamboo_color(pal.text_2)));
+        to_bamboo_color(palette.text_2)));
     title_group.child(hero_copy);
     brand_line.child(title_group);
 
@@ -241,18 +251,18 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
                                .h(px(30.0f))
                                .px(11.0f)
                                .rounded(metrics::kRadiusControl)
-                               .bg(to_bamboo_color(pal.elevated))
-                               .border(1.0f, to_bamboo_color(pal.border_soft))
+                               .bg(to_bamboo_color(palette.elevated))
+                               .border(1.0f, to_bamboo_color(palette.border_soft))
                                .cursor(Cursor::Hand)
                                .shrink(0.0f);
-    Style refresh_hover = refresh_pill.style();
-    refresh_hover.bg = to_bamboo_color(pal.hover);
-    refresh_pill.hover_style(refresh_hover);
-    refresh_pill.child(svg_icon(icons::kRefresh, 13.0f, to_bamboo_color(pal.text_2)));
+    Style refresh_hover_style = refresh_pill.style();
+    refresh_hover_style.bg = to_bamboo_color(palette.hover);
+    refresh_pill.hover_style(refresh_hover_style);
+    refresh_pill.child(svg_icon(icons::kRefresh, 13.0f, to_bamboo_color(palette.text_2)));
     refresh_pill.child(ui_label(
         loading_projects ? "Refreshing..." : "Refresh",
         12.5f,
-        to_bamboo_color(pal.text_2),
+        to_bamboo_color(palette.text_2),
         FontWeight::Medium));
     refresh_pill.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
     brand_line.child(refresh_pill);
@@ -269,203 +279,217 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
                               .py(10.0f)
                               .full_width()
                               .rounded(metrics::kRadiusMd)
-                              .bg(to_bamboo_color(pal.elevated))
-                              .border(1.0f, to_bamboo_color(pal.border_soft))
+                              .bg(to_bamboo_color(palette.elevated))
+                              .border(1.0f, to_bamboo_color(palette.border_soft))
                               .cursor(Cursor::Hand);
-    Style strip_hover = model_strip.style();
-    strip_hover.bg = to_bamboo_color(pal.hover);
-    model_strip.hover_style(strip_hover);
+    Style strip_hover_style = model_strip.style();
+    strip_hover_style.bg = to_bamboo_color(palette.hover);
+    model_strip.hover_style(strip_hover_style);
 
     Element strip_left = div().flex().items_center().gap(8.0f);
     strip_left.child(div()
                          .size(px(8.0f), px(8.0f))
                          .shrink(0.0f)
                          .rounded_full()
-                         .bg(to_bamboo_color(has_model ? pal.status_completed
-                                                       : pal.status_warning)));
+                         .bg(to_bamboo_color(has_model ? palette.status_completed
+                                                       : palette.status_warning)));
     if (has_model) {
         strip_left.child(ui_label(
             "Chat model: " + model_summary,
             13.0f,
-            to_bamboo_color(pal.text),
+            to_bamboo_color(palette.text),
             FontWeight::Medium));
     } else {
         strip_left.child(ui_label(
             "Connect an AI provider in Settings to enable writing assistance",
             13.0f,
-            to_bamboo_color(pal.text_2),
+            to_bamboo_color(palette.text_2),
             FontWeight::Medium));
     }
     model_strip.child(strip_left);
     model_strip.child(
-        ui_label("Settings", 12.5f, to_bamboo_color(pal.accent), FontWeight::Medium));
+        ui_label("Settings", 12.5f, to_bamboo_color(palette.accent), FontWeight::Medium));
     model_strip.on_click([&state, &ui]() { toggle_settings(state, ui); });
     hero.child(model_strip);
 
     container.child(hero);
 
     // Projects section header
-    Element sec_header = div().flex().items_center().justify_between().full_width();
-    sec_header.child(
-        ui_label("Recent projects", 14.0f, to_bamboo_color(pal.text_2), FontWeight::SemiBold));
-    if (!cards.empty()) {
-        sec_header.child(ui_label(
-            std::to_string(cards.size()) + (cards.size() == 1 ? " project" : " projects"),
+    Element section_header = div().flex().items_center().justify_between().full_width();
+    section_header.child(
+        ui_label("Recent projects", 14.0f, to_bamboo_color(palette.text_2), FontWeight::SemiBold));
+    if (!project_cards.empty()) {
+        section_header.child(ui_label(
+            std::to_string(project_cards.size()) +
+                (project_cards.size() == 1 ? " project" : " projects"),
             12.0f,
-            to_bamboo_color(pal.text_3)));
+            to_bamboo_color(palette.text_3)));
     }
-    container.child(sec_header);
+    container.child(section_header);
 
     // Projects body: loading / server-unreachable / error / empty / project cards
-    if (loading_projects && cards.empty()) {
-        Element card = div()
-                           .flex_col()
-                           .gap(6.0f)
-                           .p(24.0f)
-                           .full_width()
-                           .rounded(metrics::kRadiusCard)
-                           .bg(to_bamboo_color(pal.elevated))
-                           .border(1.0f, to_bamboo_color(pal.border_soft));
-        card.child(ui_label(
-            "Loading your projects...", 14.5f, to_bamboo_color(pal.text), FontWeight::Medium));
-        card.child(ui_label(
+    if (loading_projects && project_cards.empty()) {
+        Element loading_card = div()
+                                   .flex_col()
+                                   .gap(6.0f)
+                                   .p(24.0f)
+                                   .full_width()
+                                   .rounded(metrics::kRadiusCard)
+                                   .bg(to_bamboo_color(palette.elevated))
+                                   .border(1.0f, to_bamboo_color(palette.border_soft));
+        loading_card.child(ui_label(
+            "Loading your projects...",
+            14.5f,
+            to_bamboo_color(palette.text),
+            FontWeight::Medium));
+        loading_card.child(ui_label(
             "Fetching projects and provider connections from the local Cowriter server.",
             13.0f,
-            to_bamboo_color(pal.text_3)));
-        container.child(card);
-    } else if (server_unreachable && cards.empty()) {
-        Element card = div()
-                           .flex_col()
-                           .gap(12.0f)
-                           .p(22.0f)
-                           .full_width()
-                           .rounded(metrics::kRadiusCard)
-                           .bg(to_bamboo_color(pal.warning_surface()))
-                           .border(1.0f, to_bamboo_color(pal.warning_border()));
+            to_bamboo_color(palette.text_3)));
+        container.child(loading_card);
+    } else if (server_unreachable && project_cards.empty()) {
+        Element unreachable_card = div()
+                                       .flex_col()
+                                       .gap(12.0f)
+                                       .p(22.0f)
+                                       .full_width()
+                                       .rounded(metrics::kRadiusCard)
+                                       .bg(to_bamboo_color(palette.warning_surface()))
+                                       .border(1.0f, to_bamboo_color(palette.warning_border()));
 
         Element title_row = div().flex().items_center().gap(8.0f);
-        title_row.child(svg_icon(icons::kWarning, 17.0f, to_bamboo_color(pal.status_warning)));
+        title_row.child(
+            svg_icon(icons::kWarning, 17.0f, to_bamboo_color(palette.status_warning)));
         title_row.child(ui_label(
             "Can't reach Cowriter's local server",
             15.0f,
-            to_bamboo_color(pal.text),
+            to_bamboo_color(palette.text),
             FontWeight::SemiBold));
-        card.child(title_row);
+        unreachable_card.child(title_row);
 
-        card.child(ui_label(
-                       "Your projects, chats, and AI tools run through the local Flask server on "
-                       "this computer. Start it, then retry to load your projects.",
-                       13.5f,
-                       to_bamboo_color(pal.text_2))
-                       .leading(1.45f));
+        unreachable_card.child(
+            ui_label(
+                "Your projects, chats, and AI tools run through the local Flask server on "
+                "this computer. Start it, then retry to load your projects.",
+                13.5f,
+                to_bamboo_color(palette.text_2))
+                .leading(1.45f));
 
-        Element retry_btn = div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(7.0f)
-                                .h(px(34.0f))
-                                .px(14.0f)
-                                .fit_width()
-                                .rounded(metrics::kRadiusControl)
-                                .bg(to_bamboo_color(pal.accent))
-                                .cursor(Cursor::Hand);
-        Style r_hover = retry_btn.style();
-        r_hover.bg = to_bamboo_color(pal.focus);
-        retry_btn.hover_style(r_hover);
-        retry_btn.child(svg_icon(icons::kRefresh, 14.0f, to_bamboo_color(pal.accent_ink)));
-        retry_btn.child(ui_label(
+        Element retry_button = div()
+                                   .flex()
+                                   .items_center()
+                                   .justify_center()
+                                   .gap(7.0f)
+                                   .h(px(34.0f))
+                                   .px(14.0f)
+                                   .fit_width()
+                                   .rounded(metrics::kRadiusControl)
+                                   .bg(to_bamboo_color(palette.accent))
+                                   .cursor(Cursor::Hand);
+        Style retry_hover_style = retry_button.style();
+        retry_hover_style.bg = to_bamboo_color(palette.focus);
+        retry_button.hover_style(retry_hover_style);
+        retry_button.child(svg_icon(icons::kRefresh, 14.0f, to_bamboo_color(palette.accent_ink)));
+        retry_button.child(ui_label(
             loading_projects ? "Checking..." : "Retry connection",
             13.0f,
-            to_bamboo_color(pal.accent_ink),
+            to_bamboo_color(palette.accent_ink),
             FontWeight::SemiBold));
-        retry_btn.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
-        card.child(retry_btn);
+        retry_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
+        unreachable_card.child(retry_button);
 
-        container.child(card);
-    } else if (last_error.has_value() && !last_error->empty() && cards.empty()) {
-        Element card = div()
-                           .flex_col()
-                           .gap(10.0f)
-                           .p(20.0f)
-                           .full_width()
-                           .rounded(metrics::kRadiusCard)
-                           .bg(to_bamboo_color(pal.danger_surface))
-                           .border(1.0f, to_bamboo_color(pal.danger_border));
-        card.child(ui_label(
-            "Couldn't load your projects", 14.5f, to_bamboo_color(pal.danger), FontWeight::SemiBold));
-        card.child(ui_label(*last_error, 13.0f, to_bamboo_color(pal.text_2)));
-        Element try_btn = div()
-                              .flex()
-                              .items_center()
-                              .justify_center()
-                              .gap(6.0f)
-                              .h(px(32.0f))
-                              .px(12.0f)
-                              .fit_width()
-                              .rounded(metrics::kRadiusControl)
-                              .bg(to_bamboo_color(pal.elevated))
-                              .border(1.0f, to_bamboo_color(pal.border))
-                              .cursor(Cursor::Hand);
-        Style try_hover = try_btn.style();
-        try_hover.bg = to_bamboo_color(pal.hover);
-        try_btn.hover_style(try_hover);
-        try_btn.child(ui_label("Try again", 12.5f, to_bamboo_color(pal.text), FontWeight::Medium));
-        try_btn.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
-        card.child(try_btn);
-        container.child(card);
-    } else if (cards.empty()) {
-        Element empty = div()
-                            .flex_col()
-                            .gap(12.0f)
-                            .p(28.0f)
-                            .full_width()
-                            .rounded(metrics::kRadiusCard)
-                            .bg(to_bamboo_color(pal.elevated))
-                            .border(1.0f, to_bamboo_color(pal.border_soft));
-        empty.child(ui_label(
+        container.child(unreachable_card);
+    } else if (last_error.has_value() && !last_error->empty() && project_cards.empty()) {
+        Element error_card = div()
+                                 .flex_col()
+                                 .gap(10.0f)
+                                 .p(20.0f)
+                                 .full_width()
+                                 .rounded(metrics::kRadiusCard)
+                                 .bg(to_bamboo_color(palette.danger_surface))
+                                 .border(1.0f, to_bamboo_color(palette.danger_border));
+        error_card.child(ui_label(
+            "Couldn't load your projects",
+            14.5f,
+            to_bamboo_color(palette.danger),
+            FontWeight::SemiBold));
+        error_card.child(ui_label(*last_error, 13.0f, to_bamboo_color(palette.text_2)));
+        Element retry_button = div()
+                                   .flex()
+                                   .items_center()
+                                   .justify_center()
+                                   .gap(6.0f)
+                                   .h(px(32.0f))
+                                   .px(12.0f)
+                                   .fit_width()
+                                   .rounded(metrics::kRadiusControl)
+                                   .bg(to_bamboo_color(palette.elevated))
+                                   .border(1.0f, to_bamboo_color(palette.border))
+                                   .cursor(Cursor::Hand);
+        Style retry_hover_style = retry_button.style();
+        retry_hover_style.bg = to_bamboo_color(palette.hover);
+        retry_button.hover_style(retry_hover_style);
+        retry_button.child(
+            ui_label("Try again", 12.5f, to_bamboo_color(palette.text), FontWeight::Medium));
+        retry_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
+        error_card.child(retry_button);
+        container.child(error_card);
+    } else if (project_cards.empty()) {
+        Element empty_card = div()
+                                 .flex_col()
+                                 .gap(12.0f)
+                                 .p(28.0f)
+                                 .full_width()
+                                 .rounded(metrics::kRadiusCard)
+                                 .bg(to_bamboo_color(palette.elevated))
+                                 .border(1.0f, to_bamboo_color(palette.border_soft));
+        empty_card.child(ui_label(
             "Write your thesis from your own sources",
             17.0f,
-            to_bamboo_color(pal.text),
+            to_bamboo_color(palette.text),
             FontWeight::SemiBold));
-        empty.child(ui_label(
-                        "No projects yet. Cowriter searches and cites the papers you add, and "
-                        "checks your draft against them. The writing stays yours.",
-                        13.5f,
-                        to_bamboo_color(pal.text_2))
-                        .leading(1.5f));
+        empty_card.child(
+            ui_label(
+                "No projects yet. Cowriter searches and cites the papers you add, and "
+                "checks your draft against them. The writing stays yours.",
+                13.5f,
+                to_bamboo_color(palette.text_2))
+                .leading(1.5f));
 
-        Element actions = div().flex().items_center().gap(8.0f).pt(4.0f);
-        Element setup_btn = div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(7.0f)
-                                .h(px(34.0f))
-                                .px(14.0f)
-                                .rounded(metrics::kRadiusControl)
-                                .bg(to_bamboo_color(pal.accent))
-                                .cursor(Cursor::Hand);
-        Style setup_hover = setup_btn.style();
-        setup_hover.bg = to_bamboo_color(pal.focus);
-        setup_btn.hover_style(setup_hover);
-        setup_btn.child(svg_icon(icons::kSettings, 14.0f, to_bamboo_color(pal.accent_ink)));
-        setup_btn.child(ui_label(
-            "Configure AI Providers", 13.0f, to_bamboo_color(pal.accent_ink), FontWeight::SemiBold));
-        setup_btn.on_click([&state, &ui]() { toggle_settings(state, ui); });
-        actions.child(setup_btn);
+        Element action_row = div().flex().items_center().gap(8.0f).pt(4.0f);
+        Element setup_button = div()
+                                   .flex()
+                                   .items_center()
+                                   .justify_center()
+                                   .gap(7.0f)
+                                   .h(px(34.0f))
+                                   .px(14.0f)
+                                   .rounded(metrics::kRadiusControl)
+                                   .bg(to_bamboo_color(palette.accent))
+                                   .cursor(Cursor::Hand);
+        Style setup_hover_style = setup_button.style();
+        setup_hover_style.bg = to_bamboo_color(palette.focus);
+        setup_button.hover_style(setup_hover_style);
+        setup_button.child(svg_icon(icons::kSettings, 14.0f, to_bamboo_color(palette.accent_ink)));
+        setup_button.child(ui_label(
+            "Configure AI Providers",
+            13.0f,
+            to_bamboo_color(palette.accent_ink),
+            FontWeight::SemiBold));
+        setup_button.on_click([&state, &ui]() { toggle_settings(state, ui); });
+        action_row.child(setup_button);
 
-        empty.child(actions);
-        container.child(empty);
+        empty_card.child(action_row);
+        container.child(empty_card);
     } else {
-        const int cols = (ui.width() >= 960.0f) ? 2 : 1;
-        Element grid = div().grid().grid_cols(cols).gap(12.0f).full_width();
-        for (const auto& card : cards) {
-            const bool selected =
-                selected_project_id.has_value() && *selected_project_id == card.id;
-            grid.child(build_project_card(card, pal, selected, ui, state));
+        const int column_count = (ui.width() >= 960.0f) ? 2 : 1;
+        Element project_grid = div().grid().grid_cols(column_count).gap(12.0f).full_width();
+        for (const auto& project_card : project_cards) {
+            const bool is_selected =
+                selected_project_id.has_value() && *selected_project_id == project_card.id;
+            project_grid.child(build_project_card(project_card, palette, is_selected, ui, state));
         }
-        container.child(grid);
+        container.child(project_grid);
     }
 
     viewport.child(container);

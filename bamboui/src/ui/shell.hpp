@@ -12,10 +12,10 @@ bamboo::Theme make_bamboo_theme(const Palette& palette);
 bamboo::Element build_shell(bamboo::Ui& ui, AppState& state);
 
 // Shared chrome helpers used by shell, sidebar, and landing views.
-bamboo::Color to_bamboo_color(RgbHex c);
-bamboo::Element svg_icon(const char* svg, float size, bamboo::Color tint);
+bamboo::Color to_bamboo_color(RgbHex color);
+bamboo::Element svg_icon(const char* svg_markup, float size, bamboo::Color tint);
 bamboo::Element ui_label(
-    std::string_view value,
+    std::string_view label_text,
     float size,
     bamboo::Color color,
     bamboo::FontWeight weight = bamboo::FontWeight::Regular);

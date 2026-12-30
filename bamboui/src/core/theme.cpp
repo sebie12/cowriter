@@ -7,22 +7,31 @@ namespace cowriter {
 
 namespace {
 constexpr RgbHex hex(std::uint32_t value) { return RgbHex{value, 255}; }
-constexpr RgbHex hex_alpha(std::uint32_t value, std::uint8_t pct) {
-    return with_alpha(RgbHex{value, 255}, pct);
+constexpr RgbHex hex_alpha(std::uint32_t value, std::uint8_t alpha_percent) {
+    return with_alpha(RgbHex{value, 255}, alpha_percent);
 }
 }  // namespace
 
-RgbHex mix_rgb(RgbHex a, RgbHex b, float t) {
-    const float k = std::clamp(t, 0.0f, 1.0f);
-    auto blend = [k](std::uint32_t ca, std::uint32_t cb) -> std::uint32_t {
-        const float v = static_cast<float>(ca) + (static_cast<float>(cb) - static_cast<float>(ca)) * k;
-        return static_cast<std::uint32_t>(std::clamp(std::lround(v), 0L, 255L));
+RgbHex mix_rgb(RgbHex first_color, RgbHex second_color, float weight) {
+    const float clamped_weight = std::clamp(weight, 0.0f, 1.0f);
+    auto blend_channel = [clamped_weight](
+                             std::uint32_t first_channel,
+                             std::uint32_t second_channel) -> std::uint32_t {
+        const float interpolated =
+            static_cast<float>(first_channel) +
+            (static_cast<float>(second_channel) - static_cast<float>(first_channel)) *
+                clamped_weight;
+        return static_cast<std::uint32_t>(std::clamp(std::lround(interpolated), 0L, 255L));
     };
-    const std::uint32_t r = blend((a.rgb >> 16) & 0xFFu, (b.rgb >> 16) & 0xFFu);
-    const std::uint32_t g = blend((a.rgb >> 8) & 0xFFu, (b.rgb >> 8) & 0xFFu);
-    const std::uint32_t bl = blend(a.rgb & 0xFFu, b.rgb & 0xFFu);
-    const std::uint8_t al = static_cast<std::uint8_t>(blend(a.alpha, b.alpha));
-    return RgbHex{(r << 16) | (g << 8) | bl, al};
+    const std::uint32_t red =
+        blend_channel((first_color.rgb >> 16) & 0xFFu, (second_color.rgb >> 16) & 0xFFu);
+    const std::uint32_t green =
+        blend_channel((first_color.rgb >> 8) & 0xFFu, (second_color.rgb >> 8) & 0xFFu);
+    const std::uint32_t blue =
+        blend_channel(first_color.rgb & 0xFFu, second_color.rgb & 0xFFu);
+    const std::uint8_t alpha =
+        static_cast<std::uint8_t>(blend_channel(first_color.alpha, second_color.alpha));
+    return RgbHex{(red << 16) | (green << 8) | blue, alpha};
 }
 
 Palette Palette::dark_palette() {

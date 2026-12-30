@@ -15,11 +15,11 @@ struct IssuePalette {
 };
 
 constexpr RgbHex with_alpha(RgbHex color, std::uint8_t percent) {
-    const std::uint8_t clamped = percent > 100 ? 100 : percent;
-    return RgbHex{color.rgb, static_cast<std::uint8_t>(clamped * 255 / 100)};
+    const std::uint8_t clamped_percent = percent > 100 ? 100 : percent;
+    return RgbHex{color.rgb, static_cast<std::uint8_t>(clamped_percent * 255 / 100)};
 }
 
-RgbHex mix_rgb(RgbHex a, RgbHex b, float t);
+RgbHex mix_rgb(RgbHex first_color, RgbHex second_color, float weight);
 
 struct Palette {
     bool dark = true;
