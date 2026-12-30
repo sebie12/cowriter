@@ -11,6 +11,18 @@ namespace cowriter::ui {
 bamboo::Theme make_bamboo_theme(const Palette& palette);
 bamboo::Element build_shell(bamboo::Ui& ui, AppState& state);
 
+struct SidebarSplitConfig {
+    const char* split_key = "cowriter_sidebar_split";
+    float default_ratio = 0.21f;
+    float min_sidebar_width = 180.0f;
+    float min_content_width = 320.0f;
+    float handle_thickness = 6.0f;
+    float line_thickness = 1.0f;
+    float content_frame_inset = 8.0f;
+};
+
+inline constexpr SidebarSplitConfig kSidebarSplitConfig{};
+
 // Shared chrome helpers used by shell, sidebar, and landing views.
 bamboo::Color to_bamboo_color(RgbHex color);
 bamboo::Element svg_icon(const char* svg_markup, float size, bamboo::Color tint);

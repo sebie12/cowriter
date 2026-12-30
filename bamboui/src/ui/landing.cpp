@@ -12,14 +12,6 @@ namespace cowriter::ui {
 
 namespace {
 
-constexpr float kHorizontalLayoutMinWidth = 820.0f;
-constexpr float kTwoColumnProjectsMinWidth = 1080.0f;
-constexpr float kCompactLayoutMaxWidth = 520.0f;
-constexpr float kDefaultWindowWidth = 1280.0f;
-constexpr float kDefaultSidebarSplitRatio = 0.21f;
-constexpr float kMinSidebarWidth = 180.0f;
-constexpr float kContentFrameChromePadding = 16.0f;
-
 struct LandingProjectCard {
     std::string id;
     std::string title;
@@ -39,71 +31,116 @@ struct LandingLayoutMetrics {
     float container_padding_x = 36.0f;
     float container_padding_y = 40.0f;
     float section_gap = 36.0f;
+    float hero_column_width = 270.0f;
+    float projects_column_gap = 18.0f;
+    float project_list_gap = 10.0f;
     float quill_box_size = 64.0f;
     float quill_icon_size = 36.0f;
     float wordmark_font_size = 30.0f;
     float subtitle_font_size = 14.0f;
     float card_padding = 16.0f;
+    float state_card_padding = 24.0f;
+    float empty_card_padding = 26.0f;
 };
 
+struct LandingLayoutConfig {
+    float horizontal_min_width = 820.0f;
+    float two_column_projects_min_width = 1080.0f;
+    float compact_max_width = 520.0f;
+    float default_window_width = 1280.0f;
+
+    LandingLayoutMetrics wide{
+        .is_horizontal = true,
+        .is_compact = false,
+        .use_two_project_columns = false,
+        .container_max_width = 1040.0f,
+        .container_padding_x = 36.0f,
+        .container_padding_y = 40.0f,
+        .section_gap = 36.0f,
+        .hero_column_width = 270.0f,
+        .projects_column_gap = 18.0f,
+        .project_list_gap = 10.0f,
+        .quill_box_size = 64.0f,
+        .quill_icon_size = 36.0f,
+        .wordmark_font_size = 30.0f,
+        .subtitle_font_size = 14.0f,
+        .card_padding = 16.0f,
+        .state_card_padding = 22.0f,
+        .empty_card_padding = 26.0f,
+    };
+
+    LandingLayoutMetrics medium{
+        .is_horizontal = false,
+        .is_compact = false,
+        .use_two_project_columns = false,
+        .container_max_width = 720.0f,
+        .container_padding_x = 24.0f,
+        .container_padding_y = 24.0f,
+        .section_gap = 20.0f,
+        .hero_column_width = 0.0f,
+        .projects_column_gap = 18.0f,
+        .project_list_gap = 10.0f,
+        .quill_box_size = 38.0f,
+        .quill_icon_size = 20.0f,
+        .wordmark_font_size = 22.0f,
+        .subtitle_font_size = 13.0f,
+        .card_padding = 14.0f,
+        .state_card_padding = 20.0f,
+        .empty_card_padding = 24.0f,
+    };
+
+    LandingLayoutMetrics compact{
+        .is_horizontal = false,
+        .is_compact = true,
+        .use_two_project_columns = false,
+        .container_max_width = 720.0f,
+        .container_padding_x = 14.0f,
+        .container_padding_y = 16.0f,
+        .section_gap = 14.0f,
+        .hero_column_width = 0.0f,
+        .projects_column_gap = 14.0f,
+        .project_list_gap = 8.0f,
+        .quill_box_size = 28.0f,
+        .quill_icon_size = 15.0f,
+        .wordmark_font_size = 19.0f,
+        .subtitle_font_size = 12.5f,
+        .card_padding = 12.0f,
+        .state_card_padding = 16.0f,
+        .empty_card_padding = 18.0f,
+    };
+};
+
+constexpr LandingLayoutConfig kLandingLayoutConfig{};
+
 float compute_available_content_width(bamboo::Ui& ui, bool sidebar_collapsed) {
-    const float window_width = ui.width() > 0.0f ? ui.width() : kDefaultWindowWidth;
+    const float window_width =
+        ui.width() > 0.0f ? ui.width() : kLandingLayoutConfig.default_window_width;
+    const float frame_chrome_width = kSidebarSplitConfig.content_frame_inset * 2.0f;
     if (sidebar_collapsed) {
-        return std::max(0.0f, window_width - kContentFrameChromePadding);
+        return std::max(0.0f, window_width - frame_chrome_width);
     }
 
     const auto split_ratios = ui.get_splits();
-    const auto split_entry = split_ratios.find("cowriter_sidebar_split");
-    const float sidebar_ratio =
-        (split_entry != split_ratios.end()) ? split_entry->second : kDefaultSidebarSplitRatio;
-    const float sidebar_width = std::max(kMinSidebarWidth, window_width * sidebar_ratio);
-    return std::max(0.0f, window_width - sidebar_width - kContentFrameChromePadding);
+    const auto split_entry = split_ratios.find(kSidebarSplitConfig.split_key);
+    const float sidebar_ratio = (split_entry != split_ratios.end())
+                                    ? split_entry->second
+                                    : kSidebarSplitConfig.default_ratio;
+    const float sidebar_width =
+        std::max(kSidebarSplitConfig.min_sidebar_width, window_width * sidebar_ratio);
+    return std::max(0.0f, window_width - sidebar_width - frame_chrome_width);
 }
 
 LandingLayoutMetrics compute_landing_layout_metrics(float available_width) {
-    LandingLayoutMetrics layout;
-    if (available_width >= kHorizontalLayoutMinWidth) {
-        layout.is_horizontal = true;
-        layout.is_compact = false;
-        layout.use_two_project_columns = (available_width >= kTwoColumnProjectsMinWidth);
-        layout.container_max_width = 1040.0f;
-        layout.container_padding_x = 36.0f;
-        layout.container_padding_y = 40.0f;
-        layout.section_gap = 36.0f;
-        layout.quill_box_size = 64.0f;
-        layout.quill_icon_size = 36.0f;
-        layout.wordmark_font_size = 30.0f;
-        layout.subtitle_font_size = 14.0f;
-        layout.card_padding = 16.0f;
+    if (available_width >= kLandingLayoutConfig.horizontal_min_width) {
+        LandingLayoutMetrics layout = kLandingLayoutConfig.wide;
+        layout.use_two_project_columns =
+            (available_width >= kLandingLayoutConfig.two_column_projects_min_width);
         return layout;
     }
-
-    layout.is_horizontal = false;
-    layout.use_two_project_columns = false;
-    layout.container_max_width = 720.0f;
-
-    if (available_width < kCompactLayoutMaxWidth) {
-        layout.is_compact = true;
-        layout.container_padding_x = 14.0f;
-        layout.container_padding_y = 16.0f;
-        layout.section_gap = 14.0f;
-        layout.quill_box_size = 28.0f;
-        layout.quill_icon_size = 15.0f;
-        layout.wordmark_font_size = 19.0f;
-        layout.subtitle_font_size = 12.5f;
-        layout.card_padding = 12.0f;
-    } else {
-        layout.is_compact = false;
-        layout.container_padding_x = 24.0f;
-        layout.container_padding_y = 24.0f;
-        layout.section_gap = 20.0f;
-        layout.quill_box_size = 38.0f;
-        layout.quill_icon_size = 20.0f;
-        layout.wordmark_font_size = 22.0f;
-        layout.subtitle_font_size = 13.0f;
-        layout.card_padding = 14.0f;
+    if (available_width < kLandingLayoutConfig.compact_max_width) {
+        return kLandingLayoutConfig.compact;
     }
-    return layout;
+    return kLandingLayoutConfig.medium;
 }
 
 bamboo::Element build_refresh_button(
@@ -167,7 +204,7 @@ bamboo::Element build_hero_section(
         Element hero_column = div()
                                   .flex_col()
                                   .items_start()
-                                  .w(px(270.0f))
+                                  .w(px(layout.hero_column_width))
                                   .shrink(0.0f)
                                   .gap(16.0f);
         hero_column.child(build_quill_emblem(layout, palette));
@@ -493,7 +530,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
     container.child(build_hero_section(layout, loading_projects, palette, ui, state));
 
     // Right column (horizontal) or stacked body (vertical): model readiness + projects
-    Element projects_column = div().flex_col().gap(layout.is_compact ? 14.0f : 18.0f);
+    Element projects_column = div().flex_col().gap(layout.projects_column_gap);
     if (layout.is_horizontal) {
         projects_column.grow(1.0f).basis(px(0.0f));
     } else {
@@ -521,7 +558,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         Element loading_card = div()
                                    .flex_col()
                                    .gap(6.0f)
-                                   .p(layout.is_compact ? 16.0f : 24.0f)
+                                   .p(layout.state_card_padding)
                                    .full_width()
                                    .rounded(metrics::kRadiusCard)
                                    .bg(to_bamboo_color(palette.elevated))
@@ -540,7 +577,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         Element unreachable_card = div()
                                        .flex_col()
                                        .gap(12.0f)
-                                       .p(layout.is_compact ? 16.0f : 22.0f)
+                                       .p(layout.state_card_padding)
                                        .full_width()
                                        .rounded(metrics::kRadiusCard)
                                        .bg(to_bamboo_color(palette.warning_surface()))
@@ -592,7 +629,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         Element error_card = div()
                                  .flex_col()
                                  .gap(10.0f)
-                                 .p(layout.is_compact ? 16.0f : 20.0f)
+                                 .p(layout.state_card_padding)
                                  .full_width()
                                  .rounded(metrics::kRadiusCard)
                                  .bg(to_bamboo_color(palette.danger_surface))
@@ -627,7 +664,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         Element empty_card = div()
                                  .flex_col()
                                  .gap(12.0f)
-                                 .p(layout.is_compact ? 18.0f : 26.0f)
+                                 .p(layout.empty_card_padding)
                                  .full_width()
                                  .rounded(metrics::kRadiusCard)
                                  .bg(to_bamboo_color(palette.elevated))
@@ -681,7 +718,7 @@ bamboo::Element build_landing(bamboo::Ui& ui, AppState& state) {
         projects_column.child(project_grid);
     } else {
         Element project_list =
-            div().flex_col().gap(layout.is_compact ? 8.0f : 10.0f).full_width();
+            div().flex_col().gap(layout.project_list_gap).full_width();
         for (const auto& project_card : project_cards) {
             const bool is_selected =
                 selected_project_id.has_value() && *selected_project_id == project_card.id;

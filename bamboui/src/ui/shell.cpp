@@ -899,14 +899,14 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
         resize::ResizeProps splitter_props;
         splitter_props.axis = resize::ResizeAxis::Horizontal;
         splitter_props.handle = resize::ResizeHandle::Hairline;
-        splitter_props.thickness = 6.0f;
-        splitter_props.line_thickness = 1.0f;
+        splitter_props.thickness = kSidebarSplitConfig.handle_thickness;
+        splitter_props.line_thickness = kSidebarSplitConfig.line_thickness;
         splitter_props.line_color = "border";
-        splitter_props.ratio = 0.21f;
-        splitter_props.min_a = 180.0f;
-        splitter_props.min_b = 320.0f;
+        splitter_props.ratio = kSidebarSplitConfig.default_ratio;
+        splitter_props.min_a = kSidebarSplitConfig.min_sidebar_width;
+        splitter_props.min_b = kSidebarSplitConfig.min_content_width;
         splitter_props.radius = 0.0f;
-        splitter_props.key = "cowriter_sidebar_split";
+        splitter_props.key = kSidebarSplitConfig.split_key;
         root.child(resize::build(splitter_props, ui));
     }
 
@@ -935,13 +935,14 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
     }
 
     // Linear-style inset rounded content frame.
+    const float frame_inset = kSidebarSplitConfig.content_frame_inset;
     Element content_frame = div()
                                 .flex_col()
                                 .grow(1.0f)
                                 .basis(px(0.0f))
-                                .pr(8.0f)
-                                .pb(8.0f)
-                                .pl(collapsed ? 8.0f : 0.0f);
+                                .pr(frame_inset)
+                                .pb(frame_inset)
+                                .pl(collapsed ? frame_inset : 0.0f);
 
     Element content_pane = div()
                                .flex_col()
