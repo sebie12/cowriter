@@ -1,13 +1,38 @@
 #include "core/theme.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace cowriter {
 
 namespace {
 constexpr RgbHex hex(std::uint32_t value) { return RgbHex{value, 255}; }
-constexpr RgbHex hex_alpha(std::uint32_t value, std::uint8_t pct) {
-    return RgbHex{value, static_cast<std::uint8_t>(pct * 255 / 100)};
+constexpr RgbHex hex_alpha(std::uint32_t value, std::uint8_t alpha_percent) {
+    return with_alpha(RgbHex{value, 255}, alpha_percent);
 }
 }  // namespace
+
+RgbHex mix_rgb(RgbHex first_color, RgbHex second_color, float weight) {
+    const float clamped_weight = std::clamp(weight, 0.0f, 1.0f);
+    auto blend_channel = [clamped_weight](
+                             std::uint32_t first_channel,
+                             std::uint32_t second_channel) -> std::uint32_t {
+        const float interpolated =
+            static_cast<float>(first_channel) +
+            (static_cast<float>(second_channel) - static_cast<float>(first_channel)) *
+                clamped_weight;
+        return static_cast<std::uint32_t>(std::clamp(std::lround(interpolated), 0L, 255L));
+    };
+    const std::uint32_t red =
+        blend_channel((first_color.rgb >> 16) & 0xFFu, (second_color.rgb >> 16) & 0xFFu);
+    const std::uint32_t green =
+        blend_channel((first_color.rgb >> 8) & 0xFFu, (second_color.rgb >> 8) & 0xFFu);
+    const std::uint32_t blue =
+        blend_channel(first_color.rgb & 0xFFu, second_color.rgb & 0xFFu);
+    const std::uint8_t alpha =
+        static_cast<std::uint8_t>(blend_channel(first_color.alpha, second_color.alpha));
+    return RgbHex{(red << 16) | (green << 8) | blue, alpha};
+}
 
 Palette Palette::dark_palette() {
     return Palette{
@@ -83,6 +108,30 @@ Palette Palette::light_palette() {
         .style = {hex(0x66666f), hex_alpha(0x66666f, 8)},
         .source = {hex(0x1f6b3b), hex_alpha(0x2e9e57, 14)},
     };
+}
+
+RgbHex Palette::accent_surface() const {
+    return mix_rgb(sidebar, accent, dark ? 0.16f : 0.12f);
+}
+
+RgbHex Palette::warning_surface() const {
+    return with_alpha(status_warning, dark ? 10 : 12);
+}
+
+RgbHex Palette::warning_border() const {
+    return with_alpha(status_warning, 45);
+}
+
+RgbHex Palette::shadow_color() const {
+    return dark ? hex_alpha(0x000000, 32) : hex_alpha(0x000000, 16);
+}
+
+RgbHex Palette::border_alpha() const {
+    return dark ? hex_alpha(0xffffff, 8) : hex_alpha(0x000000, 9);
+}
+
+RgbHex Palette::border_alpha_strong() const {
+    return dark ? hex_alpha(0xffffff, 13) : hex_alpha(0x000000, 15);
 }
 
 }  // namespace cowriter
