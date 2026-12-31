@@ -1,5 +1,8 @@
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -485,4 +488,117 @@ TEST_CASE("Issue filters and selection guard against unknown issue ids", "[work]
 
     controller.select_issue(project.id, "issue-1");
     REQUIRE(controller.snapshot(project).selected_issue_id == "issue-1");
+}
+
+TEST_CASE("Auto-save debounces edits for 800 ms and flush_autosave saves immediately",
+          "[work][autosave]") {
+    auto fake_api = std::make_shared<FakeApiClient>();
+    int save_call_count = 0;
+    std::string last_saved_text;
+    fake_api->on_save_draft = [&](const std::string&,
+                                  const std::optional<nlohmann::json>& draft) {
+        ++save_call_count;
+        last_saved_text = WorkController::extract_plain_text(draft);
+        return ApiResult<std::string>::success("2026-12-31T16:55:00Z");
+    };
+
+    WorkController controller(fake_api);
+    const Project project = make_project("project-autosave");
+    controller.load_project_draft_if_needed(project);
+
+    REQUIRE(!controller.has_pending_autosave(project.id));
+    REQUIRE(!controller.tick_autosave(project, 1000));
+    REQUIRE(save_call_count == 0);
+
+    // Edit at t=1000 ms should not save at t=1799 ms.
+    controller.set_draft_text_at(project, "First draft sentence.", 1000);
+    REQUIRE(controller.has_pending_autosave(project.id));
+    REQUIRE(controller.snapshot(project).autosave_pending);
+    REQUIRE(!controller.tick_autosave(project, 1799));
+    REQUIRE(save_call_count == 0);
+
+    // Another edit at t=1500 ms resets the 800 ms debounce window.
+    controller.set_draft_text_at(project, "Updated draft sentence.", 1500);
+    REQUIRE(!controller.tick_autosave(project, 2299));
+    REQUIRE(save_call_count == 0);
+
+    // At t=2300 ms (exact 800 ms after last edit), auto-save triggers.
+    REQUIRE(controller.tick_autosave(project, 2300));
+    REQUIRE(save_call_count == 1);
+    REQUIRE(last_saved_text == "Updated draft sentence.");
+    REQUIRE(!controller.snapshot(project).dirty);
+    REQUIRE(!controller.has_pending_autosave(project.id));
+
+    // Subsequent ticks are no-ops once clean.
+    REQUIRE(!controller.tick_autosave(project, 5000));
+    REQUIRE(save_call_count == 1);
+
+    // flush_autosave saves immediately before 800 ms elapses.
+    controller.set_draft_text_at(project, "Flushed immediately.", 6000);
+    REQUIRE(controller.has_pending_autosave(project.id));
+    REQUIRE(controller.flush_autosave(project));
+    REQUIRE(save_call_count == 2);
+    REQUIRE(last_saved_text == "Flushed immediately.");
+    REQUIRE(!controller.snapshot(project).dirty);
+    REQUIRE(!controller.has_pending_autosave(project.id));
+
+    // Flushing a clean draft is a no-op returning true.
+    REQUIRE(controller.flush_autosave(project));
+    REQUIRE(save_call_count == 2);
+}
+
+TEST_CASE("export_plain_text writes draft to project folder or explicit directory",
+          "[work][export]") {
+    namespace fs = std::filesystem;
+
+    auto fake_api = std::make_shared<FakeApiClient>();
+    WorkController controller(fake_api);
+
+    Project titled_project = make_project("project-export");
+    titled_project.title = "My Final Essay: 2026!";
+    REQUIRE(WorkController::build_export_filename(titled_project) ==
+            "my-final-essay-2026-draft.txt");
+
+    Project empty_title_project = make_project("project-export-empty");
+    empty_title_project.title = "   ---   ";
+    REQUIRE(WorkController::build_export_filename(empty_title_project) == "draft-draft.txt");
+
+    // Empty draft is rejected cleanly.
+    controller.load_project_draft_if_needed(titled_project);
+    REQUIRE(!controller.export_plain_text(titled_project));
+    REQUIRE(controller.snapshot(titled_project).error_message.has_value());
+
+    const fs::path temp_root =
+        fs::temp_directory_path() / "cowriter_test_work_export";
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+
+    const std::string draft_body = "First paragraph.\n\nSecond paragraph.";
+    controller.set_draft_text(titled_project, draft_body);
+
+    // Export to explicit directory.
+    const fs::path explicit_dir = temp_root / "custom";
+    REQUIRE(controller.export_plain_text(titled_project, explicit_dir.string()));
+    const fs::path expected_explicit_file = explicit_dir / "my-final-essay-2026-draft.txt";
+    REQUIRE(fs::exists(expected_explicit_file));
+    {
+        std::ifstream input(expected_explicit_file, std::ios::binary);
+        std::ostringstream buffer;
+        buffer << input.rdbuf();
+        REQUIRE(buffer.str() == draft_body);
+    }
+    const auto after_explicit = controller.snapshot(titled_project);
+    REQUIRE(!after_explicit.error_message.has_value());
+    REQUIRE(after_explicit.status_message.has_value());
+    REQUIRE(after_explicit.status_message->find(expected_explicit_file.string()) !=
+            std::string::npos);
+
+    // Export defaults to project.path when set.
+    titled_project.path = (temp_root / "project_folder").string();
+    REQUIRE(controller.export_plain_text(titled_project));
+    const fs::path expected_project_file =
+        fs::path(*titled_project.path) / "my-final-essay-2026-draft.txt";
+    REQUIRE(fs::exists(expected_project_file));
+
+    fs::remove_all(temp_root, cleanup_error);
 }
