@@ -318,6 +318,26 @@ std::string build_finding_tracking_key(const ProofreadIssue& finding, std::size_
     return "finding-" + std::to_string(finding_index) + "-" + std::to_string(source_document_id);
 }
 
+void open_source_document(
+    AppState& app_state,
+    bamboo::Ui& ui,
+    const std::string& project_id,
+    std::int64_t document_id) {
+    if (project_id.empty() || document_id <= 0) {
+        return;
+    }
+    std::shared_ptr<DocumentController> document_controller;
+    {
+        std::lock_guard<std::mutex> lock(app_state.mu);
+        document_controller = app_state.document_controller;
+    }
+    if (document_controller) {
+        document_controller->select_document(project_id, document_id);
+        document_controller->ensure_loaded_async(project_id);
+    }
+    select_workspace_tab(app_state, ui, WorkspaceTab::Documents);
+}
+
 }  // namespace
 
 CitationsView::CitationsView(AppState& app_state) : app_state_(app_state) {}
@@ -1237,6 +1257,23 @@ bamboo::Element CitationsView::render_source_group_card(
         12.0f,
         to_bamboo_color(palette.text_2)));
     group_header.child(source_title_wrap);
+
+    if (source_group.document_id > 0) {
+        Element open_source_button = build_action_button(
+            "Open source",
+            palette,
+            kCitationsLayoutConfig.compact_button_height,
+            false,
+            false,
+            false);
+        open_source_button.on_click([&ui,
+                                     &app_state = app_state_,
+                                     project_id = view_snapshot.project_id,
+                                     document_id = source_group.document_id]() {
+            open_source_document(app_state, ui, project_id, document_id);
+        });
+        group_header.child(open_source_button);
+    }
 
     card.child(group_header);
 
