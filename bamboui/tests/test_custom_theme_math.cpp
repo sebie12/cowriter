@@ -365,4 +365,24 @@ TEST_CASE("prepare_math escapes Pandoc subscripts and converts bare-TeX table ce
     REQUIRE(prepare_math(R"(| a \| b | 94 \pm 2 |)") == R"(| a \| b | $$94 \pm 2$$ |)");
     // Cells already wrapped in math delimiters are not double-wrapped.
     REQUIRE(prepare_math(R"(| $$94 \pm 2$$ | \(x + 1\) |)") == R"(| $$94 \pm 2$$ | $$x + 1$$ |)");
+    // Single-pass bare-TeX edge cases: unclosed brace with word stays text; joined letters across
+    // command + group stay text; escaped backslash before brace does not trigger a command.
+    REQUIRE(prepare_math(R"(| \pm{word |)") == R"(| \pm{word |)");
+    REQUIRE(prepare_math(R"(| ab\pm{}c |)") == R"(| ab\pm{}c |)");
+    REQUIRE(prepare_math(R"(| a\{x}bc |)") == R"(| a\{x}bc |)");
+}
+
+TEST_CASE("prepare_math fast paths return plain prose and trigger-free markdown unchanged",
+          "[math]") {
+    const std::string plain_prose =
+        "This is a regular academic paragraph with punctuation, numbers (123.45), "
+        "and quotes — without any TeX markers.";
+    REQUIRE(prepare_math(plain_prose) == plain_prose);
+
+    const std::string code_only_markdown =
+        "Plain prose with `inline code` and:\n```cpp\nint count = 42;\n```\nDone.";
+    REQUIRE(prepare_math(code_only_markdown) == code_only_markdown);
+
+    const std::string plain_table = "| Column A | Column B |\n|---|---|\n| 12 | 34 |";
+    REQUIRE(prepare_math(plain_table) == plain_table);
 }

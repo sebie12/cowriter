@@ -4,7 +4,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace cowriter::math {
 
@@ -18,17 +17,15 @@ struct MathRewriteConfig {
     std::string_view close_paren = "\\)";
     std::string_view open_bracket = "\\[";
     std::string_view close_bracket = "\\]";
+    std::string_view pandoc_subscript_marker = "_(";
     std::string_view double_dollar = "$$";
     std::string_view double_backslash = "\\\\";
+    std::string_view math_trigger_chars = "\\$_^";
+    std::string_view table_tex_trigger_chars = "\\^_";
     std::size_t bare_tex_word_length_threshold = 3;
 };
 
 inline constexpr MathRewriteConfig kMathConfig{};
-
-struct CodeSegment {
-    std::string_view text;
-    bool is_code = false;
-};
 
 bool is_ascii_alpha(char character) {
     return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
@@ -45,6 +42,10 @@ bool is_ascii_whitespace(char character) {
 
 bool is_horizontal_blank(char character) {
     return character == ' ' || character == '\t';
+}
+
+bool has_any_math_trigger(std::string_view text) {
+    return text.find_first_of(kMathConfig.math_trigger_chars) != std::string_view::npos;
 }
 
 std::string_view trim_whitespace(std::string_view text) {
@@ -87,62 +88,45 @@ std::string replace_all_occurrences(
     return output;
 }
 
-std::vector<CodeSegment> split_code_segments(std::string_view content) {
-    std::vector<CodeSegment> segments;
-    std::size_t prose_start = 0;
-    std::size_t cursor = 0;
-
-    while (cursor < content.size()) {
-        if (content.substr(cursor).starts_with(kMathConfig.code_fence)) {
-            const std::size_t search_start = cursor + kMathConfig.code_fence.size();
-            const std::size_t closing_fence = content.find(kMathConfig.code_fence, search_start);
-            const std::size_t segment_end =
-                closing_fence == std::string_view::npos
-                    ? content.size()
-                    : closing_fence + kMathConfig.code_fence.size();
-            segments.push_back(CodeSegment{content.substr(prose_start, cursor - prose_start), false});
-            segments.push_back(CodeSegment{content.substr(cursor, segment_end - cursor), true});
-            cursor = segment_end;
-            prose_start = segment_end;
-        } else if (content[cursor] == '`') {
-            const std::size_t delimiter_position = content.find_first_of("`\n", cursor + 1);
-            if (delimiter_position != std::string_view::npos &&
-                content[delimiter_position] == '`') {
-                const std::size_t segment_end = delimiter_position + 1;
-                segments.push_back(
-                    CodeSegment{content.substr(prose_start, cursor - prose_start), false});
-                segments.push_back(CodeSegment{content.substr(cursor, segment_end - cursor), true});
-                cursor = segment_end;
-                prose_start = segment_end;
-            } else {
-                ++cursor;
-            }
-        } else {
-            ++cursor;
-        }
+void append_inline_math(
+    std::string_view inner_tex,
+    bool unescape_backslashes,
+    std::string& output) {
+    const bool has_newline = inner_tex.find('\n') != std::string_view::npos;
+    if (!unescape_backslashes && !has_newline) {
+        const std::string_view trimmed_body = trim_whitespace(inner_tex);
+        output.append(kMathConfig.double_dollar);
+        output.append(trimmed_body);
+        output.append(kMathConfig.double_dollar);
+        return;
     }
 
-    segments.push_back(CodeSegment{content.substr(prose_start), false});
-    return segments;
-}
+    std::string unescaped_storage;
+    std::string_view source_tex = inner_tex;
+    if (unescape_backslashes && inner_tex.find(kMathConfig.double_backslash) != std::string_view::npos) {
+        unescaped_storage = replace_all_occurrences(inner_tex, kMathConfig.double_backslash, "\\");
+        source_tex = unescaped_storage;
+    }
 
-std::string format_inline_math(std::string_view inner_tex, bool unescape_backslashes) {
-    const std::string normalized_tex =
-        unescape_backslashes
-            ? replace_all_occurrences(inner_tex, kMathConfig.double_backslash, "\\")
-            : std::string(inner_tex);
+    if (!has_newline) {
+        const std::string_view trimmed_body = trim_whitespace(source_tex);
+        output.append(kMathConfig.double_dollar);
+        output.append(trimmed_body);
+        output.append(kMathConfig.double_dollar);
+        return;
+    }
 
     std::string joined_lines;
-    joined_lines.reserve(normalized_tex.size());
+    joined_lines.reserve(source_tex.size());
     std::size_t line_start = 0;
     bool has_previous_line = false;
 
-    while (line_start < normalized_tex.size()) {
-        const std::size_t newline_position = normalized_tex.find('\n', line_start);
+    while (line_start < source_tex.size()) {
+        const std::size_t newline_position = source_tex.find('\n', line_start);
         std::string_view raw_line =
             newline_position == std::string_view::npos
-                ? std::string_view(normalized_tex).substr(line_start)
-                : std::string_view(normalized_tex).substr(line_start, newline_position - line_start);
+                ? source_tex.substr(line_start)
+                : source_tex.substr(line_start, newline_position - line_start);
         if (!raw_line.empty() && raw_line.back() == '\r') {
             raw_line.remove_suffix(1);
         }
@@ -158,12 +142,9 @@ std::string format_inline_math(std::string_view inner_tex, bool unescape_backsla
     }
 
     const std::string_view trimmed_body = trim_whitespace(joined_lines);
-    std::string formatted;
-    formatted.reserve(trimmed_body.size() + 4);
-    formatted.append(kMathConfig.double_dollar);
-    formatted.append(trimmed_body);
-    formatted.append(kMathConfig.double_dollar);
-    return formatted;
+    output.append(kMathConfig.double_dollar);
+    output.append(trimmed_body);
+    output.append(kMathConfig.double_dollar);
 }
 
 bool has_tex_command(std::string_view cell_text) {
@@ -181,6 +162,8 @@ bool has_tex_command(std::string_view cell_text) {
     return false;
 }
 
+// Single-pass zero-allocation check matching desktop/src/prepare_math.rs:
+// ignores `\+[A-Za-z]+` commands and `{...}` groups, then rejects runs of >= 3 ASCII letters.
 bool is_bare_tex_cell(std::string_view cell_text) {
     if (cell_text.empty() || cell_text.find(kMathConfig.double_dollar) != std::string_view::npos ||
         cell_text.find(kMathConfig.open_paren) != std::string_view::npos ||
@@ -188,8 +171,7 @@ bool is_bare_tex_cell(std::string_view cell_text) {
         return false;
     }
 
-    std::string without_commands;
-    without_commands.reserve(cell_text.size());
+    std::size_t alphabetic_run = 0;
     std::size_t cursor = 0;
     while (cursor < cell_text.size()) {
         if (cell_text[cursor] == '\\') {
@@ -206,33 +188,18 @@ bool is_bare_tex_cell(std::string_view cell_text) {
                 continue;
             }
         }
-        without_commands.push_back(cell_text[cursor]);
-        ++cursor;
-    }
-
-    std::string without_groups;
-    without_groups.reserve(without_commands.size());
-    std::string_view remaining = without_commands;
-    while (true) {
-        const std::size_t open_brace = remaining.find('{');
-        if (open_brace == std::string_view::npos) {
-            break;
+        if (cell_text[cursor] == '{') {
+            const std::size_t close_brace = cell_text.find('}', cursor + 1);
+            if (close_brace != std::string_view::npos) {
+                cursor = close_brace + 1;
+                continue;
+            }
         }
-        const std::size_t close_offset = remaining.substr(open_brace).find('}');
-        if (close_offset == std::string_view::npos) {
-            break;
-        }
-        without_groups.append(remaining.substr(0, open_brace));
-        remaining.remove_prefix(open_brace + close_offset + 1);
-    }
-    without_groups.append(remaining);
-
-    std::size_t alphabetic_run = 0;
-    for (const char character : without_groups) {
-        alphabetic_run = is_ascii_alpha(character) ? alphabetic_run + 1 : 0;
+        alphabetic_run = is_ascii_alpha(cell_text[cursor]) ? alphabetic_run + 1 : 0;
         if (alphabetic_run >= kMathConfig.bare_tex_word_length_threshold) {
             return false;
         }
+        ++cursor;
     }
     return true;
 }
@@ -252,81 +219,136 @@ bool is_table_separator_row(std::string_view line) {
     return true;
 }
 
-std::vector<std::string_view> split_table_cells(std::string_view line) {
-    std::vector<std::string_view> cells;
-    std::size_t cell_start = 0;
-    for (std::size_t position = 0; position < line.size(); ++position) {
-        if (line[position] == '|' && (position == 0 || line[position - 1] != '\\')) {
-            cells.push_back(line.substr(cell_start, position - cell_start));
-            cell_start = position + 1;
-        }
-    }
-    cells.push_back(line.substr(cell_start));
-    return cells;
-}
-
-std::string rewrite_table_row_math(std::string_view line) {
-    if (line.empty() || line.front() != '|' || is_table_separator_row(line)) {
-        return std::string(line);
+std::optional<std::string> rewrite_table_row_math(std::string_view line) {
+    if (line.empty() || line.front() != '|' ||
+        line.find_first_of(kMathConfig.table_tex_trigger_chars) == std::string_view::npos ||
+        is_table_separator_row(line)) {
+        return std::nullopt;
     }
 
-    const std::vector<std::string_view> cells = split_table_cells(line);
     std::string rewritten_row;
-    rewritten_row.reserve(line.size() + 16);
+    bool changed = false;
+    std::size_t cell_start = 0;
 
-    for (std::size_t cell_index = 0; cell_index < cells.size(); ++cell_index) {
-        if (cell_index > 0) {
-            rewritten_row.push_back('|');
-        }
-        const std::string_view cell = cells[cell_index];
+    auto process_cell = [&](std::size_t cell_end, bool trailing_pipe) {
+        const std::string_view cell = line.substr(cell_start, cell_end - cell_start);
         const std::string_view trimmed_cell = trim_whitespace(cell);
         if (is_bare_tex_cell(trimmed_cell)) {
+            if (!changed) {
+                rewritten_row.reserve(line.size() + 16);
+                rewritten_row.append(line.substr(0, cell_start));
+                changed = true;
+            }
             const bool has_escaped_slashes =
                 cell.find(kMathConfig.double_backslash) != std::string_view::npos;
             rewritten_row.push_back(' ');
-            rewritten_row.append(format_inline_math(trimmed_cell, has_escaped_slashes));
+            append_inline_math(trimmed_cell, has_escaped_slashes, rewritten_row);
             rewritten_row.push_back(' ');
-        } else {
+            if (trailing_pipe) {
+                rewritten_row.push_back('|');
+            }
+        } else if (changed) {
             rewritten_row.append(cell);
+            if (trailing_pipe) {
+                rewritten_row.push_back('|');
+            }
+        }
+    };
+
+    for (std::size_t position = 0; position < line.size(); ++position) {
+        if (line[position] == '|' && (position == 0 || line[position - 1] != '\\')) {
+            process_cell(position, true);
+            cell_start = position + 1;
         }
     }
+    process_cell(line.size(), false);
 
+    if (!changed) {
+        return std::nullopt;
+    }
     return rewritten_row;
 }
 
-std::string rewrite_all_table_rows(std::string_view text) {
+std::optional<std::string> rewrite_all_table_rows(std::string_view text) {
+    if (text.find('|') == std::string_view::npos ||
+        text.find_first_of(kMathConfig.table_tex_trigger_chars) == std::string_view::npos) {
+        return std::nullopt;
+    }
+
     std::string output;
-    output.reserve(text.size());
+    bool changed = false;
     std::size_t line_start = 0;
+
     while (true) {
         const std::size_t newline_position = text.find('\n', line_start);
-        if (newline_position == std::string_view::npos) {
-            output.append(rewrite_table_row_math(text.substr(line_start)));
+        const bool has_newline = newline_position != std::string_view::npos;
+        const std::string_view line =
+            has_newline ? text.substr(line_start, newline_position - line_start)
+                        : text.substr(line_start);
+
+        if (auto rewritten_line = rewrite_table_row_math(line); rewritten_line.has_value()) {
+            if (!changed) {
+                output.reserve(text.size() + 16);
+                output.append(text.substr(0, line_start));
+                changed = true;
+            }
+            output.append(*rewritten_line);
+        } else if (changed) {
+            output.append(line);
+        }
+
+        if (!has_newline) {
             break;
         }
-        output.append(rewrite_table_row_math(text.substr(line_start, newline_position - line_start)));
-        output.push_back('\n');
+        if (changed) {
+            output.push_back('\n');
+        }
         line_start = newline_position + 1;
     }
-    return output;
-}
 
-std::string escape_pandoc_subscripts(std::string_view text) {
-    std::string output;
-    output.reserve(text.size());
-    for (std::size_t position = 0; position < text.size(); ++position) {
-        if (text[position] == '_' && position + 1 < text.size() && text[position + 1] == '(' &&
-            (position == 0 || text[position - 1] != '\\')) {
-            output.push_back('\\');
-        }
-        output.push_back(text[position]);
+    if (!changed) {
+        return std::nullopt;
     }
     return output;
 }
 
-std::string rewrite_display_brackets(std::string_view text) {
+std::optional<std::string> escape_pandoc_subscripts(std::string_view text) {
+    std::size_t search_position = text.find(kMathConfig.pandoc_subscript_marker);
+    if (search_position == std::string_view::npos) {
+        return std::nullopt;
+    }
+
     std::string output;
-    output.reserve(text.size());
+    std::size_t copied_offset = 0;
+    bool changed = false;
+
+    while (search_position != std::string_view::npos) {
+        if (search_position == 0 || text[search_position - 1] != '\\') {
+            if (!changed) {
+                output.reserve(text.size() + 8);
+                changed = true;
+            }
+            output.append(text.substr(copied_offset, search_position - copied_offset));
+            output.push_back('\\');
+            copied_offset = search_position;
+        }
+        search_position = text.find(kMathConfig.pandoc_subscript_marker, search_position + 2);
+    }
+
+    if (!changed) {
+        return std::nullopt;
+    }
+    output.append(text.substr(copied_offset));
+    return output;
+}
+
+std::optional<std::string> rewrite_display_brackets(std::string_view text) {
+    if (text.find(kMathConfig.open_bracket) == std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    std::string output;
+    bool changed = false;
     std::string_view remaining = text;
 
     while (true) {
@@ -367,6 +389,10 @@ std::string rewrite_display_brackets(std::string_view text) {
 
                     if (close_position > math_start &&
                         (line_end == remaining.size() || remaining[line_end] == '\n')) {
+                        if (!changed) {
+                            output.reserve(text.size() + 16);
+                            changed = true;
+                        }
                         output.append(remaining.substr(0, line_start));
                         output.append("\n$$\n");
                         output.append(trim_whitespace(
@@ -396,50 +422,22 @@ std::string rewrite_display_brackets(std::string_view text) {
         }
     }
 
+    if (!changed) {
+        return std::nullopt;
+    }
     output.append(remaining);
     return output;
 }
 
-std::string rewrite_inline_parens(std::string_view text) {
-    std::string output;
-    output.reserve(text.size());
-    std::size_t cursor = 0;
-
-    while (cursor < text.size()) {
-        const std::string_view remaining = text.substr(cursor);
-
-        if (remaining.starts_with(kMathConfig.escaped_open_paren)) {
-            const std::size_t open_size = kMathConfig.escaped_open_paren.size();
-            const std::size_t close_offset =
-                remaining.substr(open_size).find(kMathConfig.escaped_close_paren);
-            if (close_offset != std::string_view::npos && close_offset > 0) {
-                output.append(format_inline_math(remaining.substr(open_size, close_offset), true));
-                cursor += open_size + close_offset + kMathConfig.escaped_close_paren.size();
-                continue;
-            }
-        } else if (remaining.starts_with(kMathConfig.open_paren)) {
-            const std::size_t open_size = kMathConfig.open_paren.size();
-            const std::size_t close_offset =
-                remaining.substr(open_size).find(kMathConfig.close_paren);
-            if (close_offset != std::string_view::npos && close_offset > 0) {
-                output.append(format_inline_math(remaining.substr(open_size, close_offset), false));
-                cursor += open_size + close_offset + kMathConfig.close_paren.size();
-                continue;
-            }
-        }
-
-        output.push_back(text[cursor]);
-        ++cursor;
+std::optional<std::string> rewrite_single_dollars(std::string_view text) {
+    if (text.find('$') == std::string_view::npos) {
+        return std::nullopt;
     }
 
-    return output;
-}
-
-std::string rewrite_single_dollars(std::string_view text) {
     std::string output;
-    output.reserve(text.size());
     std::size_t copied_offset = 0;
     std::size_t cursor = 0;
+    bool changed = false;
 
     while (cursor < text.size()) {
         if (text[cursor] == '\\') {
@@ -477,6 +475,10 @@ std::string rewrite_single_dollars(std::string_view text) {
             }
 
             if (close_position.has_value()) {
+                if (!changed) {
+                    output.reserve(text.size() + 16);
+                    changed = true;
+                }
                 output.append(text.substr(copied_offset, open_position - copied_offset));
                 output.append(kMathConfig.double_dollar);
                 output.append(
@@ -492,29 +494,146 @@ std::string rewrite_single_dollars(std::string_view text) {
         ++cursor;
     }
 
+    if (!changed) {
+        return std::nullopt;
+    }
     output.append(text.substr(copied_offset));
     return output;
+}
+
+void append_with_inline_parens(std::string_view text, std::string& output) {
+    if (text.find(kMathConfig.open_paren) == std::string_view::npos) {
+        output.append(text);
+        return;
+    }
+
+    std::size_t copied_offset = 0;
+    std::size_t cursor = 0;
+
+    while (cursor < text.size()) {
+        const std::size_t candidate_position = text.find('\\', cursor);
+        if (candidate_position == std::string_view::npos) {
+            break;
+        }
+
+        const std::string_view remaining = text.substr(candidate_position);
+        if (remaining.starts_with(kMathConfig.escaped_open_paren)) {
+            const std::size_t open_size = kMathConfig.escaped_open_paren.size();
+            const std::size_t close_offset =
+                remaining.substr(open_size).find(kMathConfig.escaped_close_paren);
+            if (close_offset != std::string_view::npos && close_offset > 0) {
+                output.append(text.substr(copied_offset, candidate_position - copied_offset));
+                append_inline_math(remaining.substr(open_size, close_offset), true, output);
+                cursor = candidate_position + open_size + close_offset +
+                         kMathConfig.escaped_close_paren.size();
+                copied_offset = cursor;
+                continue;
+            }
+        } else if (remaining.starts_with(kMathConfig.open_paren)) {
+            const std::size_t open_size = kMathConfig.open_paren.size();
+            const std::size_t close_offset =
+                remaining.substr(open_size).find(kMathConfig.close_paren);
+            if (close_offset != std::string_view::npos && close_offset > 0) {
+                output.append(text.substr(copied_offset, candidate_position - copied_offset));
+                append_inline_math(remaining.substr(open_size, close_offset), false, output);
+                cursor = candidate_position + open_size + close_offset +
+                         kMathConfig.close_paren.size();
+                copied_offset = cursor;
+                continue;
+            }
+        }
+
+        cursor = candidate_position + 1;
+    }
+
+    output.append(text.substr(copied_offset));
+}
+
+void apply_stage_if_changed(
+    std::optional<std::string> rewritten,
+    std::string& stage_buffer,
+    std::string_view& current_view) {
+    if (rewritten.has_value()) {
+        stage_buffer = std::move(*rewritten);
+        current_view = stage_buffer;
+    }
+}
+
+void append_prepared_prose(std::string_view prose_segment, std::string& output) {
+    if (prose_segment.empty()) {
+        return;
+    }
+    if (!has_any_math_trigger(prose_segment)) {
+        output.append(prose_segment);
+        return;
+    }
+
+    std::string stage_buffer;
+    std::string_view current_view = prose_segment;
+
+    apply_stage_if_changed(escape_pandoc_subscripts(current_view), stage_buffer, current_view);
+    apply_stage_if_changed(rewrite_display_brackets(current_view), stage_buffer, current_view);
+    apply_stage_if_changed(rewrite_all_table_rows(current_view), stage_buffer, current_view);
+    apply_stage_if_changed(rewrite_single_dollars(current_view), stage_buffer, current_view);
+    append_with_inline_parens(current_view, output);
 }
 
 }  // namespace
 
 std::string prepare_math(std::string_view markdown_content) {
-    const std::vector<CodeSegment> segments = split_code_segments(markdown_content);
+    if (!has_any_math_trigger(markdown_content)) {
+        return std::string(markdown_content);
+    }
+
     std::string output;
     output.reserve(markdown_content.size());
 
-    for (const CodeSegment& segment : segments) {
-        if (segment.is_code) {
-            output.append(segment.text);
-            continue;
-        }
-        const std::string escaped_subscripts = escape_pandoc_subscripts(segment.text);
-        const std::string with_display_blocks = rewrite_display_brackets(escaped_subscripts);
-        const std::string with_table_math = rewrite_all_table_rows(with_display_blocks);
-        const std::string with_single_dollars = rewrite_single_dollars(with_table_math);
-        output.append(rewrite_inline_parens(with_single_dollars));
+    if (markdown_content.find('`') == std::string_view::npos) {
+        append_prepared_prose(markdown_content, output);
+        return output;
     }
 
+    std::size_t prose_start = 0;
+    std::size_t cursor = 0;
+
+    while (cursor < markdown_content.size()) {
+        const std::size_t backtick_position = markdown_content.find('`', cursor);
+        if (backtick_position == std::string_view::npos) {
+            break;
+        }
+
+        if (markdown_content.substr(backtick_position).starts_with(kMathConfig.code_fence)) {
+            const std::size_t search_start = backtick_position + kMathConfig.code_fence.size();
+            const std::size_t closing_fence =
+                markdown_content.find(kMathConfig.code_fence, search_start);
+            const std::size_t segment_end =
+                closing_fence == std::string_view::npos
+                    ? markdown_content.size()
+                    : closing_fence + kMathConfig.code_fence.size();
+            append_prepared_prose(
+                markdown_content.substr(prose_start, backtick_position - prose_start), output);
+            output.append(markdown_content.substr(backtick_position, segment_end - backtick_position));
+            cursor = segment_end;
+            prose_start = segment_end;
+            continue;
+        }
+
+        const std::size_t delimiter_position =
+            markdown_content.find_first_of("`\n", backtick_position + 1);
+        if (delimiter_position != std::string_view::npos &&
+            markdown_content[delimiter_position] == '`') {
+            const std::size_t segment_end = delimiter_position + 1;
+            append_prepared_prose(
+                markdown_content.substr(prose_start, backtick_position - prose_start), output);
+            output.append(markdown_content.substr(backtick_position, segment_end - backtick_position));
+            cursor = segment_end;
+            prose_start = segment_end;
+        } else {
+            cursor = backtick_position + 1;
+        }
+    }
+
+    append_prepared_prose(markdown_content.substr(prose_start), output);
     return output;
 }
 

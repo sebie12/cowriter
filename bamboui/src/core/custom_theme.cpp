@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
-#include <sstream>
+#include <iterator>
 
 namespace cowriter::custom_theme {
 
@@ -80,16 +80,24 @@ bool is_ascii_whitespace(char character) {
            character == '\n' || character == '\f' || character == '\v';
 }
 
-std::string_view trim_whitespace(std::string_view text) {
+std::string_view trim_leading_whitespace(std::string_view text) {
     std::size_t first_non_space = 0;
     while (first_non_space < text.size() && is_ascii_whitespace(text[first_non_space])) {
         ++first_non_space;
     }
+    return text.substr(first_non_space);
+}
+
+std::string_view trim_trailing_whitespace(std::string_view text) {
     std::size_t last_non_space = text.size();
-    while (last_non_space > first_non_space && is_ascii_whitespace(text[last_non_space - 1])) {
+    while (last_non_space > 0 && is_ascii_whitespace(text[last_non_space - 1])) {
         --last_non_space;
     }
-    return text.substr(first_non_space, last_non_space - first_non_space);
+    return text.substr(0, last_non_space);
+}
+
+std::string_view trim_whitespace(std::string_view text) {
+    return trim_trailing_whitespace(trim_leading_whitespace(text));
 }
 
 std::optional<std::uint32_t> decode_hex_digit(char character) {
@@ -105,8 +113,8 @@ std::optional<std::uint32_t> decode_hex_digit(char character) {
     return std::nullopt;
 }
 
-std::optional<RgbHex> parse_hex_color(std::string_view color_text) {
-    std::string_view hex_digits = trim_whitespace(color_text);
+std::optional<RgbHex> parse_trimmed_hex_color(std::string_view trimmed_color_text) {
+    std::string_view hex_digits = trimmed_color_text;
     if (!hex_digits.empty() && hex_digits.front() == '#') {
         hex_digits.remove_prefix(1);
     }
@@ -141,8 +149,7 @@ std::optional<RgbHex> parse_hex_color(std::string_view color_text) {
     return std::nullopt;
 }
 
-std::optional<std::size_t> parse_unsigned_index(std::string_view index_text) {
-    const std::string_view trimmed_index = trim_whitespace(index_text);
+std::optional<std::size_t> parse_trimmed_unsigned_index(std::string_view trimmed_index) {
     if (trimmed_index.empty()) {
         return std::nullopt;
     }
@@ -175,6 +182,13 @@ float linearize_srgb_channel(float normalized_channel) {
         kWcagContrast.srgb_gamma_exponent);
 }
 
+float contrast_ratio_from_luminance(float first_luminance, float second_luminance) {
+    const float lighter_luminance = std::max(first_luminance, second_luminance);
+    const float darker_luminance = std::min(first_luminance, second_luminance);
+    return (lighter_luminance + kWcagContrast.contrast_offset) /
+           (darker_luminance + kWcagContrast.contrast_offset);
+}
+
 RgbHex select_ansi_or_fallback(
     const TerminalTheme& terminal_theme,
     std::size_t ansi_index,
@@ -188,7 +202,7 @@ RgbHex select_ansi_or_fallback(
 RgbHex select_readable_ansi(
     const TerminalTheme& terminal_theme,
     const std::array<std::size_t, 2>& candidate_indices,
-    RgbHex background_color,
+    float background_luminance,
     RgbHex fallback_color) {
     for (const std::size_t ansi_index : candidate_indices) {
         if (ansi_index >= terminal_theme.ansi.size()) {
@@ -196,7 +210,8 @@ RgbHex select_readable_ansi(
         }
         const auto& candidate_color = terminal_theme.ansi[ansi_index];
         if (candidate_color.has_value() &&
-            contrast_ratio(*candidate_color, background_color) >=
+            contrast_ratio_from_luminance(
+                relative_luminance(*candidate_color), background_luminance) >=
                 kWcagContrast.minimum_readable_contrast) {
             return *candidate_color;
         }
@@ -208,17 +223,26 @@ IssuePalette make_issue_palette(RgbHex ink_color, std::uint8_t alpha_percent) {
     return IssuePalette{ink_color, with_alpha(ink_color, alpha_percent)};
 }
 
-std::string to_ascii_lowercase(std::string_view text) {
-    std::string lowercase_text;
-    lowercase_text.reserve(text.size());
-    for (const char character : text) {
-        if (character >= 'A' && character <= 'Z') {
-            lowercase_text.push_back(static_cast<char>(character - 'A' + 'a'));
-        } else {
-            lowercase_text.push_back(character);
+char to_ascii_lowercase_char(char character) {
+    if (character >= 'A' && character <= 'Z') {
+        return static_cast<char>(character - 'A' + 'a');
+    }
+    return character;
+}
+
+bool compare_theme_filenames(std::string_view left_name, std::string_view right_name) {
+    const std::size_t common_length = std::min(left_name.size(), right_name.size());
+    for (std::size_t position = 0; position < common_length; ++position) {
+        const char left_lower = to_ascii_lowercase_char(left_name[position]);
+        const char right_lower = to_ascii_lowercase_char(right_name[position]);
+        if (left_lower != right_lower) {
+            return left_lower < right_lower;
         }
     }
-    return lowercase_text;
+    if (left_name.size() != right_name.size()) {
+        return left_name.size() < right_name.size();
+    }
+    return left_name < right_name;
 }
 
 PaletteBuildResult read_and_build_theme_file(const std::filesystem::path& file_path) {
@@ -228,14 +252,22 @@ PaletteBuildResult read_and_build_theme_file(const std::filesystem::path& file_p
             std::nullopt,
             "Couldn't read the theme file: " + file_path.filename().string()};
     }
-    std::ostringstream content_stream;
-    content_stream << input_stream.rdbuf();
+
+    std::string file_contents;
+    std::error_code size_error;
+    const auto reported_size = std::filesystem::file_size(file_path, size_error);
+    if (!size_error && reported_size > 0) {
+        file_contents.reserve(static_cast<std::size_t>(reported_size));
+    }
+    file_contents.assign(
+        std::istreambuf_iterator<char>(input_stream), std::istreambuf_iterator<char>());
     if (!input_stream.good() && !input_stream.eof()) {
         return PaletteBuildResult{
             std::nullopt,
             "Couldn't read the theme file: " + file_path.filename().string()};
     }
-    const ThemeParseResult parse_result = parse_ghostty_theme(content_stream.str());
+
+    const ThemeParseResult parse_result = parse_ghostty_theme(file_contents);
     if (!parse_result.ok()) {
         return PaletteBuildResult{std::nullopt, parse_result.error};
     }
@@ -257,12 +289,8 @@ float relative_luminance(RgbHex color) {
 }
 
 float contrast_ratio(RgbHex first_color, RgbHex second_color) {
-    const float first_luminance = relative_luminance(first_color);
-    const float second_luminance = relative_luminance(second_color);
-    const float lighter_luminance = std::max(first_luminance, second_luminance);
-    const float darker_luminance = std::min(first_luminance, second_luminance);
-    return (lighter_luminance + kWcagContrast.contrast_offset) /
-           (darker_luminance + kWcagContrast.contrast_offset);
+    return contrast_ratio_from_luminance(
+        relative_luminance(first_color), relative_luminance(second_color));
 }
 
 std::filesystem::path default_themes_dir() {
@@ -290,7 +318,7 @@ ThemeParseResult parse_ghostty_theme(std::string_view text) {
     while (line_start < remaining_text.size()) {
         ++line_number;
         const std::size_t newline_position = remaining_text.find('\n', line_start);
-        std::string_view raw_line =
+        const std::string_view raw_line =
             newline_position == std::string_view::npos
                 ? remaining_text.substr(line_start)
                 : remaining_text.substr(line_start, newline_position - line_start);
@@ -308,22 +336,23 @@ ThemeParseResult parse_ghostty_theme(std::string_view text) {
         }
 
         const std::string_view setting_key =
-            trim_whitespace(trimmed_line.substr(0, equals_position));
+            trim_trailing_whitespace(trimmed_line.substr(0, equals_position));
         const std::string_view setting_value =
-            trim_whitespace(trimmed_line.substr(equals_position + 1));
+            trim_leading_whitespace(trimmed_line.substr(equals_position + 1));
 
         if (setting_key == "palette") {
             const std::size_t palette_equals = setting_value.find('=');
             if (palette_equals == std::string_view::npos) {
                 return ThemeParseResult{std::nullopt, format_line_error(line_number, trimmed_line)};
             }
-            const auto palette_index =
-                parse_unsigned_index(setting_value.substr(0, palette_equals));
+            const auto palette_index = parse_trimmed_unsigned_index(
+                trim_trailing_whitespace(setting_value.substr(0, palette_equals)));
             if (!palette_index.has_value() ||
                 *palette_index > kAnsiConfig.ghostty_max_palette_index) {
                 return ThemeParseResult{std::nullopt, format_line_error(line_number, trimmed_line)};
             }
-            const auto parsed_color = parse_hex_color(setting_value.substr(palette_equals + 1));
+            const auto parsed_color = parse_trimmed_hex_color(
+                trim_leading_whitespace(setting_value.substr(palette_equals + 1)));
             if (!parsed_color.has_value()) {
                 return ThemeParseResult{std::nullopt, format_line_error(line_number, trimmed_line)};
             }
@@ -346,7 +375,7 @@ ThemeParseResult parse_ghostty_theme(std::string_view text) {
             continue;
         }
 
-        const auto parsed_color = parse_hex_color(setting_value);
+        const auto parsed_color = parse_trimmed_hex_color(setting_value);
         if (!parsed_color.has_value()) {
             return ThemeParseResult{std::nullopt, format_line_error(line_number, trimmed_line)};
         }
@@ -371,27 +400,41 @@ PaletteBuildResult derive_palette(const TerminalTheme& terminal_theme) {
 
     const RgbHex background = *terminal_theme.background;
     const RgbHex foreground = *terminal_theme.foreground;
-    const bool is_dark = relative_luminance(background) < relative_luminance(foreground);
+    const float background_luminance = relative_luminance(background);
+    const float foreground_luminance = relative_luminance(foreground);
+    const bool is_dark = background_luminance < foreground_luminance;
     const Palette base_palette = is_dark ? Palette::dark_palette() : Palette::light_palette();
 
     const RgbHex accent = select_readable_ansi(
-        terminal_theme, kAnsiConfig.accent_candidates, background, base_palette.accent);
+        terminal_theme, kAnsiConfig.accent_candidates, background_luminance, base_palette.accent);
+    const float accent_luminance = relative_luminance(accent);
     const RgbHex accent_ink =
-        contrast_ratio(accent, background) >= contrast_ratio(accent, foreground) ? background
-                                                                                 : foreground;
+        contrast_ratio_from_luminance(accent_luminance, background_luminance) >=
+                contrast_ratio_from_luminance(accent_luminance, foreground_luminance)
+            ? background
+            : foreground;
     const RgbHex danger = select_readable_ansi(
-        terminal_theme, kAnsiConfig.danger_candidates, background, base_palette.danger);
+        terminal_theme, kAnsiConfig.danger_candidates, background_luminance, base_palette.danger);
 
     const RgbHex spelling_ink = select_readable_ansi(
-        terminal_theme, kAnsiConfig.spelling_candidates, background, base_palette.spelling.ink);
+        terminal_theme,
+        kAnsiConfig.spelling_candidates,
+        background_luminance,
+        base_palette.spelling.ink);
     const RgbHex grammar_ink = select_readable_ansi(
-        terminal_theme, kAnsiConfig.grammar_candidates, background, base_palette.grammar.ink);
+        terminal_theme,
+        kAnsiConfig.grammar_candidates,
+        background_luminance,
+        base_palette.grammar.ink);
     const RgbHex claim_ink = select_readable_ansi(
-        terminal_theme, kAnsiConfig.claim_candidates, background, base_palette.claim.ink);
+        terminal_theme, kAnsiConfig.claim_candidates, background_luminance, base_palette.claim.ink);
     const RgbHex style_ink = select_ansi_or_fallback(
         terminal_theme, kAnsiConfig.style_index, base_palette.style.ink);
     const RgbHex source_ink = select_readable_ansi(
-        terminal_theme, kAnsiConfig.source_candidates, background, base_palette.source.ink);
+        terminal_theme,
+        kAnsiConfig.source_candidates,
+        background_luminance,
+        base_palette.source.ink);
 
     Palette derived_palette{
         .dark = is_dark,
@@ -418,14 +461,14 @@ PaletteBuildResult derive_palette(const TerminalTheme& terminal_theme) {
         .status_completed = select_readable_ansi(
             terminal_theme,
             kAnsiConfig.completed_candidates,
-            background,
+            background_luminance,
             base_palette.status_completed),
         .status_failed = danger,
         .status_pending = mix_rgb(background, foreground, kPaletteBlends.status_pending),
         .status_warning = select_readable_ansi(
             terminal_theme,
             kAnsiConfig.warning_candidates,
-            background,
+            background_luminance,
             base_palette.status_warning),
         .field_bg = background,
         .field_border = mix_rgb(background, foreground, kPaletteBlends.field_border),
@@ -476,12 +519,7 @@ std::vector<ThemeFileEntry> load_themes_from_dir(const std::filesystem::path& th
         theme_entries.begin(),
         theme_entries.end(),
         [](const ThemeFileEntry& left_entry, const ThemeFileEntry& right_entry) {
-            const std::string left_lower = to_ascii_lowercase(left_entry.name);
-            const std::string right_lower = to_ascii_lowercase(right_entry.name);
-            if (left_lower != right_lower) {
-                return left_lower < right_lower;
-            }
-            return left_entry.name < right_entry.name;
+            return compare_theme_filenames(left_entry.name, right_entry.name);
         });
 
     return theme_entries;
