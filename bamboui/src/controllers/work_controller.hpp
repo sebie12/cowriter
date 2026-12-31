@@ -2,11 +2,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -16,17 +18,29 @@
 
 namespace cowriter {
 
+struct WorkDraftConfig {
+    const char* block_separator = "\n\n";
+    std::size_t max_undo_history = 100;
+};
+
+inline constexpr WorkDraftConfig kWorkDraftConfig{};
+
 struct WorkDraftSnapshot {
     std::string project_id;
     std::string plain_text;
+    std::uint64_t editor_revision = 0;
     bool dirty = false;
     bool saving = false;
     bool reviewing = false;
+    bool has_reviewed = false;
     bool can_undo = false;
     bool can_redo = false;
     std::size_t word_count = 0;
     std::vector<ProofreadIssue> issues;
     std::optional<ProofreadTopic> topic;
+    std::optional<std::string> essay_file;
+    bool essay_truncated = false;
+    std::optional<IssueType> issue_filter;
     std::optional<std::string> selected_issue_id;
     std::optional<std::string> last_saved_at;
     std::optional<std::string> status_message;
@@ -35,7 +49,19 @@ struct WorkDraftSnapshot {
 
 class WorkController {
 public:
+    using SaveDraftCallback = std::function<void(
+        bool saved,
+        const nlohmann::json& saved_prosemirror_document,
+        const std::string& updated_at)>;
+    using ProofreadCallback = std::function<void(bool succeeded)>;
+
     explicit WorkController(std::shared_ptr<IApiClient> api_client);
+    ~WorkController();
+
+    WorkController(const WorkController&) = delete;
+    WorkController& operator=(const WorkController&) = delete;
+    WorkController(WorkController&&) = delete;
+    WorkController& operator=(WorkController&&) = delete;
 
     // ProseMirror JSON <-> plain text conversion helpers (unit-tested)
     static std::string extract_plain_text(const std::optional<nlohmann::json>& prosemirror_doc);
@@ -49,8 +75,10 @@ public:
     bool undo(const std::string& project_id);
     bool redo(const std::string& project_id);
     void select_issue(const std::string& project_id, std::optional<std::string> issue_id);
+    void set_issue_filter(const std::string& project_id, std::optional<IssueType> issue_filter);
     bool apply_issue_suggestion(const Project& project, const std::string& issue_id);
     void dismiss_issue(const std::string& project_id, const std::string& issue_id);
+    void clear_messages();
 
     // Backend operations (synchronous; call from worker threads or tests)
     bool save_draft(const Project& project);
@@ -60,18 +88,45 @@ public:
         const std::string& provider,
         const std::string& model);
 
+    // Asynchronous wrappers owning their worker thread lifecycle for UI views
+    void save_draft_async(const Project& project, SaveDraftCallback on_complete = {});
+    void run_proofread_async(
+        const Project& project,
+        std::int64_t connection_id,
+        std::string provider,
+        std::string model,
+        ProofreadCallback on_complete = {});
+
 private:
     struct ProjectDraftState {
         bool initialized = false;
         std::string text;
+        std::uint64_t editor_revision = 0;
         std::vector<std::string> undo_stack;
         std::vector<std::string> redo_stack;
         bool dirty = false;
+        bool has_reviewed = false;
         std::vector<ProofreadIssue> issues;
         std::optional<ProofreadTopic> topic;
+        std::optional<std::string> essay_file;
+        bool essay_truncated = false;
+        std::optional<IssueType> issue_filter;
         std::optional<std::string> selected_issue_id;
         std::optional<std::string> last_saved_at;
     };
+
+    ProjectDraftState& ensure_initialized_locked(const Project& project);
+    bool save_draft_impl(
+        const Project& project,
+        bool already_marked_saving,
+        nlohmann::json* saved_document_out,
+        std::string* updated_at_out);
+    bool run_proofread_impl(
+        const Project& project,
+        std::int64_t connection_id,
+        const std::string& provider,
+        const std::string& model,
+        bool already_marked_reviewing);
 
     std::shared_ptr<IApiClient> api_client_;
     mutable std::mutex mutex_;
@@ -80,6 +135,9 @@ private:
     bool reviewing_ = false;
     std::optional<std::string> status_message_;
     std::optional<std::string> error_message_;
+    std::mutex worker_lifecycle_mutex_;
+    std::thread save_worker_;
+    std::thread proofread_worker_;
 };
 
 }  // namespace cowriter
