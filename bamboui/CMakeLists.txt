@@ -105,6 +105,7 @@ if(COWRITER_BUILD_GUI)
         src/ui/project_modal_view.cpp
         src/ui/work_view.cpp
         src/ui/citations_view.cpp
+        src/ui/latex_view.cpp
     )
 
     target_include_directories(cowriter_bamboui
