@@ -2380,12 +2380,22 @@ bool LatexController::load_project_folder(const std::filesystem::path& folder_pa
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    const bool root_changed = !root_folder_.has_value() || *root_folder_ != canonical_root;
     root_folder_ = canonical_root;
     file_tree_ = std::move(loaded_file_tree);
     file_index_ = std::move(loaded_file_index);
     tex_files_ = std::move(discovered_tex_files);
     bib_files_ = std::move(discovered_bib_files);
     active_tex_file_ = std::move(selected_main_tex);
+    selected_relative_path_ = active_tex_file_;
+    active_image_preview_path_.reset();
+    open_error_.reset();
+    is_binary_file_ = false;
+    autosave_pending_ = false;
+    last_edit_ms_ = 0;
+    if (root_changed) {
+        file_feedback_by_path_.clear();
+    }
     hydrate_source_locked(std::move(loaded_source_text));
     bibliography_ = std::move(loaded_bibliography);
     error_message_.reset();
@@ -2394,9 +2404,13 @@ bool LatexController::load_project_folder(const std::filesystem::path& folder_pa
 
 bool LatexController::open_tex_file(const std::string& relative_path) {
     std::optional<std::filesystem::path> current_root;
+    std::optional<std::string> previous_active_file;
+    bool should_flush_previous = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         current_root = root_folder_;
+        previous_active_file = active_tex_file_;
+        should_flush_previous = autosave_pending_ && is_dirty_ && active_tex_file_.has_value();
     }
 
     if (!current_root.has_value()) {
@@ -2429,14 +2443,6 @@ bool LatexController::open_tex_file(const std::string& relative_path) {
         return false;
     }
 
-    std::string loaded_source;
-    std::string read_error;
-    if (!read_utf8_text_file(canonical_candidate, loaded_source, read_error)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        error_message_ = std::move(read_error);
-        return false;
-    }
-
     const std::filesystem::path normalized_relative =
         std::filesystem::relative(canonical_candidate, *current_root, error_code);
     const std::string active_path_string =
@@ -2444,8 +2450,51 @@ bool LatexController::open_tex_file(const std::string& relative_path) {
             ? normalized_relative.generic_string()
             : validated_relative_path.generic_string();
 
+    if (should_flush_previous && previous_active_file != active_path_string) {
+        save_active_file();
+    }
+
+    if (project_fs::is_image_file(active_path_string)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_tex_file_.reset();
+        selected_relative_path_ = active_path_string;
+        active_image_preview_path_ = canonical_candidate;
+        open_error_.reset();
+        is_binary_file_ = false;
+        autosave_pending_ = false;
+        last_edit_ms_ = 0;
+        hydrate_source_locked("");
+        error_message_.reset();
+        return true;
+    }
+
+    std::string loaded_source;
+    std::string read_error;
+    if (!read_utf8_text_file(canonical_candidate, loaded_source, read_error)) {
+        const bool binary_failure =
+            read_error.find("Binary") != std::string::npos ||
+            read_error.find("UTF-8") != std::string::npos;
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_tex_file_.reset();
+        selected_relative_path_ = active_path_string;
+        active_image_preview_path_.reset();
+        open_error_ = read_error;
+        is_binary_file_ = binary_failure;
+        autosave_pending_ = false;
+        last_edit_ms_ = 0;
+        hydrate_source_locked("");
+        error_message_ = std::move(read_error);
+        return false;
+    }
+
     std::lock_guard<std::mutex> lock(mutex_);
     active_tex_file_ = active_path_string;
+    selected_relative_path_ = active_path_string;
+    active_image_preview_path_.reset();
+    open_error_.reset();
+    is_binary_file_ = false;
+    autosave_pending_ = false;
+    last_edit_ms_ = 0;
     hydrate_source_locked(std::move(loaded_source));
     error_message_.reset();
     return true;
@@ -2483,6 +2532,10 @@ bool LatexController::save_active_file() {
 
     saved_source_text_ = content_to_save;
     is_dirty_ = (source_text_ != saved_source_text_);
+    if (!is_dirty_) {
+        autosave_pending_ = false;
+        last_edit_ms_ = 0;
+    }
     if (has_extension_case_insensitive(std::filesystem::path(*current_file), ".bib")) {
         refresh_bibliography_locked();
     }
@@ -2844,9 +2897,86 @@ bool LatexController::insert_snippet_at_end(std::string_view snippet) {
     return true;
 }
 
+std::int64_t LatexController::current_monotonic_ms() {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+}
+
 void LatexController::set_source_text(std::string updated_source) {
+    set_source_text_at(std::move(updated_source), current_monotonic_ms());
+}
+
+void LatexController::set_source_text_at(std::string updated_source, std::int64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const std::uint64_t revision_before = source_revision_;
     apply_source_update_locked(std::move(updated_source));
+    if (source_revision_ != revision_before) {
+        if (is_dirty_) {
+            autosave_pending_ = true;
+            last_edit_ms_ = now_ms;
+        } else {
+            autosave_pending_ = false;
+            last_edit_ms_ = 0;
+        }
+    }
+}
+
+bool LatexController::has_pending_autosave() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return autosave_pending_ && is_dirty_ && active_tex_file_.has_value();
+}
+
+bool LatexController::tick_autosave(std::int64_t now_ms) {
+    bool due = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (autosave_pending_ && is_dirty_ && active_tex_file_.has_value()) {
+            const std::int64_t elapsed_ms = now_ms - last_edit_ms_;
+            if (elapsed_ms >= kLatexWorkspaceConfig.autosave_delay_ms) {
+                due = true;
+            }
+        }
+    }
+    if (!due) {
+        return false;
+    }
+    return save_active_file();
+}
+
+bool LatexController::flush_autosave() {
+    bool needs_flush = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        needs_flush = autosave_pending_ && is_dirty_ && active_tex_file_.has_value();
+    }
+    if (!needs_flush) {
+        return false;
+    }
+    return save_active_file();
+}
+
+void LatexController::save_file_feedback(
+    const std::string& relative_path, SavedFileFeedback feedback) {
+    if (relative_path.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    file_feedback_by_path_[relative_path] = std::move(feedback);
+}
+
+std::optional<SavedFileFeedback> LatexController::load_file_feedback(
+    const std::string& relative_path) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto entry = file_feedback_by_path_.find(relative_path);
+    if (entry == file_feedback_by_path_.end()) {
+        return std::nullopt;
+    }
+    return entry->second;
+}
+
+bool LatexController::has_file_feedback(const std::string& relative_path) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return file_feedback_by_path_.find(relative_path) != file_feedback_by_path_.end();
 }
 
 bool LatexController::update_line(std::size_t line_number, std::string_view updated_line) {
@@ -2981,14 +3111,26 @@ std::uint64_t LatexController::line_tokenize_count() const {
 
 LatexWorkspaceSnapshot LatexController::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
+    std::int64_t remaining_ms = 0;
+    if (autosave_pending_ && is_dirty_ && active_tex_file_.has_value()) {
+        const std::int64_t elapsed_ms = current_monotonic_ms() - last_edit_ms_;
+        remaining_ms =
+            std::max<std::int64_t>(0, kLatexWorkspaceConfig.autosave_delay_ms - elapsed_ms);
+    }
     return LatexWorkspaceSnapshot{
         .root_folder = root_folder_,
         .file_tree = file_tree_,
         .tex_files = tex_files_,
         .bib_files = bib_files_,
         .active_tex_file = active_tex_file_,
+        .selected_relative_path = selected_relative_path_,
+        .active_image_preview_path = active_image_preview_path_,
+        .open_error = open_error_,
+        .is_binary_file = is_binary_file_,
         .source_text = source_text_,
         .is_dirty = is_dirty_,
+        .autosave_pending = autosave_pending_ && is_dirty_ && active_tex_file_.has_value(),
+        .autosave_remaining_ms = remaining_ms,
         .sections = sections_,
         .bibliography = bibliography_,
         .is_compiling = is_compiling_,

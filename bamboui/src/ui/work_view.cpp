@@ -2,7 +2,6 @@
 
 #include <bamboo/components/button/ButtonApi.hpp>
 #include <bamboo/components/multilineinput/MultiLineInputApi.hpp>
-#include <bamboo/components/resize/ResizeApi.hpp>
 
 #include <algorithm>
 #include <array>
@@ -13,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "core/project_fs.hpp"
 #include "core/providers.hpp"
 #include "core/text_utils.hpp"
 #include "ui/latex_view.hpp"
@@ -31,20 +31,12 @@ struct WorkLayoutConfig {
     float toolbar_padding_y = 8.0f;
     float pane_gap = 8.0f;
     float feedback_header_padding_x = 16.0f;
+    float feedback_pane_width = 320.0f;
     float feedback_stacked_min_height = 220.0f;
     float feedback_card_accent_width = 3.0f;
     float poll_interval_seconds = 0.05f;
     std::size_t max_quote_preview_chars = 160;
     std::size_t max_passage_preview_chars = 280;
-};
-
-struct WorkSplitConfig {
-    const char* split_key = "cowriter_work_editor_feedback_split";
-    float default_editor_ratio = 0.72f;
-    float min_editor_width = 360.0f;
-    float min_feedback_width = 300.0f;
-    float handle_thickness = 6.0f;
-    float line_thickness = 1.0f;
 };
 
 struct WorkEditorConfig {
@@ -58,7 +50,6 @@ struct WorkEditorConfig {
 };
 
 inline constexpr WorkLayoutConfig kWorkLayoutConfig{};
-inline constexpr WorkSplitConfig kWorkSplitConfig{};
 inline constexpr WorkEditorConfig kWorkEditorConfig{};
 
 constexpr std::array<IssueType, 5> kAllIssueTypes = {
@@ -353,36 +344,6 @@ bamboo::Element build_toolbar_button(
     return button_element;
 }
 
-bamboo::Element build_segmented_mode_tab(
-    const std::string& label,
-    const Palette& palette,
-    bool active) {
-    using namespace bamboo;
-    Element tab = div()
-                      .flex()
-                      .items_center()
-                      .justify_center()
-                      .h(px(24.0f))
-                      .px(10.0f)
-                      .rounded(metrics::kRadiusSm)
-                      .cursor(Cursor::Hand)
-                      .shrink(0.0f);
-    if (active) {
-        tab.bg(to_bamboo_color(palette.elevated))
-            .border(1.0f, to_bamboo_color(palette.border_soft));
-    } else {
-        Style hover_style = tab.style();
-        hover_style.bg = to_bamboo_color(palette.hover);
-        tab.hover_style(hover_style);
-    }
-    tab.child(ui_label(
-        label,
-        11.5f,
-        to_bamboo_color(active ? palette.text : palette.text_2),
-        active ? FontWeight::SemiBold : FontWeight::Medium));
-    return tab;
-}
-
 bamboo::Element build_pill_action_button(
     const std::string& label,
     const Palette& palette,
@@ -525,10 +486,15 @@ bamboo::Element build_off_topic_banner(
 
 bamboo::Element build_issue_card(
     bamboo::Ui& ui,
+    AppState& app_state,
     const std::shared_ptr<WorkController>& work_controller,
+    const std::shared_ptr<DocumentController>& document_controller,
+    const std::shared_ptr<CitationsController>& citations_controller,
+    const std::shared_ptr<LatexController>& latex_controller,
     const Project& active_project,
     const ProofreadIssue& issue,
     bool is_selected,
+    bool is_latex_project,
     const Palette& palette) {
     using namespace bamboo;
 
@@ -669,8 +635,81 @@ bamboo::Element build_issue_card(
         card_body.child(suggestion_box);
     }
 
-    // Action buttons: Apply + Dismiss (matching desktop/ height 24px, radius 6px).
-    Element actions_row = div().flex().items_center().justify_end().gap(6.0f).full_width();
+    // Action buttons: Open source, Cite / Cite as [n], Apply, Dismiss
+    // (matching desktop/ height 24px, radius 6px).
+    Element actions_row =
+        div().flex().items_center().justify_end().wrap().gap(6.0f).full_width();
+    if (issue.source.has_value()) {
+        const IssueSource& source_info = *issue.source;
+        const std::int64_t source_document_id = source_info.document_id;
+        Element open_source_button =
+            build_toolbar_button("Open source", palette, false, false, false, 24.0f, 6.0f, 11.5f);
+        open_source_button.on_click([&state = app_state,
+                                     document_controller,
+                                     project_id = active_project.id,
+                                     source_document_id,
+                                     &ui]() {
+            if (document_controller != nullptr) {
+                document_controller->select_document(project_id, source_document_id);
+            }
+            {
+                std::lock_guard<std::mutex> lock(state.mu);
+                state.active_tab = WorkspaceTab::Documents;
+            }
+            ui.request_repaint();
+        });
+        actions_row.child(open_source_button);
+
+        if (source_info.verdict == Verdict::Supports && source_info.number.has_value()) {
+            const std::int64_t citation_number = *source_info.number;
+            const std::string cite_label =
+                is_latex_project ? "Cite" : ("Cite as [" + std::to_string(citation_number) + "]");
+            Element cite_button =
+                build_toolbar_button(cite_label, palette, true, false, false, 24.0f, 6.0f, 11.5f);
+            cite_button.on_click([work_controller,
+                                  citations_controller,
+                                  latex_controller,
+                                  active_project,
+                                  is_latex_project,
+                                  citation_number,
+                                  issue,
+                                  &ui]() {
+                if (is_latex_project) {
+                    if (latex_controller != nullptr) {
+                        const std::string fallback_key =
+                            "ref" + std::to_string(citation_number);
+                        latex_controller->insert_cite_key(fallback_key);
+                    }
+                } else {
+                    const std::string marker = " [" + std::to_string(citation_number) + "]";
+                    if (work_controller != nullptr && issue.suggestion.has_value()) {
+                        work_controller->apply_issue_suggestion(active_project, issue.id);
+                    } else if (work_controller != nullptr && !issue.quote.empty()) {
+                        const WorkDraftSnapshot current_draft =
+                            work_controller->snapshot(active_project);
+                        const std::size_t match_pos = current_draft.plain_text.find(issue.quote);
+                        if (match_pos != std::string::npos) {
+                            std::string updated_text = current_draft.plain_text;
+                            updated_text.insert(match_pos + issue.quote.size(), marker);
+                            work_controller->set_draft_text(active_project, std::move(updated_text));
+                        }
+                    }
+                    if (citations_controller != nullptr && issue.source.has_value()) {
+                        NewCitationInput citation_input;
+                        citation_input.document_id = issue.source->document_id;
+                        citation_input.claim = issue.quote;
+                        citation_input.passage = issue.source->passage;
+                        citation_input.page = issue.source->page;
+                        citations_controller->create_async(
+                            active_project.id, std::move(citation_input), issue.id);
+                    }
+                }
+                ui.request_repaint();
+            });
+            actions_row.child(cite_button);
+        }
+    }
+
     if (issue.suggestion.has_value()) {
         Element apply_button =
             build_toolbar_button("Apply", palette, true, false, false, 24.0f, 6.0f, 11.5f);
@@ -796,22 +835,24 @@ bamboo::Element build_feedback_pane(
     bamboo::Ui& ui,
     AppState& app_state,
     const std::shared_ptr<WorkController>& work_controller,
+    const std::shared_ptr<DocumentController>& document_controller,
     const std::shared_ptr<CitationsController>& citations_controller,
+    const std::shared_ptr<LatexController>& latex_controller,
     const CitationsSnapshot& citations_snapshot,
     const Project& active_project,
     const WorkDraftSnapshot& work_snapshot,
     const std::optional<SelectedModelTarget>& selected_model,
     const Palette& palette,
-    bool side_by_side) {
+    bool side_by_side,
+    bool is_latex_project,
+    bool has_editor) {
     using namespace bamboo;
 
     Element pane = div()
                        .flex_col()
-                       .grow(1.0f)
-                       .basis(px(0.0f))
                        .bg(to_bamboo_color(palette.sidebar));
     if (side_by_side) {
-        pane.h(pct(100.0f));
+        pane.w(px(kWorkLayoutConfig.feedback_pane_width)).shrink(0.0f).h(pct(100.0f));
     } else {
         pane.full_width().min_h(px(kWorkLayoutConfig.feedback_stacked_min_height));
     }
@@ -845,9 +886,11 @@ bamboo::Element build_feedback_pane(
                              .pb(10.0f)
                              .shrink(0.0f);
 
+    const bool has_reviewable_text =
+        is_latex_project ? has_editor : (work_snapshot.word_count > 0);
     const bool can_check_sources =
         selected_model.has_value() && citations_controller != nullptr &&
-        !citations_snapshot.checking_sources && work_snapshot.word_count > 0;
+        !citations_snapshot.checking_sources && has_reviewable_text;
     Element check_sources_button = build_pill_action_button(
         citations_snapshot.checking_sources ? "Checking\xE2\x80\xA6" : "Check sources",
         palette,
@@ -855,17 +898,21 @@ bamboo::Element build_feedback_pane(
         !can_check_sources,
         icons::kCite);
     if (can_check_sources) {
+        const std::string text_to_check =
+            (is_latex_project && latex_controller != nullptr)
+                ? latex_controller->snapshot().source_text
+                : work_snapshot.plain_text;
         check_sources_button.on_click([citations_controller,
                                        project_id = active_project.id,
                                        model_target = *selected_model,
-                                       draft_text = work_snapshot.plain_text,
+                                       text_to_check,
                                        &ui]() {
             ProofreadRequest request;
             request.project_id = project_id;
             request.connection_id = model_target.connection_id;
             request.provider = model_target.provider_id;
             request.model = model_target.model_id;
-            request.text = draft_text;
+            request.text = text_to_check;
             arm_work_poll(ui);
             citations_controller->corroborate_async(std::move(request));
             ui.request_repaint();
@@ -874,9 +921,13 @@ bamboo::Element build_feedback_pane(
     action_row.child(check_sources_button);
 
     const bool can_review =
-        selected_model.has_value() && !work_snapshot.reviewing && work_snapshot.word_count > 0;
+        selected_model.has_value() && !work_snapshot.reviewing && has_reviewable_text;
+    const std::string review_button_label =
+        work_snapshot.reviewing
+            ? "Reviewing\xE2\x80\xA6"
+            : (is_latex_project ? "Review document" : "Review draft");
     Element review_button = build_pill_action_button(
-        work_snapshot.reviewing ? "Reviewing\xE2\x80\xA6" : "Review draft",
+        review_button_label,
         palette,
         true,
         !can_review);
@@ -1085,7 +1136,9 @@ bamboo::Element build_feedback_pane(
                                   .py(24.0f)
                                   .shrink(0.0f);
         empty_guide.child(
-            text("Select Review draft to proofread your writing, or Check sources to find the claims your sources back up.")
+            text(is_latex_project
+                     ? "Select Review document to proofread your writing, or Check sources to find the claims your sources back up."
+                     : "Select Review draft to proofread your writing, or Check sources to find the claims your sources back up.")
                 .text_size(12.0f)
                 .leading(1.5f)
                 .text_color(to_bamboo_color(palette.text_3))
@@ -1144,7 +1197,17 @@ bamboo::Element build_feedback_pane(
                 work_snapshot.selected_issue_id.has_value() &&
                 *work_snapshot.selected_issue_id == issue.id;
             body.child(build_issue_card(
-                ui, work_controller, active_project, issue, is_selected, palette));
+                ui,
+                app_state,
+                work_controller,
+                document_controller,
+                citations_controller,
+                latex_controller,
+                active_project,
+                issue,
+                is_selected,
+                is_latex_project,
+                palette));
             ++rendered_count;
         }
         if (rendered_count == 0) {
@@ -1638,6 +1701,18 @@ bamboo::Element build_editor_pane(
 
 WorkView::WorkView(AppState& app_state) : app_state_(app_state) {}
 
+bool WorkView::resolve_is_latex_project(const Project& project) {
+    const std::string project_path = project.path.value_or("");
+    if (cached_project_id_ == project.id && cached_project_path_ == project_path) {
+        return cached_is_latex_project_;
+    }
+    cached_project_id_ = project.id;
+    cached_project_path_ = project_path;
+    cached_is_latex_project_ =
+        !project_path.empty() && project_fs::is_latex_project(project_path);
+    return cached_is_latex_project_;
+}
+
 bamboo::Element WorkView::render(bamboo::Ui& ui) {
     using namespace bamboo;
 
@@ -1646,14 +1721,18 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     std::optional<Project> active_project;
     std::optional<SelectedModelTarget> selected_model;
     std::shared_ptr<WorkController> work_controller;
+    std::shared_ptr<DocumentController> document_controller;
     std::shared_ptr<CitationsController> citations_controller;
+    std::shared_ptr<LatexController> latex_controller;
 
     {
         std::lock_guard<std::mutex> lock(app_state_.mu);
         palette = app_state_.palette();
         sidebar_collapsed = app_state_.sidebar_collapsed;
         work_controller = app_state_.work_controller;
+        document_controller = app_state_.document_controller;
         citations_controller = app_state_.citations_controller;
+        latex_controller = app_state_.latex_controller;
         if (const Project* project_pointer = app_state_.selected_project_locked()) {
             active_project = *project_pointer;
         }
@@ -1661,59 +1740,6 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     }
 
     Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.sidebar));
-
-    constexpr const char* kWorkEditorModeKey = "cowriter.work.editor_mode";
-    const std::string active_mode = ui.state().get_string(kWorkEditorModeKey, "draft");
-    const bool latex_mode_active = (active_mode == "latex");
-
-    // Compact segmented Draft / LaTeX mode switcher matching desktop/ pill toggle styling.
-    Element mode_bar = div()
-                           .flex()
-                           .items_center()
-                           .justify_between()
-                           .full_width()
-                           .px(12.0f)
-                           .py(6.0f)
-                           .shrink(0.0f)
-                           .bg(to_bamboo_color(palette.sidebar));
-
-    Element mode_toggle = div()
-                              .flex()
-                              .items_center()
-                              .gap(2.0f)
-                              .p(2.0f)
-                              .rounded(metrics::kRadiusMd)
-                              .border(1.0f, to_bamboo_color(palette.border_soft))
-                              .bg(to_bamboo_color(palette.sidebar))
-                              .shrink(0.0f);
-
-    Element draft_mode_tab = build_segmented_mode_tab("Draft", palette, !latex_mode_active);
-    draft_mode_tab.on_click([&ui]() {
-        ui.state().set_string("cowriter.work.editor_mode", "draft");
-        ui.request_repaint();
-    });
-    Element latex_mode_tab = build_segmented_mode_tab("LaTeX", palette, latex_mode_active);
-    latex_mode_tab.on_click([&ui]() {
-        ui.state().set_string("cowriter.work.editor_mode", "latex");
-        ui.request_repaint();
-    });
-    mode_toggle.child(draft_mode_tab);
-    mode_toggle.child(latex_mode_tab);
-    mode_bar.child(mode_toggle);
-
-    if (active_project.has_value()) {
-        mode_bar.child(ui_label(
-            latex_mode_active ? "Manuscript" : "Draft editor",
-            11.0f,
-            to_bamboo_color(palette.text_3)));
-    }
-    root.child(mode_bar);
-
-    if (latex_mode_active) {
-        LatexView latex_view(app_state_);
-        root.child(latex_view.render(ui));
-        return root;
-    }
 
     if (!active_project.has_value() || !work_controller) {
         Element empty_card = div()
@@ -1747,11 +1773,40 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
         return root;
     }
 
+    const bool is_latex_project = resolve_is_latex_project(*active_project);
+
     work_controller->load_project_draft_if_needed(*active_project);
     WorkDraftSnapshot work_snapshot = work_controller->snapshot(*active_project);
 
+    bool latex_has_editor = false;
+    if (is_latex_project && latex_controller != nullptr) {
+        const LatexWorkspaceSnapshot latex_snapshot = latex_controller->snapshot();
+        latex_has_editor = latex_snapshot.active_tex_file.has_value();
+
+        // Maintain per-file SavedFileFeedback map keyed by relative_path.
+        constexpr const char* kLastLatexFeedbackFileKey = "cowriter.work.last_latex_feedback_file";
+        const std::string last_file = ui.state().get_string(kLastLatexFeedbackFileKey, "");
+        const std::string current_file = latex_snapshot.selected_relative_path.value_or("");
+        if (current_file != last_file) {
+            if (!last_file.empty()) {
+                SavedFileFeedback saved_feedback;
+                saved_feedback.issues = work_snapshot.issues;
+                saved_feedback.has_reviewed = work_snapshot.has_reviewed;
+                saved_feedback.error_message = work_snapshot.error_message;
+                saved_feedback.topic = work_snapshot.topic;
+                saved_feedback.essay_file = work_snapshot.essay_file;
+                saved_feedback.essay_truncated = work_snapshot.essay_truncated;
+                saved_feedback.issue_filter = work_snapshot.issue_filter;
+                saved_feedback.selected_issue_id = work_snapshot.selected_issue_id;
+                latex_controller->save_file_feedback(last_file, std::move(saved_feedback));
+            }
+            ui.state().set_string(kLastLatexFeedbackFileKey, current_file);
+        }
+    }
+
     // Trigger 800 ms auto-save debounce or schedule wakeup for remaining delay.
-    if (work_snapshot.autosave_pending && work_snapshot.dirty && !work_snapshot.saving) {
+    if (!is_latex_project && work_snapshot.autosave_pending && work_snapshot.dirty &&
+        !work_snapshot.saving) {
         const std::int64_t now_ms = WorkController::current_monotonic_ms();
         const bool started_autosave = work_controller->tick_autosave_async(
             *active_project,
@@ -1828,9 +1883,38 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
         root.child(div().full_width().px(8.0f).pb(6.0f).shrink(0.0f).child(status_banner));
     }
 
-    // ── Responsive Editor card + Feedback sidebar split ─────────────────────
+    // ── Responsive Editor card + fixed 320px Feedback sidebar ───────────────
     const float available_width = compute_available_content_width(ui, sidebar_collapsed);
     const bool side_by_side = available_width >= kWorkLayoutConfig.side_by_side_min_width;
+    const bool has_editor = is_latex_project ? latex_has_editor : true;
+
+    auto render_primary_editor = [&](bool wide_layout) -> Element {
+        if (is_latex_project) {
+            LatexView latex_view(app_state_);
+            Element latex_container = div()
+                                          .flex_col()
+                                          .grow(1.0f)
+                                          .basis(px(0.0f))
+                                          .min_w(px(0.0f))
+                                          .min_h(px(0.0f));
+            if (wide_layout) {
+                latex_container.h(pct(100.0f));
+            } else {
+                latex_container.full_width().min_h(px(kWorkEditorConfig.min_height_stacked));
+            }
+            latex_container.child(latex_view.render(ui));
+            return latex_container;
+        }
+        return build_editor_pane(
+            ui,
+            app_state_,
+            work_controller,
+            *active_project,
+            work_snapshot,
+            selected_model,
+            palette,
+            wide_layout);
+    };
 
     if (side_by_side) {
         Element split_row = div()
@@ -1840,33 +1924,23 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
                                 .full_width()
                                 .pl(kWorkLayoutConfig.pane_gap)
                                 .pb(kWorkLayoutConfig.pane_gap);
-        split_row.child(build_editor_pane(
-            ui, app_state_, work_controller, *active_project, work_snapshot, selected_model, palette, true));
-
-        resize::ResizeProps splitter_props;
-        splitter_props.axis = resize::ResizeAxis::Horizontal;
-        splitter_props.handle = resize::ResizeHandle::Hairline;
-        splitter_props.thickness = kWorkSplitConfig.handle_thickness;
-        splitter_props.line_thickness = kWorkSplitConfig.line_thickness;
-        splitter_props.line_color = "transparent";
-        splitter_props.ratio = kWorkSplitConfig.default_editor_ratio;
-        splitter_props.min_a = kWorkSplitConfig.min_editor_width;
-        splitter_props.min_b = kWorkSplitConfig.min_feedback_width;
-        splitter_props.radius = 0.0f;
-        splitter_props.key = kWorkSplitConfig.split_key;
-        split_row.child(resize::build(splitter_props, ui));
+        split_row.child(render_primary_editor(true));
 
         split_row.child(build_feedback_pane(
             ui,
             app_state_,
             work_controller,
+            document_controller,
             citations_controller,
+            latex_controller,
             citations_snapshot,
             *active_project,
             work_snapshot,
             selected_model,
             palette,
-            true));
+            true,
+            is_latex_project,
+            has_editor));
         root.child(split_row);
     } else {
         Element stacked_column = div()
@@ -1877,19 +1951,22 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
                                      .px(kWorkLayoutConfig.pane_gap)
                                      .pb(kWorkLayoutConfig.pane_gap)
                                      .gap(kWorkLayoutConfig.pane_gap);
-        stacked_column.child(build_editor_pane(
-            ui, app_state_, work_controller, *active_project, work_snapshot, selected_model, palette, false));
+        stacked_column.child(render_primary_editor(false));
         stacked_column.child(build_feedback_pane(
             ui,
             app_state_,
             work_controller,
+            document_controller,
             citations_controller,
+            latex_controller,
             citations_snapshot,
             *active_project,
             work_snapshot,
             selected_model,
             palette,
-            false));
+            false,
+            is_latex_project,
+            has_editor));
         root.child(stacked_column);
     }
 

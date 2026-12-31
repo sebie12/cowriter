@@ -270,6 +270,28 @@ bamboo::Element LatexView::render(bamboo::Ui& ui) {
     }
 
     const LatexWorkspaceSnapshot workspace_snapshot = latex_controller->snapshot();
+    if (workspace_snapshot.autosave_pending) {
+        const bool saved_now = latex_controller->tick_autosave();
+        if (saved_now) {
+            ui.request_repaint();
+        } else {
+            constexpr const char* kLatexAutosaveArmedKey = "cowriter.latex.autosave_poll_armed";
+            if (!ui.state().get_bool(kLatexAutosaveArmedKey, false)) {
+                const float delay_seconds = std::clamp(
+                    static_cast<float>(workspace_snapshot.autosave_remaining_ms) / 1000.0f,
+                    0.05f,
+                    0.85f);
+                ui.state().set_bool(kLatexAutosaveArmedKey, true);
+                const std::uint64_t timer_id = ui.schedule_after(delay_seconds, [&ui]() {
+                    ui.state().set_bool("cowriter.latex.autosave_poll_armed", false);
+                    ui.request_repaint();
+                });
+                if (timer_id == 0) {
+                    ui.state().set_bool(kLatexAutosaveArmedKey, false);
+                }
+            }
+        }
+    }
     const std::size_t line_count = latex_controller->line_count();
     const std::uint64_t source_revision = latex_controller->source_revision();
 
@@ -653,23 +675,15 @@ bamboo::Element LatexView::render_tree_nodes(
         }
 
         const std::string relative_path = node.relative_path;
-        file_row.on_click([&ui, latex_controller, relative_path, is_editable]() {
-            if (!is_editable) {
-                ui.state().set_string(
-                    kLatexLayoutConfig.diagnostics_notice_key,
-                    "Cannot open binary/non-editable file: " + relative_path);
-                ui.request_repaint();
-                return;
-            }
-            if (latex_controller->open_tex_file(relative_path)) {
-                ui.state().set_string(
-                    kLatexLayoutConfig.editor_reload_epoch_key,
-                    std::to_string(latex_controller->source_revision()));
-                ui.state().set_string(
-                    kLatexLayoutConfig.diagnostics_notice_key,
-                    "Opened " + relative_path);
-                ui.request_repaint();
-            }
+        file_row.on_click([&ui, latex_controller, relative_path]() {
+            const bool opened = latex_controller->open_tex_file(relative_path);
+            ui.state().set_string(
+                kLatexLayoutConfig.editor_reload_epoch_key,
+                std::to_string(latex_controller->source_revision()));
+            ui.state().set_string(
+                kLatexLayoutConfig.diagnostics_notice_key,
+                opened ? ("Opened " + relative_path) : ("Cannot open " + relative_path));
+            ui.request_repaint();
         });
         container.child(file_row);
     }
@@ -805,25 +819,17 @@ bamboo::Element LatexView::render_sidebar_pane(
                 result_row.child(path_label);
 
                 const std::string target_path = match_entry.relative_path;
-                result_row.on_click([&ui, latex_controller, target_path, is_editable]() {
-                    if (!is_editable) {
-                        ui.state().set_string(
-                            kLatexLayoutConfig.diagnostics_notice_key,
-                            "Cannot open binary/non-editable file: " + target_path);
-                        ui.request_repaint();
-                        return;
-                    }
-                    if (latex_controller->open_tex_file(target_path)) {
-                        ui.state().set_string(
-                            kLatexLayoutConfig.editor_reload_epoch_key,
-                            std::to_string(latex_controller->source_revision()));
-                        ui.state().set_string(
-                            kLatexLayoutConfig.quick_open_query_key, "");
-                        ui.state().set_string(
-                            kLatexLayoutConfig.diagnostics_notice_key,
-                            "Opened " + target_path);
-                        ui.request_repaint();
-                    }
+                result_row.on_click([&ui, latex_controller, target_path]() {
+                    const bool opened = latex_controller->open_tex_file(target_path);
+                    ui.state().set_string(
+                        kLatexLayoutConfig.editor_reload_epoch_key,
+                        std::to_string(latex_controller->source_revision()));
+                    ui.state().set_string(
+                        kLatexLayoutConfig.quick_open_query_key, "");
+                    ui.state().set_string(
+                        kLatexLayoutConfig.diagnostics_notice_key,
+                        opened ? ("Opened " + target_path) : ("Cannot open " + target_path));
+                    ui.request_repaint();
                 });
                 quick_open_section.child(result_row);
             }
@@ -1318,10 +1324,94 @@ bamboo::Element LatexView::render_editor_pane(
                               .bg(to_bamboo_color(palette.sidebar));
 
     if (!workspace_snapshot.active_tex_file.has_value()) {
-        editor_pane.child(render_empty_state(
-            "No .tex file selected",
-            "Choose a .tex file from the sidebar or add one to your project folder.",
-            palette));
+        if (workspace_snapshot.active_image_preview_path.has_value()) {
+            const std::string relative_path =
+                workspace_snapshot.selected_relative_path.value_or("");
+            const std::string image_file_path =
+                workspace_snapshot.active_image_preview_path->string();
+            Element preview_card = div()
+                                       .flex_col()
+                                       .items_center()
+                                       .justify_center()
+                                       .grow(1.0f)
+                                       .basis(px(0.0f))
+                                       .full_width()
+                                       .p(24.0f)
+                                       .gap(12.0f)
+                                       .rounded(metrics::kRadiusPane)
+                                       .border(1.0f, to_bamboo_color(palette.border_soft))
+                                       .bg(to_bamboo_color(palette.bg));
+            Element image_element = div()
+                                        .grow(1.0f)
+                                        .basis(px(0.0f))
+                                        .max_w(pct(100.0f))
+                                        .max_h(pct(100.0f))
+                                        .full_width()
+                                        .rounded(8.0f)
+                                        .image_path(image_file_path)
+                                        .image_key(image_file_path)
+                                        .image_fit(ImageFit::Contain);
+            preview_card.child(image_element);
+            Element path_caption = ui_label(
+                relative_path,
+                12.0f,
+                to_bamboo_color(palette.text_3),
+                FontWeight::Regular);
+            path_caption.font_family("monospace");
+            path_caption.shrink(0.0f);
+            preview_card.child(path_caption);
+            editor_pane.child(preview_card);
+            return editor_pane;
+        }
+
+        if (workspace_snapshot.open_error.has_value()) {
+            const std::string relative_path =
+                workspace_snapshot.selected_relative_path.value_or("");
+            const bool is_binary = workspace_snapshot.is_binary_file;
+            Element error_card = div()
+                                     .flex_col()
+                                     .items_center()
+                                     .justify_center()
+                                     .grow(1.0f)
+                                     .basis(px(0.0f))
+                                     .full_width()
+                                     .px(24.0f)
+                                     .gap(8.0f)
+                                     .rounded(metrics::kRadiusPane)
+                                     .border(1.0f, to_bamboo_color(palette.border_soft))
+                                     .bg(to_bamboo_color(palette.bg));
+            Element path_heading = ui_label(
+                relative_path,
+                13.0f,
+                to_bamboo_color(palette.text),
+                FontWeight::SemiBold);
+            path_heading.font_family("monospace");
+            error_card.child(path_heading);
+            error_card.child(
+                text(*workspace_snapshot.open_error)
+                    .text_size(12.5f)
+                    .text_color(to_bamboo_color(is_binary ? palette.text_3 : palette.danger))
+                    .text_align(TextAlign::Center)
+                    .text_wrap(TextWrap::Wrap));
+            editor_pane.child(error_card);
+            return editor_pane;
+        }
+
+        editor_pane.child(
+            div()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .grow(1.0f)
+                .basis(px(0.0f))
+                .full_width()
+                .rounded(metrics::kRadiusPane)
+                .border(1.0f, to_bamboo_color(palette.border_soft))
+                .bg(to_bamboo_color(palette.bg))
+                .child(text("Select a file from the Manuscript sidebar to edit.")
+                           .text_size(13.0f)
+                           .text_color(to_bamboo_color(palette.text_3))
+                           .text_align(TextAlign::Center)));
         return editor_pane;
     }
 
