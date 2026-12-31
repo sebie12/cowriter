@@ -17,11 +17,12 @@ public:
 
 private:
     bamboo::Element render_empty_project_state(const Palette& palette) const;
-    bamboo::Element render_header_bar(
+    bamboo::Element render_toolbar(
         bamboo::Ui& ui,
         const std::shared_ptr<CitationsController>& controller,
         const CitationsSnapshot& view_snapshot,
         const std::string& project_id,
+        bool has_project_folder,
         const Palette& palette) const;
     bamboo::Element render_notifications(
         bamboo::Ui& ui,

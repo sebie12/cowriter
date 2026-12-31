@@ -7,11 +7,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
-#include <cstdio>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "core/sources.hpp"
 #include "core/text_utils.hpp"
@@ -24,25 +25,30 @@ namespace {
 struct DocumentsLayoutConfig {
     float split_min_width = 860.0f;
     float default_window_width = 1280.0f;
-    float split_default_ratio = 0.48f;
-    float split_min_list_width = 300.0f;
-    float split_min_preview_width = 320.0f;
-    float split_handle_thickness = 6.0f;
+    float split_default_ratio = 0.52f;
+    float split_min_list_width = 280.0f;
+    float split_min_preview_width = 340.0f;
+    float split_handle_thickness = 10.0f;
     float split_line_thickness = 1.0f;
-    float header_padding_x = 20.0f;
-    float header_padding_y = 14.0f;
-    float toolbar_padding_x = 20.0f;
-    float toolbar_padding_y = 10.0f;
-    float pane_padding = 16.0f;
-    float card_padding = 12.0f;
+    float workspace_padding_x = 24.0f;
+    float workspace_padding_top = 18.0f;
+    float workspace_padding_bottom = 16.0f;
+    float workspace_gap = 12.0f;
+    float filter_input_width = 240.0f;
+    float filter_input_height = 28.0f;
     float action_button_height = 30.0f;
     float compact_button_height = 26.0f;
-    float input_height = 32.0f;
-    float stacked_list_max_height = 280.0f;
+    float icon_button_size = 28.0f;
+    float stacked_list_max_height = 260.0f;
     float background_poll_interval_seconds = 0.05f;
     float indexing_poll_interval_seconds = 2.0f;
+    int max_upload_megabytes = 50;
+    const char* ocr_model_id = "hf.co/PaddlePaddle/PaddleOCR-VL-1.5-GGUF";
     const char* split_key = "cowriter_documents_split";
     const char* detail_tab_state_key = "cowriter.documents.detail_tab";
+    const char* status_filter_state_key = "cowriter.documents.status_filter";
+    const char* confirm_delete_state_key = "cowriter.documents.confirm_delete_id";
+    const char* sort_menu_open_state_key = "cowriter.documents.sort_menu_open";
     const char* background_poll_state_key = "cowriter.documents.background_poll_armed";
     const char* indexing_poll_state_key = "cowriter.documents.indexing_poll_armed";
 };
@@ -51,10 +57,204 @@ constexpr DocumentsLayoutConfig kDocumentsLayoutConfig{};
 
 std::atomic<std::uint64_t> g_last_painted_documents_revision{0};
 
-bool is_blank_text(std::string_view text) {
-    return std::all_of(text.begin(), text.end(), [](unsigned char character) {
-        return std::isspace(character) != 0;
-    });
+enum class StatusFilterChoice {
+    All,
+    Reading,
+    Failed,
+    Flattened,
+};
+
+struct DocumentCounts {
+    std::size_t total = 0;
+    std::size_t ready = 0;
+    std::size_t reading = 0;
+    std::size_t failed = 0;
+    std::size_t flattened = 0;
+};
+
+DocumentCounts compute_document_counts(const std::vector<ProjectDocument>& documents) {
+    DocumentCounts counts;
+    counts.total = documents.size();
+    for (const auto& document : documents) {
+        if (document.index_status == DocumentIndexStatus::Ready) {
+            ++counts.ready;
+            if (sources::is_flattened(document)) {
+                ++counts.flattened;
+            }
+        } else if (sources::is_indexing(document)) {
+            ++counts.reading;
+        } else if (document.index_status == DocumentIndexStatus::Failed) {
+            ++counts.failed;
+        }
+    }
+    return counts;
+}
+
+std::string build_summary_lead(const DocumentCounts& counts) {
+    if (counts.total == 0) {
+        return "Sources";
+    }
+    const std::string noun = counts.total == 1 ? "source" : "sources";
+    if (counts.ready == counts.total) {
+        return std::to_string(counts.total) + " " + noun + ", all ready";
+    }
+    return std::to_string(counts.ready) + " of " + std::to_string(counts.total) + " " + noun +
+           " ready";
+}
+
+StatusFilterChoice parse_status_filter(const std::string& raw_value) {
+    if (raw_value == "reading") {
+        return StatusFilterChoice::Reading;
+    }
+    if (raw_value == "failed") {
+        return StatusFilterChoice::Failed;
+    }
+    if (raw_value == "flattened") {
+        return StatusFilterChoice::Flattened;
+    }
+    return StatusFilterChoice::All;
+}
+
+const char* status_filter_key(StatusFilterChoice filter) {
+    switch (filter) {
+        case StatusFilterChoice::Reading: return "reading";
+        case StatusFilterChoice::Failed: return "failed";
+        case StatusFilterChoice::Flattened: return "flattened";
+        case StatusFilterChoice::All: return "all";
+    }
+    return "all";
+}
+
+bool document_matches_status_filter(const ProjectDocument& document, StatusFilterChoice filter) {
+    switch (filter) {
+        case StatusFilterChoice::All: return true;
+        case StatusFilterChoice::Reading: return sources::is_indexing(document);
+        case StatusFilterChoice::Failed:
+            return document.index_status == DocumentIndexStatus::Failed;
+        case StatusFilterChoice::Flattened: return sources::is_flattened(document);
+    }
+    return true;
+}
+
+const char* sort_order_label(sources::SortOrder sort_order) {
+    switch (sort_order) {
+        case sources::SortOrder::NewestFirst: return "Newest first";
+        case sources::SortOrder::NameAsc: return "Title";
+        case sources::SortOrder::Status: return "Status";
+    }
+    return "Newest first";
+}
+
+std::string format_language_name(std::string_view code) {
+    if (code == "en") return "English";
+    if (code == "pt") return "Portuguese";
+    if (code == "es") return "Spanish";
+    return std::string(code);
+}
+
+std::optional<std::string> extraction_method_label(const ProjectDocument& document) {
+    if (!document.extraction.has_value()) {
+        return std::nullopt;
+    }
+    const std::string& method = *document.extraction;
+    if (method == "layout-ocr") {
+        return "Text layer, with tables, formulas and scans read by the OCR model";
+    }
+    if (method == "layout") {
+        return "Text layer with page layout; the OCR model wasn\xE2\x80\x99t available";
+    }
+    if (method == "text-layer") {
+        return "The PDF\xE2\x80\x99s text layer only";
+    }
+    if (method == "pandoc") {
+        return "Converted from the document\xE2\x80\x99s own structure";
+    }
+    if (method == "raw") {
+        return "Read as plain text";
+    }
+    return std::nullopt;
+}
+
+std::string format_failure_help(const ProjectDocument& document) {
+    const std::string message = document.index_error.value_or("");
+    const std::string lowered = TextUtils::to_lower_ascii(message);
+    if (lowered.find("password") != std::string::npos) {
+        return "The PDF is password-protected. Save a copy without the password and add that "
+               "instead.";
+    }
+    if (lowered.find("no text") != std::string::npos) {
+        return "No text was found in it. If it is a scan, install the OCR model (see below) and "
+               "read it again.";
+    }
+    if (lowered.find("could not be read") != std::string::npos ||
+        lowered.find("not a valid") != std::string::npos) {
+        return "The file looks damaged or isn\xE2\x80\x99t really this type. Try exporting it "
+               "again, then add the new copy.";
+    }
+    if (message.empty()) {
+        return "Reading stopped unexpectedly. Try reading it again.";
+    }
+    return message + " Try reading it again; if it keeps failing, export a fresh copy.";
+}
+
+std::pair<std::string, std::optional<std::string>> build_source_heading_parts(
+    const ProjectDocument& document) {
+    const std::optional<std::string> formatted_authors = sources::authors_short(document.authors);
+    const std::optional<std::string> trimmed_title =
+        document.title.has_value() && TextUtils::has_non_whitespace(*document.title)
+            ? std::optional<std::string>(TextUtils::trim(*document.title))
+            : std::nullopt;
+
+    if (formatted_authors.has_value()) {
+        std::string lead = *formatted_authors;
+        if (document.year.has_value()) {
+            lead += " (" + std::to_string(*document.year) + ")";
+        }
+        return {std::move(lead), trimmed_title};
+    }
+    if (trimmed_title.has_value()) {
+        std::optional<std::string> subtitle;
+        if (document.year.has_value()) {
+            subtitle = std::to_string(*document.year);
+        }
+        return {*trimmed_title, subtitle};
+    }
+    return {document.filename, std::nullopt};
+}
+
+std::string build_pages_label(const std::string& pages) {
+    const std::size_t dash_position = pages.find('-');
+    if (dash_position != std::string::npos) {
+        return "pp. " + pages.substr(0, dash_position) + "\xE2\x80\x93" +
+               pages.substr(dash_position + 1);
+    }
+    return "p. " + pages;
+}
+
+std::string build_row_metadata_line(const ProjectDocument& document, const std::string& lead) {
+    std::string metadata_line;
+    auto append_segment = [&metadata_line](const std::string& segment) {
+        if (segment.empty()) {
+            return;
+        }
+        if (!metadata_line.empty()) {
+            metadata_line += " \xC2\xB7 ";
+        }
+        metadata_line += segment;
+    };
+
+    if (!document.filename.empty() && document.filename != lead) {
+        append_segment(document.filename);
+    }
+    if (document.language.has_value() && TextUtils::has_non_whitespace(*document.language)) {
+        append_segment(format_language_name(TextUtils::trim_view(*document.language)));
+    }
+    if (document.index_status == DocumentIndexStatus::Ready && document.page_count.has_value() &&
+        *document.page_count > 0) {
+        append_segment(std::to_string(*document.page_count) +
+                       (*document.page_count == 1 ? " page" : " pages"));
+    }
+    return metadata_line;
 }
 
 float compute_available_content_width(bamboo::Ui& ui, bool sidebar_collapsed) {
@@ -131,7 +331,6 @@ bamboo::Element build_styled_button(
     float height,
     bool primary,
     bool danger,
-    bool active,
     bool disabled) {
     using namespace bamboo;
     button::ButtonProps button_props;
@@ -159,11 +358,6 @@ bamboo::Element build_styled_button(
         button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
         button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
         button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
-    } else if (active) {
-        button_props.background = TextUtils::format_hex_rgb(palette.active.rgb);
-        button_props.border_color = TextUtils::format_hex_rgb(palette.accent.rgb);
-        button_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
-        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
     } else {
         button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
         button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
@@ -180,37 +374,49 @@ bamboo::Element build_styled_button(
     return button_element;
 }
 
-bamboo::Element build_input_field(
+bamboo::Element build_search_input_box(
     const std::string& field_name,
     const std::string& field_value,
     const std::string& placeholder,
     const Palette& palette,
-    bool disabled = false) {
+    float height,
+    bool disabled,
+    bamboo::Element& out_input_element) {
     using namespace bamboo;
     field::InputProps input_props;
     input_props.name = field_name;
     input_props.value = field_value;
     input_props.placeholder = placeholder;
-    input_props.size = 13.0f;
-    input_props.height = kDocumentsLayoutConfig.input_height;
-    input_props.padding_x = 10.0f;
-    input_props.radius = metrics::kRadiusControl;
-    input_props.border_width = 1.0f;
-    input_props.border_color = TextUtils::format_hex_rgb(palette.field_border.rgb);
-    input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    input_props.size = 12.5f;
+    input_props.height = std::max(22.0f, height - 2.0f);
+    input_props.padding_x = 0.0f;
+    input_props.radius = 0.0f;
+    input_props.border_width = 0.0f;
+    input_props.background = "transparent";
+    input_props.border_color = "transparent";
     input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     input_props.disabled = disabled;
 
-    Element input_element = field::build(input_props);
-    input_element.grow(1.0f).basis(px(0.0f));
-    return input_element;
+    out_input_element = field::build(input_props);
+    out_input_element.grow(1.0f).basis(px(0.0f));
+
+    return div()
+        .flex()
+        .items_center()
+        .gap(7.0f)
+        .h(px(height))
+        .px(9.0f)
+        .rounded(metrics::kRadiusControl)
+        .bg(to_bamboo_color(palette.field_bg))
+        .border(1.0f, to_bamboo_color(palette.field_border))
+        .child(svg_icon(icons::kSearch, 13.5f, to_bamboo_color(palette.text_3)))
+        .child(out_input_element);
 }
 
 RgbHex status_accent_color(const ProjectDocument& document, const Palette& palette) {
     switch (document.index_status) {
         case DocumentIndexStatus::Pending:
-            return palette.status_pending;
         case DocumentIndexStatus::Extracting:
             return palette.status_running;
         case DocumentIndexStatus::Ready:
@@ -219,64 +425,71 @@ RgbHex status_accent_color(const ProjectDocument& document, const Palette& palet
         case DocumentIndexStatus::Failed:
             return palette.status_failed;
     }
-    return palette.status_pending;
+    return palette.status_running;
 }
 
-bamboo::Element build_status_pill(const std::string& label, RgbHex tone_color) {
+bamboo::Element build_status_indicator(const ProjectDocument& document, const Palette& palette) {
     using namespace bamboo;
-    Element pill = div()
-                       .flex()
-                       .items_center()
-                       .gap(6.0f)
-                       .px(9.0f)
-                       .py(3.0f)
-                       .rounded_full()
-                       .bg(to_bamboo_color(with_alpha(tone_color, 14)))
-                       .border(1.0f, to_bamboo_color(with_alpha(tone_color, 45)))
-                       .shrink(0.0f);
-    pill.child(div().size(px(6.0f), px(6.0f)).rounded_full().bg(to_bamboo_color(tone_color)));
-    pill.child(ui_label(label, 11.5f, to_bamboo_color(tone_color), FontWeight::Medium));
-    return pill;
+    const RgbHex tone_color = status_accent_color(document, palette);
+    const std::string status_label = sources::document_status_label(document);
+
+    Element indicator = div().flex().items_center().gap(5.0f).shrink(0.0f);
+    if (document.index_status == DocumentIndexStatus::Failed) {
+        indicator.child(svg_icon(icons::kStatusFailed, 13.5f, to_bamboo_color(tone_color)));
+    } else if (sources::is_indexing(document)) {
+        indicator.child(svg_icon(icons::kStatusRunning, 13.5f, to_bamboo_color(tone_color)));
+    } else if (sources::is_flattened(document)) {
+        indicator.child(svg_icon(icons::kWarning, 13.5f, to_bamboo_color(tone_color)));
+    } else {
+        indicator.child(div().size(px(6.5f), px(6.5f)).rounded_full().bg(to_bamboo_color(tone_color)));
+    }
+    indicator.child(ui_label(status_label, 12.0f, to_bamboo_color(tone_color), FontWeight::Regular));
+    return indicator;
 }
 
-bamboo::Element build_embedding_status_pill(
-    const DocumentWorkspaceSnapshot& view_snapshot, const Palette& palette) {
-    const auto& embedding_status = view_snapshot.embedding_status;
-    std::string status_label = "Semantic search off";
-    RgbHex status_color = palette.text_3;
+bamboo::Element build_callout_box(
+    const std::string& title,
+    const std::string& body,
+    RgbHex accent_color,
+    const Palette& palette,
+    const std::optional<std::string>& command_snippet = std::nullopt) {
+    using namespace bamboo;
+    Element box = div()
+                      .flex()
+                      .full_width()
+                      .rounded(metrics::kRadiusMd)
+                      .bg(to_bamboo_color(with_alpha(accent_color, 8)))
+                      .border(1.0f, to_bamboo_color(with_alpha(accent_color, 30)));
+    box.child(div()
+                  .w(px(3.0f))
+                  .bg(to_bamboo_color(accent_color))
+                  .rounded_tl(metrics::kRadiusMd)
+                  .rounded_bl(metrics::kRadiusMd)
+                  .shrink(0.0f));
 
-    if (view_snapshot.has_embedding_status) {
-        switch (embedding_status.state) {
-            case EmbeddingState::Off:
-                status_label = "Semantic search off";
-                status_color = palette.text_3;
-                break;
-            case EmbeddingState::Embedding:
-                if (embedding_status.total > 0) {
-                    status_label = "Embedding " + std::to_string(embedding_status.embedded) + "/" +
-                                   std::to_string(embedding_status.total);
-                } else {
-                    status_label = "Embedding...";
-                }
-                status_color = palette.status_running;
-                break;
-            case EmbeddingState::Ready:
-                if (embedding_status.total > 0) {
-                    status_label = "Semantic ready (" + std::to_string(embedding_status.embedded) +
-                                   "/" + std::to_string(embedding_status.total) + ")";
-                } else {
-                    status_label = "Semantic ready";
-                }
-                status_color = palette.status_completed;
-                break;
-            case EmbeddingState::Failed:
-                status_label = "Embedding failed";
-                status_color = palette.status_failed;
-                break;
-        }
+    Element body_col = div().flex_col().gap(4.0f).grow(1.0f).basis(px(0.0f)).px(12.0f).py(10.0f);
+    body_col.child(ui_label(title, 12.5f, to_bamboo_color(accent_color), FontWeight::SemiBold));
+    body_col.child(text(body)
+                       .text_size(12.5f)
+                       .leading(1.48f)
+                       .text_color(to_bamboo_color(palette.text_2))
+                       .text_wrap(TextWrap::Wrap)
+                       .text_selectable(false));
+
+    if (command_snippet.has_value() && !command_snippet->empty()) {
+        body_col.child(div().full_width().pt(4.0f).child(
+            div()
+                .full_width()
+                .px(10.0f)
+                .py(6.0f)
+                .rounded(6.0f)
+                .bg(to_bamboo_color(palette.sidebar))
+                .child(ui_label(*command_snippet, 11.5f, to_bamboo_color(palette.text))
+                           .font_family("monospace"))));
     }
 
-    return build_status_pill(status_label, status_color);
+    box.child(body_col);
+    return box;
 }
 
 bamboo::Element build_markdown_block(
@@ -294,7 +507,7 @@ bamboo::Element build_markdown_block(
     markdown_props.copy_button = false;
     markdown_props.highlight = true;
     markdown_props.typography.size = font_size;
-    markdown_props.typography.line_height = 1.55f;
+    markdown_props.typography.line_height = 1.6f;
     markdown_props.typography.text = to_bamboo_color(palette.text);
     markdown_props.typography.muted = to_bamboo_color(palette.text_3);
     markdown_props.typography.heading = to_bamboo_color(palette.text);
@@ -318,34 +531,6 @@ const ProjectDocument* find_selected_document(const DocumentWorkspaceSnapshot& v
     return nullptr;
 }
 
-std::string build_document_metadata_line(
-    const ProjectDocument& document, const std::string& heading) {
-    std::string metadata_line;
-    auto append_segment = [&metadata_line](const std::string& segment) {
-        if (segment.empty()) {
-            return;
-        }
-        if (!metadata_line.empty()) {
-            metadata_line += " · ";
-        }
-        metadata_line += segment;
-    };
-
-    if (!document.filename.empty() && document.filename != heading) {
-        append_segment(document.filename);
-    }
-    append_segment(sources::format_file_size(document.size_bytes));
-    if (document.page_count.has_value() && *document.page_count > 0) {
-        append_segment(
-            std::to_string(*document.page_count) +
-            (*document.page_count == 1 ? " page" : " pages"));
-    }
-    if (document.language.has_value() && !document.language->empty()) {
-        append_segment(*document.language);
-    }
-    return metadata_line;
-}
-
 void trigger_file_upload_picker(
     bamboo::Ui& ui,
     const std::shared_ptr<DocumentController>& controller,
@@ -354,7 +539,7 @@ void trigger_file_upload_picker(
         return;
     }
     const std::optional<std::string> picked_file_path = ui.pick_file("Source document", "");
-    if (!picked_file_path.has_value() || is_blank_text(*picked_file_path)) {
+    if (!picked_file_path.has_value() || !TextUtils::has_non_whitespace(*picked_file_path)) {
         return;
     }
     controller->upload_document_async(project_id, *picked_file_path);
@@ -406,24 +591,30 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
         arm_background_poll(ui, controller);
     }
 
-    Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
-    root.child(render_header_bar(ui, controller, view_snapshot, palette));
-    root.child(
-        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    Element root = div()
+                       .flex_col()
+                       .size_full()
+                       .px(kDocumentsLayoutConfig.workspace_padding_x)
+                       .pt(kDocumentsLayoutConfig.workspace_padding_top)
+                       .pb(kDocumentsLayoutConfig.workspace_padding_bottom)
+                       .gap(kDocumentsLayoutConfig.workspace_gap)
+                       .bg(to_bamboo_color(palette.bg));
+
+    root.child(render_toolbar(ui, controller, view_snapshot, palette));
+
+    if (!view_snapshot.documents.empty()) {
+        root.child(render_embedding_bar(view_snapshot, palette));
+    }
 
     if ((view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) ||
         (view_snapshot.status_message.has_value() && !view_snapshot.status_message->empty())) {
         root.child(render_banners(ui, controller, view_snapshot, palette));
     }
 
-    root.child(render_toolbar(ui, controller, view_snapshot, palette));
-    root.child(
-        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
-
     if (selected_document == nullptr) {
         Element list_container =
             div().flex_col().grow(1.0f).basis(px(0.0f)).full_width().min_h(px(0.0f));
-        list_container.child(render_document_list(ui, controller, view_snapshot, palette));
+        list_container.child(render_source_list(ui, controller, view_snapshot, palette));
         root.child(list_container);
         return root;
     }
@@ -433,11 +624,16 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
 
     if (use_horizontal_split) {
         Element split_row =
-            div().flex().grow(1.0f).basis(px(0.0f)).full_width().min_h(px(0.0f));
+            div().flex().grow(1.0f).basis(px(0.0f)).full_width().min_h(px(0.0f)).gap(4.0f);
 
-        Element left_pane =
-            div().flex_col().grow(1.0f).basis(px(0.0f)).h(pct(100.0f)).min_h(px(0.0f));
-        left_pane.child(render_document_list(ui, controller, view_snapshot, palette));
+        Element left_pane = div()
+                                .flex_col()
+                                .grow(1.0f)
+                                .basis(px(0.0f))
+                                .h(pct(100.0f))
+                                .min_w(px(kDocumentsLayoutConfig.split_min_list_width))
+                                .min_h(px(0.0f));
+        left_pane.child(render_source_list(ui, controller, view_snapshot, palette));
         split_row.child(left_pane);
 
         resize::ResizeProps splitter_props;
@@ -445,7 +641,7 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
         splitter_props.handle = resize::ResizeHandle::Hairline;
         splitter_props.thickness = kDocumentsLayoutConfig.split_handle_thickness;
         splitter_props.line_thickness = kDocumentsLayoutConfig.split_line_thickness;
-        splitter_props.line_color = "border";
+        splitter_props.line_color = "transparent";
         splitter_props.ratio = kDocumentsLayoutConfig.split_default_ratio;
         splitter_props.min_a = kDocumentsLayoutConfig.split_min_list_width;
         splitter_props.min_b = kDocumentsLayoutConfig.split_min_preview_width;
@@ -453,32 +649,39 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
         splitter_props.key = kDocumentsLayoutConfig.split_key;
         split_row.child(resize::build(splitter_props, ui));
 
-        Element right_pane =
-            div().flex_col().grow(1.0f).basis(px(0.0f)).h(pct(100.0f)).min_h(px(0.0f));
+        Element right_pane = div()
+                                 .flex_col()
+                                 .grow(1.0f)
+                                 .basis(px(0.0f))
+                                 .h(pct(100.0f))
+                                 .min_w(px(kDocumentsLayoutConfig.split_min_preview_width))
+                                 .min_h(px(0.0f));
         right_pane.child(
-            render_detail_pane(ui, controller, view_snapshot, *selected_document, palette));
+            render_preview_pane(ui, controller, view_snapshot, *selected_document, palette));
         split_row.child(right_pane);
 
         root.child(split_row);
     } else {
-        Element stacked_body =
-            div().flex_col().grow(1.0f).basis(px(0.0f)).full_width().min_h(px(0.0f));
+        Element stacked_body = div()
+                                   .flex_col()
+                                   .grow(1.0f)
+                                   .basis(px(0.0f))
+                                   .full_width()
+                                   .min_h(px(0.0f))
+                                   .gap(12.0f);
 
         Element top_list_pane = div()
                                     .flex_col()
                                     .full_width()
                                     .h(px(kDocumentsLayoutConfig.stacked_list_max_height))
                                     .shrink(0.0f);
-        top_list_pane.child(render_document_list(ui, controller, view_snapshot, palette));
+        top_list_pane.child(render_source_list(ui, controller, view_snapshot, palette));
         stacked_body.child(top_list_pane);
-
-        stacked_body.child(
-            div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
         Element bottom_detail_pane =
             div().flex_col().grow(1.0f).basis(px(0.0f)).full_width().min_h(px(0.0f));
         bottom_detail_pane.child(
-            render_detail_pane(ui, controller, view_snapshot, *selected_document, palette));
+            render_preview_pane(ui, controller, view_snapshot, *selected_document, palette));
         stacked_body.child(bottom_detail_pane);
 
         root.child(stacked_body);
@@ -497,188 +700,15 @@ bamboo::Element DocumentsView::render_empty_project_state(const Palette& palette
         .p(28.0f)
         .gap(10.0f)
         .bg(to_bamboo_color(palette.bg))
-        .child(ui_label("No project selected", 18.0f, to_bamboo_color(palette.text), FontWeight::SemiBold))
+        .child(ui_label("No project selected", 17.0f, to_bamboo_color(palette.text), FontWeight::Medium))
         .child(text("Choose a project from the sidebar to upload, inspect, and search its source documents.")
-                   .text_size(13.5f)
+                   .text_size(13.0f)
+                   .leading(1.5f)
                    .text_color(to_bamboo_color(palette.text_3))
                    .text_align(TextAlign::Center)
                    .text_wrap(TextWrap::Wrap)
                    .max_w(px(440.0f))
                    .text_selectable(false));
-}
-
-bamboo::Element DocumentsView::render_header_bar(
-    bamboo::Ui& ui,
-    const std::shared_ptr<DocumentController>& controller,
-    const DocumentWorkspaceSnapshot& view_snapshot,
-    const Palette& palette) const {
-    using namespace bamboo;
-
-    const std::size_t total_count = view_snapshot.documents.size();
-    const std::string count_label =
-        total_count == 0
-            ? "No sources"
-            : (std::to_string(total_count) + (total_count == 1 ? " source" : " sources"));
-
-    std::size_t reading_count = 0;
-    for (const auto& document : view_snapshot.documents) {
-        if (sources::is_indexing(document)) {
-            ++reading_count;
-        }
-    }
-
-    Element header = div()
-                         .flex()
-                         .items_center()
-                         .justify_between()
-                         .wrap()
-                         .gap(12.0f)
-                         .full_width()
-                         .px(kDocumentsLayoutConfig.header_padding_x)
-                         .py(kDocumentsLayoutConfig.header_padding_y)
-                         .bg(to_bamboo_color(palette.elevated))
-                         .shrink(0.0f);
-
-    Element left_group = div().flex().items_center().gap(10.0f).wrap();
-    left_group.child(svg_icon(icons::kFile, 17.0f, to_bamboo_color(palette.accent)));
-    left_group.child(
-        ui_label("Documents", 17.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    left_group.child(div()
-                         .px(8.0f)
-                         .py(2.0f)
-                         .rounded_full()
-                         .bg(to_bamboo_color(palette.bg))
-                         .border(1.0f, to_bamboo_color(palette.border_soft))
-                         .child(ui_label(
-                             count_label, 11.5f, to_bamboo_color(palette.text_2), FontWeight::Medium)));
-    if (reading_count > 0) {
-        left_group.child(build_status_pill(
-            std::to_string(reading_count) + " reading", palette.status_running));
-    }
-    header.child(left_group);
-
-    Element right_group = div().flex().items_center().gap(8.0f).wrap().shrink(0.0f);
-    right_group.child(build_embedding_status_pill(view_snapshot, palette));
-
-    const std::string project_id = view_snapshot.project_id;
-    Element refresh_button = build_styled_button(
-        view_snapshot.loading ? "Refreshing..." : "Refresh",
-        palette,
-        kDocumentsLayoutConfig.action_button_height,
-        false,
-        false,
-        false,
-        view_snapshot.loading);
-    if (!view_snapshot.loading) {
-        refresh_button.on_click([&ui, controller, project_id]() {
-            controller->refresh_documents_async(project_id);
-            arm_background_poll(ui, controller);
-            ui.request_repaint();
-        });
-    }
-    right_group.child(refresh_button);
-
-    Element upload_button = build_styled_button(
-        view_snapshot.uploading ? "Uploading..." : "Upload",
-        palette,
-        kDocumentsLayoutConfig.action_button_height,
-        true,
-        false,
-        false,
-        view_snapshot.uploading);
-    if (!view_snapshot.uploading) {
-        upload_button.on_click([&ui, controller, project_id]() {
-            trigger_file_upload_picker(ui, controller, project_id);
-        });
-    }
-    right_group.child(upload_button);
-
-    header.child(right_group);
-    return header;
-}
-
-bamboo::Element DocumentsView::render_banners(
-    bamboo::Ui& ui,
-    const std::shared_ptr<DocumentController>& controller,
-    const DocumentWorkspaceSnapshot& view_snapshot,
-    const Palette& palette) const {
-    using namespace bamboo;
-
-    Element banner_column = div()
-                                .flex_col()
-                                .full_width()
-                                .px(kDocumentsLayoutConfig.header_padding_x)
-                                .pt(10.0f)
-                                .gap(8.0f)
-                                .shrink(0.0f);
-
-    if (view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) {
-        Element error_banner = div()
-                                   .flex()
-                                   .items_center()
-                                   .justify_between()
-                                   .gap(12.0f)
-                                   .full_width()
-                                   .px(12.0f)
-                                   .py(8.0f)
-                                   .rounded(metrics::kRadiusMd)
-                                   .bg(to_bamboo_color(palette.danger_surface))
-                                   .border(1.0f, to_bamboo_color(palette.danger_border));
-        error_banner.child(text(*view_snapshot.error_message)
-                               .text_size(12.5f)
-                               .text_color(to_bamboo_color(palette.danger))
-                               .text_wrap(TextWrap::Wrap)
-                               .grow(1.0f));
-        Element dismiss_button = build_styled_button(
-            "Dismiss",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            true,
-            false,
-            false);
-        dismiss_button.on_click([&ui, controller]() {
-            controller->clear_notifications();
-            ui.request_repaint();
-        });
-        error_banner.child(dismiss_button);
-        banner_column.child(error_banner);
-    }
-
-    if (view_snapshot.status_message.has_value() && !view_snapshot.status_message->empty()) {
-        Element status_banner = div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(12.0f)
-                                    .full_width()
-                                    .px(12.0f)
-                                    .py(8.0f)
-                                    .rounded(metrics::kRadiusMd)
-                                    .bg(to_bamboo_color(palette.elevated))
-                                    .border(1.0f, to_bamboo_color(palette.status_completed));
-        status_banner.child(text(*view_snapshot.status_message)
-                                .text_size(12.5f)
-                                .text_color(to_bamboo_color(palette.text))
-                                .text_wrap(TextWrap::Wrap)
-                                .grow(1.0f));
-        Element dismiss_button = build_styled_button(
-            "Dismiss",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            false,
-            false,
-            false);
-        dismiss_button.on_click([&ui, controller]() {
-            controller->clear_notifications();
-            ui.request_repaint();
-        });
-        status_banner.child(dismiss_button);
-        banner_column.child(status_banner);
-    }
-
-    return banner_column;
 }
 
 bamboo::Element DocumentsView::render_toolbar(
@@ -688,64 +718,379 @@ bamboo::Element DocumentsView::render_toolbar(
     const Palette& palette) const {
     using namespace bamboo;
 
+    const DocumentCounts counts = compute_document_counts(view_snapshot.documents);
+    const std::string active_filter_raw =
+        ui.state().get_string(kDocumentsLayoutConfig.status_filter_state_key, "all");
+    StatusFilterChoice active_filter = parse_status_filter(active_filter_raw);
+    if ((active_filter == StatusFilterChoice::Reading && counts.reading == 0) ||
+        (active_filter == StatusFilterChoice::Failed && counts.failed == 0) ||
+        (active_filter == StatusFilterChoice::Flattened && counts.flattened == 0)) {
+        active_filter = StatusFilterChoice::All;
+        ui.state().set_string(kDocumentsLayoutConfig.status_filter_state_key, "all");
+    }
+
     Element toolbar = div()
                           .flex()
+                          .wrap()
                           .items_center()
                           .justify_between()
-                          .wrap()
-                          .gap(10.0f)
+                          .gap(12.0f)
                           .full_width()
-                          .px(kDocumentsLayoutConfig.toolbar_padding_x)
-                          .py(kDocumentsLayoutConfig.toolbar_padding_y)
-                          .bg(to_bamboo_color(palette.bg))
                           .shrink(0.0f);
 
-    Element filter_field = build_input_field(
-        "cowriter_documents_filter_input",
-        view_snapshot.filter_query,
-        "Filter by title, author, year, or filename...",
-        palette);
-    filter_field.min_w(px(200.0f));
-    filter_field.on_text_change([&ui, controller](const std::string& next_query) {
-        controller->set_filter_query(next_query);
-        ui.request_repaint();
-    });
-    toolbar.child(filter_field);
+    // Left: summary lead + status filter chips
+    Element left_group = div().flex().wrap().items_center().gap(8.0f);
+    left_group.child(ui_label(
+        build_summary_lead(counts), 16.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
 
-    Element sort_group = div().flex().items_center().gap(6.0f).shrink(0.0f);
-    sort_group.child(ui_label("Sort:", 12.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
-
-    auto add_sort_button = [&](const std::string& label, sources::SortOrder sort_order) {
-        const bool is_active = view_snapshot.sort_order == sort_order;
-        Element sort_button = build_styled_button(
-            label,
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            false,
-            is_active,
-            false);
-        sort_button.on_click([&ui, controller, sort_order]() {
-            controller->set_sort_order(sort_order);
+    auto add_status_chip = [&](StatusFilterChoice filter_choice,
+                               const std::string& chip_label,
+                               RgbHex chip_color) {
+        const bool is_pressed = active_filter == filter_choice;
+        const std::string next_key =
+            is_pressed ? "all" : std::string(status_filter_key(filter_choice));
+        Element chip = div()
+                           .flex()
+                           .items_center()
+                           .h(px(26.0f))
+                           .px(10.0f)
+                           .rounded_full()
+                           .bg(to_bamboo_color(with_alpha(chip_color, is_pressed ? 18 : 6)))
+                           .border(1.0f,
+                                   to_bamboo_color(is_pressed ? chip_color
+                                                              : with_alpha(chip_color, 40)))
+                           .cursor(Cursor::Hand)
+                           .shrink(0.0f)
+                           .child(ui_label(chip_label, 12.0f, to_bamboo_color(chip_color)));
+        chip.on_click([&ui, next_key]() {
+            ui.state().set_string(kDocumentsLayoutConfig.status_filter_state_key, next_key);
             ui.request_repaint();
         });
-        sort_group.child(sort_button);
+        left_group.child(chip);
     };
 
-    add_sort_button("Newest", sources::SortOrder::NewestFirst);
-    add_sort_button("Name", sources::SortOrder::NameAsc);
-    add_sort_button("Status", sources::SortOrder::Status);
+    if (counts.reading > 0) {
+        add_status_chip(
+            StatusFilterChoice::Reading,
+            std::to_string(counts.reading) + " being read",
+            palette.status_running);
+    }
+    if (counts.failed > 0) {
+        add_status_chip(
+            StatusFilterChoice::Failed,
+            std::to_string(counts.failed) + " couldn\xE2\x80\x99t be read",
+            palette.status_failed);
+    }
+    if (counts.flattened > 0) {
+        add_status_chip(
+            StatusFilterChoice::Flattened,
+            std::to_string(counts.flattened) + " with flattened tables",
+            palette.status_warning);
+    }
+    toolbar.child(left_group);
 
-    toolbar.child(sort_group);
+    // Right: filter box, sort selector, subtle refresh icon button, and primary Add sources button
+    Element right_group = div().flex().items_center().wrap().gap(8.0f).shrink(0.0f);
+    const std::string project_id = view_snapshot.project_id;
+
+    if (counts.total > 0) {
+        Element filter_input;
+        Element filter_box = build_search_input_box(
+            "cowriter_documents_filter_input",
+            view_snapshot.filter_query,
+            "Filter by author, title or file",
+            palette,
+            kDocumentsLayoutConfig.filter_input_height,
+            false,
+            filter_input);
+        filter_box.w(px(kDocumentsLayoutConfig.filter_input_width));
+        filter_input.on_text_change([&ui, controller](const std::string& next_query) {
+            controller->set_filter_query(next_query);
+            ui.request_repaint();
+        });
+        right_group.child(filter_box);
+
+        // Sort cycle/dropdown button matching GPUI's calm dropdown_button hierarchy.
+        const bool sort_menu_open =
+            ui.state().get_bool(kDocumentsLayoutConfig.sort_menu_open_state_key, false);
+        Element sort_trigger = div()
+                                   .flex()
+                                   .items_center()
+                                   .gap(6.0f)
+                                   .h(px(kDocumentsLayoutConfig.filter_input_height))
+                                   .px(10.0f)
+                                   .rounded(metrics::kRadiusControl)
+                                   .bg(to_bamboo_color(sort_menu_open ? palette.active
+                                                                      : palette.elevated))
+                                   .border(1.0f, to_bamboo_color(palette.border))
+                                   .cursor(Cursor::Hand)
+                                   .shrink(0.0f)
+                                   .child(ui_label(
+                                       sort_order_label(view_snapshot.sort_order),
+                                       12.0f,
+                                       to_bamboo_color(palette.text_2),
+                                       FontWeight::Medium))
+                                   .child(svg_icon(
+                                       icons::kChevronRight, 11.0f, to_bamboo_color(palette.text_3)));
+        sort_trigger.on_click([&ui, controller, current_sort = view_snapshot.sort_order]() {
+            sources::SortOrder next_sort = sources::SortOrder::NewestFirst;
+            if (current_sort == sources::SortOrder::NewestFirst) {
+                next_sort = sources::SortOrder::NameAsc;
+            } else if (current_sort == sources::SortOrder::NameAsc) {
+                next_sort = sources::SortOrder::Status;
+            }
+            controller->set_sort_order(next_sort);
+            ui.request_repaint();
+        });
+        right_group.child(sort_trigger);
+    }
+
+    // Subtle refresh icon button so manual refresh remains accessible without cluttering chrome.
+    Element refresh_button = div()
+                                 .flex()
+                                 .items_center()
+                                 .justify_center()
+                                 .size(px(kDocumentsLayoutConfig.icon_button_size),
+                                       px(kDocumentsLayoutConfig.icon_button_size))
+                                 .rounded(metrics::kRadiusControl)
+                                 .bg(to_bamboo_color(palette.elevated))
+                                 .border(1.0f, to_bamboo_color(palette.border_soft))
+                                 .shrink(0.0f)
+                                 .child(svg_icon(
+                                     icons::kRefresh,
+                                     13.5f,
+                                     to_bamboo_color(view_snapshot.loading ? palette.text_3
+                                                                           : palette.text_2)));
+    if (!view_snapshot.loading) {
+        refresh_button.cursor(Cursor::Hand);
+        refresh_button.on_click([&ui, controller, project_id]() {
+            controller->refresh_documents_async(project_id);
+            arm_background_poll(ui, controller);
+            ui.request_repaint();
+        });
+    }
+    right_group.child(refresh_button);
+
+    Element add_sources_button = build_styled_button(
+        view_snapshot.uploading ? "Uploading\xE2\x80\xA6" : "Add sources",
+        palette,
+        kDocumentsLayoutConfig.action_button_height,
+        true,
+        false,
+        view_snapshot.uploading);
+    if (!view_snapshot.uploading) {
+        add_sources_button.on_click([&ui, controller, project_id]() {
+            trigger_file_upload_picker(ui, controller, project_id);
+        });
+    }
+    right_group.child(add_sources_button);
+
+    toolbar.child(right_group);
     return toolbar;
 }
 
-bamboo::Element DocumentsView::render_document_list(
+bamboo::Element DocumentsView::render_embedding_bar(
+    const DocumentWorkspaceSnapshot& view_snapshot, const Palette& palette) const {
+    using namespace bamboo;
+
+    std::string summary = "Off. Chat finds passages by their exact words only.";
+    RgbHex summary_color = palette.text_3;
+    bool is_embedding = false;
+
+    if (view_snapshot.has_embedding_status) {
+        const auto& status = view_snapshot.embedding_status;
+        switch (status.state) {
+            case EmbeddingState::Off:
+                summary = "Off. Chat finds passages by their exact words only.";
+                summary_color = palette.text_3;
+                break;
+            case EmbeddingState::Embedding:
+                is_embedding = true;
+                if (status.embedded < status.total && status.total > 0) {
+                    summary = "Preparing " + std::to_string(status.embedded) + " of " +
+                              std::to_string(status.total) + " passages\xE2\x80\xA6";
+                } else {
+                    summary = "Waiting for sources to be read\xE2\x80\xA6";
+                }
+                summary_color = palette.text_3;
+                break;
+            case EmbeddingState::Ready:
+                summary = "On, for " + std::to_string(status.total) +
+                          (status.total == 1 ? " passage." : " passages.");
+                summary_color = palette.text_2;
+                break;
+            case EmbeddingState::Failed:
+                summary = status.error.value_or("Preparing the search failed.");
+                summary_color = palette.danger;
+                break;
+        }
+    }
+
+    Element bar = div()
+                      .flex()
+                      .items_center()
+                      .gap(10.0f)
+                      .full_width()
+                      .px(14.0f)
+                      .py(10.0f)
+                      .rounded(metrics::kRadiusCard)
+                      .bg(to_bamboo_color(with_alpha(palette.elevated, 60)))
+                      .border(1.0f, to_bamboo_color(palette.border_alpha()))
+                      .shrink(0.0f);
+    bar.child(ui_label(
+        "Search by meaning", 12.5f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+    if (is_embedding) {
+        bar.child(svg_icon(icons::kStatusRunning, 13.0f, to_bamboo_color(palette.status_running)));
+    }
+    bar.child(text(summary)
+                  .text_size(12.5f)
+                  .text_color(to_bamboo_color(summary_color))
+                  .text_wrap(TextWrap::Wrap)
+                  .grow(1.0f)
+                  .basis(px(0.0f))
+                  .text_selectable(false));
+    return bar;
+}
+
+bamboo::Element DocumentsView::render_banners(
     bamboo::Ui& ui,
     const std::shared_ptr<DocumentController>& controller,
     const DocumentWorkspaceSnapshot& view_snapshot,
     const Palette& palette) const {
     using namespace bamboo;
+
+    Element banner_column = div().flex_col().full_width().gap(6.0f).shrink(0.0f);
+
+    if (view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) {
+        Element error_row =
+            div().flex().items_center().justify_between().gap(10.0f).full_width();
+        error_row.child(text(*view_snapshot.error_message)
+                            .text_size(13.0f)
+                            .text_color(to_bamboo_color(palette.danger))
+                            .text_wrap(TextWrap::Wrap)
+                            .grow(1.0f)
+                            .basis(px(0.0f)));
+        Element dismiss_button = build_styled_button(
+            "Dismiss",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            false);
+        dismiss_button.on_click([&ui, controller]() {
+            controller->clear_notifications();
+            ui.request_repaint();
+        });
+        error_row.child(dismiss_button);
+        banner_column.child(error_row);
+    }
+
+    if (view_snapshot.status_message.has_value() && !view_snapshot.status_message->empty()) {
+        Element status_row = div()
+                                 .flex()
+                                 .items_center()
+                                 .justify_between()
+                                 .gap(10.0f)
+                                 .full_width()
+                                 .px(12.0f)
+                                 .py(8.0f)
+                                 .rounded(metrics::kRadiusMd)
+                                 .bg(to_bamboo_color(palette.elevated))
+                                 .border(1.0f, to_bamboo_color(palette.border_soft));
+        status_row.child(text(*view_snapshot.status_message)
+                             .text_size(12.5f)
+                             .text_color(to_bamboo_color(palette.text_2))
+                             .text_wrap(TextWrap::Wrap)
+                             .grow(1.0f)
+                             .basis(px(0.0f)));
+        Element dismiss_button = div()
+                                     .p(3.0f)
+                                     .rounded(5.0f)
+                                     .cursor(Cursor::Hand)
+                                     .child(svg_icon(
+                                         icons::kClose, 12.0f, to_bamboo_color(palette.text_3)));
+        dismiss_button.on_click([&ui, controller]() {
+            controller->clear_notifications();
+            ui.request_repaint();
+        });
+        status_row.child(dismiss_button);
+        banner_column.child(status_row);
+    }
+
+    return banner_column;
+}
+
+bamboo::Element DocumentsView::render_source_list(
+    bamboo::Ui& ui,
+    const std::shared_ptr<DocumentController>& controller,
+    const DocumentWorkspaceSnapshot& view_snapshot,
+    const Palette& palette) const {
+    using namespace bamboo;
+
+    if (view_snapshot.documents.empty()) {
+        if (view_snapshot.loading) {
+            return div()
+                .p(12.0f)
+                .text_size(13.0f)
+                .child(ui_label("Loading sources\xE2\x80\xA6", 13.0f, to_bamboo_color(palette.text_3)));
+        }
+        const std::string project_id = view_snapshot.project_id;
+        Element dropzone = div()
+                               .flex_col()
+                               .items_center()
+                               .justify_center()
+                               .grow(1.0f)
+                               .basis(px(0.0f))
+                               .full_width()
+                               .min_h(px(220.0f))
+                               .p(32.0f)
+                               .gap(10.0f)
+                               .rounded(metrics::kRadiusCard)
+                               .border(2.0f, to_bamboo_color(palette.border))
+                               .bg(to_bamboo_color(with_alpha(palette.elevated, 35)))
+                               .cursor(Cursor::Hand);
+        dropzone.child(ui_label(
+            "Drop papers here or click to add them",
+            15.0f,
+            to_bamboo_color(palette.text),
+            FontWeight::SemiBold));
+        dropzone.child(
+            text("Add the papers, notes and sources you are writing from. Chat can search them "
+                 "once they are read, and you can check every page it reads.")
+                .text_size(13.0f)
+                .leading(1.5f)
+                .text_color(to_bamboo_color(palette.text_2))
+                .text_align(TextAlign::Center)
+                .text_wrap(TextWrap::Wrap)
+                .max_w(px(460.0f))
+                .text_selectable(false));
+        dropzone.child(
+            text("PDF, Word (.docx), LaTeX (.tex), Markdown and plain text, up to " +
+                 std::to_string(kDocumentsLayoutConfig.max_upload_megabytes) +
+                 " MB each. Files stay on this computer.")
+                .text_size(12.0f)
+                .leading(1.45f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_align(TextAlign::Center)
+                .text_wrap(TextWrap::Wrap)
+                .max_w(px(460.0f))
+                .text_selectable(false));
+        dropzone.on_click([&ui, controller, project_id]() {
+            trigger_file_upload_picker(ui, controller, project_id);
+        });
+        return dropzone;
+    }
+
+    const StatusFilterChoice status_filter = parse_status_filter(
+        ui.state().get_string(kDocumentsLayoutConfig.status_filter_state_key, "all"));
+
+    std::vector<const ProjectDocument*> filtered_rows;
+    filtered_rows.reserve(view_snapshot.visible_documents.size());
+    for (const auto& document : view_snapshot.visible_documents) {
+        if (document_matches_status_filter(document, status_filter)) {
+            filtered_rows.push_back(&document);
+        }
+    }
 
     ScrollOptions list_scroll_options;
     list_scroll_options.enabled = true;
@@ -762,117 +1107,40 @@ bamboo::Element DocumentsView::render_document_list(
                            .scroll_options(list_scroll_options)
                            .scroll_key("cowriter_documents_list_scroll");
 
-    Element content = div()
-                          .flex_col()
-                          .full_width()
-                          .p(kDocumentsLayoutConfig.pane_padding)
-                          .gap(10.0f);
+    Element list = div().flex_col().full_width().gap(4.0f);
 
-    if (view_snapshot.documents.empty()) {
-        if (view_snapshot.loading) {
-            content.child(div()
-                              .flex_col()
-                              .items_center()
-                              .justify_center()
-                              .full_width()
-                              .py(48.0f)
-                              .child(ui_label(
-                                  "Loading sources...",
-                                  13.5f,
-                                  to_bamboo_color(palette.text_3),
-                                  FontWeight::Regular)));
-        } else {
-            const std::string project_id = view_snapshot.project_id;
-            Element empty_card = div()
-                                     .flex_col()
-                                     .items_center()
-                                     .justify_center()
-                                     .full_width()
-                                     .p(28.0f)
-                                     .gap(10.0f)
-                                     .rounded(metrics::kRadiusCard)
-                                     .border(1.0f, to_bamboo_color(palette.border))
-                                     .bg(to_bamboo_color(palette.elevated));
-            empty_card.child(svg_icon(icons::kFile, 24.0f, to_bamboo_color(palette.accent)));
-            empty_card.child(ui_label(
-                "No sources added yet",
-                15.0f,
-                to_bamboo_color(palette.text),
-                FontWeight::SemiBold));
-            empty_card.child(
-                text("Upload PDF, Word (.docx), LaTeX (.tex), Markdown, or plain text files so "
-                     "Chat can cite them and you can inspect every extracted page.")
-                    .text_size(13.0f)
-                    .leading(1.45f)
-                    .text_color(to_bamboo_color(palette.text_2))
-                    .text_align(TextAlign::Center)
-                    .text_wrap(TextWrap::Wrap)
-                    .max_w(px(440.0f))
-                    .text_selectable(false));
-
-            Element empty_upload_button = build_styled_button(
-                view_snapshot.uploading ? "Uploading..." : "Upload source",
-                palette,
-                kDocumentsLayoutConfig.action_button_height,
-                true,
-                false,
-                false,
-                view_snapshot.uploading);
-            if (!view_snapshot.uploading) {
-                empty_upload_button.on_click([&ui, controller, project_id]() {
-                    trigger_file_upload_picker(ui, controller, project_id);
-                });
-            }
-            empty_card.child(div().pt(4.0f).child(empty_upload_button));
-            content.child(empty_card);
-        }
-        viewport.child(content);
-        return viewport;
-    }
-
-    if (view_snapshot.visible_documents.empty()) {
-        Element no_match_row = div()
-                                   .flex()
-                                   .items_center()
-                                   .justify_between()
-                                   .gap(12.0f)
-                                   .full_width()
-                                   .p(14.0f)
-                                   .rounded(metrics::kRadiusMd)
-                                   .border(1.0f, to_bamboo_color(palette.border_soft))
-                                   .bg(to_bamboo_color(palette.elevated));
-        no_match_row.child(text("No sources match \"" + view_snapshot.filter_query + "\".")
-                               .text_size(13.0f)
-                               .text_color(to_bamboo_color(palette.text_3))
-                               .text_wrap(TextWrap::Wrap)
-                               .grow(1.0f));
-        Element clear_filter_button = build_styled_button(
-            "Show all",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            false,
-            false,
-            false);
-        clear_filter_button.on_click([&ui, controller]() {
+    if (filtered_rows.empty()) {
+        const std::string trimmed_query = TextUtils::trim(view_snapshot.filter_query);
+        const std::string mismatch_text =
+            trimmed_query.empty() ? "No sources match this filter."
+                                  : ("No sources match \xE2\x80\x9C" + trimmed_query +
+                                     "\xE2\x80\x9D.");
+        Element empty_filter_row =
+            div().flex().items_center().wrap().gap(6.0f).p(12.0f).full_width();
+        empty_filter_row.child(ui_label(mismatch_text, 13.0f, to_bamboo_color(palette.text_3)));
+        Element show_all_link =
+            div()
+                .cursor(Cursor::Hand)
+                .child(ui_label("Show all", 13.0f, to_bamboo_color(palette.accent),
+                                FontWeight::Medium));
+        show_all_link.on_click([&ui, controller]() {
             controller->set_filter_query("");
+            ui.state().set_string(kDocumentsLayoutConfig.status_filter_state_key, "all");
             ui.request_repaint();
         });
-        no_match_row.child(clear_filter_button);
-        content.child(no_match_row);
-        viewport.child(content);
-        return viewport;
+        empty_filter_row.child(show_all_link);
+        list.child(empty_filter_row);
+    } else {
+        for (const ProjectDocument* document : filtered_rows) {
+            list.child(render_source_row(ui, controller, view_snapshot, *document, palette));
+        }
     }
 
-    for (const auto& document : view_snapshot.visible_documents) {
-        content.child(render_document_card(ui, controller, view_snapshot, document, palette));
-    }
-
-    viewport.child(content);
+    viewport.child(list);
     return viewport;
 }
 
-bamboo::Element DocumentsView::render_document_card(
+bamboo::Element DocumentsView::render_source_row(
     bamboo::Ui& ui,
     const std::shared_ptr<DocumentController>& controller,
     const DocumentWorkspaceSnapshot& view_snapshot,
@@ -881,55 +1149,70 @@ bamboo::Element DocumentsView::render_document_card(
     using namespace bamboo;
 
     const bool is_selected = view_snapshot.selected_document_id == document.id;
-    const bool is_busy = view_snapshot.busy_document_ids.count(document.id) > 0;
-    const bool is_indexing = sources::is_indexing(document);
-    const std::string heading = sources::document_heading(document);
-    const std::string status_label = sources::document_status_label(document);
-    const RgbHex status_color = status_accent_color(document, palette);
-    const std::string metadata_line = build_document_metadata_line(document, heading);
+    const auto [lead, subtitle] = build_source_heading_parts(document);
+    const std::string metadata_line = build_row_metadata_line(document, lead);
     const std::string project_id = view_snapshot.project_id;
     const std::int64_t document_id = document.id;
     const bool is_ready = document.index_status == DocumentIndexStatus::Ready;
 
-    Element card = div()
-                       .flex_col()
-                       .full_width()
-                       .p(kDocumentsLayoutConfig.card_padding)
-                       .gap(8.0f)
-                       .rounded(metrics::kRadiusMd)
-                       .border(1.0f, to_bamboo_color(is_selected ? palette.accent : palette.border_soft))
-                       .bg(to_bamboo_color(is_selected ? palette.active : palette.elevated));
+    Element row = div()
+                      .flex_col()
+                      .full_width()
+                      .px(14.0f)
+                      .py(10.0f)
+                      .gap(3.0f)
+                      .rounded(10.0f)
+                      .bg(is_selected ? to_bamboo_color(palette.active) : colors::transparent)
+                      .border(1.0f,
+                              is_selected ? to_bamboo_color(palette.border) : colors::transparent)
+                      .cursor(Cursor::Hand);
 
-    // Clicking the summary area selects the document without colliding with action buttons below.
-    Element selectable_summary =
-        div().flex_col().full_width().gap(5.0f).cursor(Cursor::Hand);
-    selectable_summary.on_click([&ui, controller, project_id, document_id, is_ready]() {
-        controller->select_document(project_id, document_id);
-        if (is_ready) {
-            controller->load_document_pages_async(project_id, document_id);
-            arm_background_poll(ui, controller);
+    Style hover_style = row.style();
+    hover_style.bg = to_bamboo_color(palette.hover);
+    row.hover_style(hover_style);
+
+    row.on_click([&ui, controller, project_id, document_id, is_selected, is_ready]() {
+        ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
+        if (is_selected) {
+            controller->select_document(project_id, std::nullopt);
+        } else {
+            controller->select_document(project_id, document_id);
+            ui.state().set_string(
+                kDocumentsLayoutConfig.detail_tab_state_key, is_ready ? "pages" : "details");
+            if (is_ready) {
+                controller->load_document_pages_async(project_id, document_id);
+                arm_background_poll(ui, controller);
+            }
         }
         ui.request_repaint();
     });
 
-    Element top_row = div().flex().items_start().justify_between().gap(10.0f).full_width();
-    top_row.child(text(heading)
-                      .text_size(13.5f)
+    Element top_row = div().flex().items_start().gap(10.0f).full_width();
+    top_row.child(text(lead)
+                      .text_size(14.0f)
                       .font_weight(FontWeight::SemiBold)
                       .text_color(to_bamboo_color(palette.text))
                       .text_wrap(TextWrap::Wrap)
                       .grow(1.0f)
                       .basis(px(0.0f))
                       .text_selectable(false));
-    top_row.child(build_status_pill(status_label, status_color));
-    selectable_summary.child(top_row);
+    top_row.child(build_status_indicator(document, palette));
+    row.child(top_row);
+
+    if (subtitle.has_value() && !subtitle->empty()) {
+        row.child(text(*subtitle)
+                      .text_size(13.0f)
+                      .text_color(to_bamboo_color(palette.text_2))
+                      .text_wrap(TextWrap::Wrap)
+                      .text_selectable(false));
+    }
 
     if (!metadata_line.empty()) {
-        selectable_summary.child(text(metadata_line)
-                                     .text_size(12.0f)
-                                     .text_color(to_bamboo_color(palette.text_3))
-                                     .text_wrap(TextWrap::Wrap)
-                                     .text_selectable(false));
+        row.child(text(metadata_line)
+                      .text_size(12.0f)
+                      .text_color(to_bamboo_color(palette.text_3))
+                      .text_wrap(TextWrap::Wrap)
+                      .text_selectable(false));
     }
 
     if (document.index_status == DocumentIndexStatus::Extracting &&
@@ -937,11 +1220,11 @@ bamboo::Element DocumentsView::render_document_card(
         const float progress_fraction = std::clamp(
             static_cast<float>(std::max<std::int64_t>(0, document.pages_done)) /
                 static_cast<float>(*document.page_count),
-            0.03f,
+            0.02f,
             1.0f);
         Element progress_track = div()
                                      .full_width()
-                                     .h(px(4.0f))
+                                     .h(px(3.0f))
                                      .rounded_full()
                                      .bg(to_bamboo_color(palette.border_soft));
         progress_track.child(div()
@@ -949,72 +1232,21 @@ bamboo::Element DocumentsView::render_document_card(
                                  .w(pct(progress_fraction * 100.0f))
                                  .rounded_full()
                                  .bg(to_bamboo_color(palette.status_running)));
-        selectable_summary.child(progress_track);
+        row.child(div().full_width().pt(4.0f).child(progress_track));
     }
 
-    if (document.index_status == DocumentIndexStatus::Failed &&
-        document.index_error.has_value() && !document.index_error->empty()) {
-        selectable_summary.child(text(*document.index_error)
-                                     .text_size(12.0f)
-                                     .text_color(to_bamboo_color(palette.danger))
-                                     .text_wrap(TextWrap::Wrap)
-                                     .text_selectable(false));
+    if (document.index_status == DocumentIndexStatus::Failed) {
+        row.child(text(format_failure_help(document))
+                      .text_size(12.0f)
+                      .text_color(to_bamboo_color(palette.status_failed))
+                      .text_wrap(TextWrap::Wrap)
+                      .text_selectable(false));
     }
 
-    card.child(selectable_summary);
-
-    Element action_row = div().flex().items_center().justify_between().gap(8.0f).full_width();
-    action_row.child(ui_label(
-        is_selected ? "Viewing details" : "Click to inspect",
-        11.5f,
-        to_bamboo_color(is_selected ? palette.accent : palette.text_3),
-        FontWeight::Regular));
-
-    Element button_group = div().flex().items_center().gap(6.0f).shrink(0.0f);
-
-    const std::string reindex_label =
-        document.index_status == DocumentIndexStatus::Failed ? "Retry" : "Reindex";
-    const bool reindex_disabled = is_busy || is_indexing;
-    Element reindex_button = build_styled_button(
-        reindex_label,
-        palette,
-        kDocumentsLayoutConfig.compact_button_height,
-        false,
-        false,
-        false,
-        reindex_disabled);
-    if (!reindex_disabled) {
-        reindex_button.on_click([&ui, controller, project_id, document_id]() {
-            controller->reindex_document_async(project_id, document_id);
-            arm_background_poll(ui, controller);
-            ui.request_repaint();
-        });
-    }
-    button_group.child(reindex_button);
-
-    Element delete_button = build_styled_button(
-        "Delete",
-        palette,
-        kDocumentsLayoutConfig.compact_button_height,
-        false,
-        true,
-        false,
-        is_busy);
-    if (!is_busy) {
-        delete_button.on_click([&ui, controller, project_id, document_id]() {
-            controller->delete_document_async(project_id, document_id);
-            arm_background_poll(ui, controller);
-            ui.request_repaint();
-        });
-    }
-    button_group.child(delete_button);
-
-    action_row.child(button_group);
-    card.child(action_row);
-    return card;
+    return row;
 }
 
-bamboo::Element DocumentsView::render_detail_pane(
+bamboo::Element DocumentsView::render_preview_pane(
     bamboo::Ui& ui,
     const std::shared_ptr<DocumentController>& controller,
     const DocumentWorkspaceSnapshot& view_snapshot,
@@ -1022,102 +1254,197 @@ bamboo::Element DocumentsView::render_detail_pane(
     const Palette& palette) const {
     using namespace bamboo;
 
-    const std::string active_detail_tab =
-        ui.state().get_string(kDocumentsLayoutConfig.detail_tab_state_key, "pages");
-    const bool showing_search_tab = (active_detail_tab == "search");
-    const std::string heading = sources::document_heading(selected_document);
-    const std::string metadata_line = build_document_metadata_line(selected_document, heading);
+    const bool is_ready = selected_document.index_status == DocumentIndexStatus::Ready;
+    const bool is_busy = view_snapshot.busy_document_ids.count(selected_document.id) > 0;
+    const bool is_flattened = sources::is_flattened(selected_document);
+    const bool can_read_again =
+        selected_document.index_status == DocumentIndexStatus::Failed || is_flattened;
+    const auto [lead, subtitle] = build_source_heading_parts(selected_document);
     const std::string project_id = view_snapshot.project_id;
+    const std::int64_t document_id = selected_document.id;
+    const std::string document_id_str = std::to_string(document_id);
+
+    std::string active_tab = ui.state().get_string(
+        kDocumentsLayoutConfig.detail_tab_state_key, is_ready ? "pages" : "details");
+    if (!is_ready && active_tab != "details") {
+        active_tab = "details";
+    }
+
+    const bool confirming_delete =
+        ui.state().get_string(kDocumentsLayoutConfig.confirm_delete_state_key, "") ==
+        document_id_str;
 
     Element pane = div()
                        .flex_col()
                        .size_full()
                        .min_h(px(0.0f))
-                       .bg(to_bamboo_color(palette.elevated));
+                       .p(16.0f)
+                       .gap(12.0f)
+                       .rounded(metrics::kRadiusCard)
+                       .bg(to_bamboo_color(palette.elevated))
+                       .border(1.0f, to_bamboo_color(palette.border_alpha()));
 
-    Element pane_header = div()
-                              .flex_col()
-                              .full_width()
-                              .p(kDocumentsLayoutConfig.pane_padding)
-                              .gap(10.0f)
-                              .shrink(0.0f);
-
-    Element title_row = div().flex().items_start().justify_between().gap(10.0f).full_width();
-    Element title_column = div().flex_col().gap(4.0f).grow(1.0f).basis(px(0.0f));
-    title_column.child(text(heading)
-                           .text_size(15.0f)
-                           .font_weight(FontWeight::SemiBold)
-                           .text_color(to_bamboo_color(palette.text))
-                           .text_wrap(TextWrap::Wrap));
-    if (!metadata_line.empty()) {
-        title_column.child(text(metadata_line)
-                               .text_size(12.0f)
-                               .text_color(to_bamboo_color(palette.text_3))
-                               .text_wrap(TextWrap::Wrap)
-                               .text_selectable(false));
+    // Header row: lead, subtitle, status, close icon button
+    Element header_row = div().flex().items_start().gap(10.0f).full_width().shrink(0.0f);
+    Element title_col = div().flex_col().gap(4.0f).grow(1.0f).basis(px(0.0f));
+    title_col.child(text(lead)
+                        .text_size(16.0f)
+                        .font_weight(FontWeight::SemiBold)
+                        .text_color(to_bamboo_color(palette.text))
+                        .text_wrap(TextWrap::Wrap));
+    if (subtitle.has_value() && !subtitle->empty()) {
+        title_col.child(text(*subtitle)
+                            .text_size(13.0f)
+                            .text_color(to_bamboo_color(palette.text_2))
+                            .text_wrap(TextWrap::Wrap)
+                            .text_selectable(false));
     }
-    title_row.child(title_column);
+    title_col.child(build_status_indicator(selected_document, palette));
+    header_row.child(title_col);
 
-    Element close_button = build_styled_button(
-        "Close",
-        palette,
-        kDocumentsLayoutConfig.compact_button_height,
-        false,
-        false,
-        false,
-        false);
+    Element close_button = div()
+                               .flex()
+                               .items_center()
+                               .justify_center()
+                               .size(px(kDocumentsLayoutConfig.icon_button_size),
+                                     px(kDocumentsLayoutConfig.icon_button_size))
+                               .rounded(8.0f)
+                               .cursor(Cursor::Hand)
+                               .shrink(0.0f)
+                               .child(svg_icon(icons::kClose, 15.0f, to_bamboo_color(palette.text_3)));
+    Style close_hover = close_button.style();
+    close_hover.bg = to_bamboo_color(palette.hover);
+    close_button.hover_style(close_hover);
     close_button.on_click([&ui, controller, project_id]() {
+        ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
         controller->select_document(project_id, std::nullopt);
         ui.request_repaint();
     });
-    title_row.child(close_button);
-    pane_header.child(title_row);
+    header_row.child(close_button);
+    pane.child(header_row);
 
-    Element tab_and_status_row =
-        div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
+    // Actions row: Read again (if failed/flattened), Delete with inline confirmation
+    Element actions_row = div().flex().wrap().items_center().gap(8.0f).full_width().shrink(0.0f);
+    if (can_read_again) {
+        Element reread_button = build_styled_button(
+            "Read again",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            is_busy);
+        if (!is_busy) {
+            reread_button.on_click([&ui, controller, project_id, document_id]() {
+                controller->reindex_document_async(project_id, document_id);
+                arm_background_poll(ui, controller);
+                ui.request_repaint();
+            });
+        }
+        actions_row.child(reread_button);
+    }
 
-    Element tab_buttons = div().flex().items_center().gap(6.0f);
-    Element pages_tab_button = build_styled_button(
-        "Pages",
-        palette,
-        kDocumentsLayoutConfig.compact_button_height,
-        false,
-        false,
-        !showing_search_tab,
-        false);
-    pages_tab_button.on_click([&ui]() {
-        ui.state().set_string(kDocumentsLayoutConfig.detail_tab_state_key, "pages");
-        ui.request_repaint();
-    });
+    if (confirming_delete) {
+        actions_row.child(ui_label(
+            "Delete this source?",
+            12.5f,
+            to_bamboo_color(palette.text_2),
+            FontWeight::Regular));
+        Element keep_button = build_styled_button(
+            "Keep",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            false);
+        keep_button.on_click([&ui]() {
+            ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
+            ui.request_repaint();
+        });
+        actions_row.child(keep_button);
 
-    Element search_tab_button = build_styled_button(
-        "Search",
-        palette,
-        kDocumentsLayoutConfig.compact_button_height,
-        false,
-        false,
-        showing_search_tab,
-        false);
-    search_tab_button.on_click([&ui]() {
-        ui.state().set_string(kDocumentsLayoutConfig.detail_tab_state_key, "search");
-        ui.request_repaint();
-    });
+        Element confirm_delete_button = build_styled_button(
+            "Delete",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            true,
+            is_busy);
+        if (!is_busy) {
+            confirm_delete_button.on_click([&ui, controller, project_id, document_id]() {
+                ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
+                controller->delete_document_async(project_id, document_id);
+                arm_background_poll(ui, controller);
+                ui.request_repaint();
+            });
+        }
+        actions_row.child(confirm_delete_button);
+    } else {
+        Element delete_button = build_styled_button(
+            "Delete",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            true,
+            is_busy);
+        if (!is_busy) {
+            delete_button.on_click([&ui, document_id_str]() {
+                ui.state().set_string(
+                    kDocumentsLayoutConfig.confirm_delete_state_key, document_id_str);
+                ui.request_repaint();
+            });
+        }
+        actions_row.child(delete_button);
+    }
+    pane.child(actions_row);
 
-    tab_buttons.child(pages_tab_button);
-    tab_buttons.child(search_tab_button);
-    tab_and_status_row.child(tab_buttons);
-    tab_and_status_row.child(build_status_pill(
-        sources::document_status_label(selected_document),
-        status_accent_color(selected_document, palette)));
-    pane_header.child(tab_and_status_row);
+    // Underline tab bar: Pages | Search | Details
+    Element tabs_column = div().flex_col().full_width().shrink(0.0f);
+    Element tabs_row = div().flex().items_center().gap(4.0f).full_width();
+    auto add_tab = [&](const std::string& tab_key, const std::string& tab_label) {
+        const bool disabled = !is_ready && tab_key != "details";
+        const bool is_active = active_tab == tab_key;
+        Element tab_element = div()
+                                  .flex_col()
+                                  .items_center()
+                                  .shrink(0.0f);
+        if (disabled) {
+            tab_element.opacity(0.5f);
+        } else {
+            tab_element.cursor(Cursor::Hand);
+            tab_element.on_click([&ui, tab_key]() {
+                ui.state().set_string(kDocumentsLayoutConfig.detail_tab_state_key, tab_key);
+                ui.request_repaint();
+            });
+        }
+        tab_element.child(div()
+                              .px(10.0f)
+                              .py(7.0f)
+                              .child(ui_label(
+                                  tab_label,
+                                  13.0f,
+                                  to_bamboo_color(is_active ? palette.text : palette.text_3),
+                                  is_active ? FontWeight::SemiBold : FontWeight::Regular)));
+        tab_element.child(div()
+                              .full_width()
+                              .h(px(2.0f))
+                              .bg(is_active ? to_bamboo_color(palette.text)
+                                            : colors::transparent));
+        tabs_row.child(tab_element);
+    };
 
-    pane.child(pane_header);
-    pane.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    add_tab("pages", "Pages");
+    add_tab("search", "Search");
+    add_tab("details", "Details");
+    tabs_column.child(tabs_row);
+    tabs_column.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_alpha())));
+    pane.child(tabs_column);
 
-    if (showing_search_tab) {
+    if (active_tab == "pages" && is_ready) {
+        pane.child(render_pages_tab(ui, controller, view_snapshot, selected_document, palette));
+    } else if (active_tab == "search" && is_ready) {
         pane.child(render_search_tab(ui, controller, view_snapshot, selected_document, palette));
     } else {
-        pane.child(render_pages_tab(ui, controller, view_snapshot, selected_document, palette));
+        pane.child(render_details_tab(selected_document, palette));
     }
 
     return pane;
@@ -1130,6 +1457,51 @@ bamboo::Element DocumentsView::render_pages_tab(
     const ProjectDocument& selected_document,
     const Palette& palette) const {
     using namespace bamboo;
+
+    if (view_snapshot.loading_pages) {
+        return div()
+            .flex_col()
+            .grow(1.0f)
+            .basis(px(0.0f))
+            .pt(6.0f)
+            .child(ui_label("Loading pages\xE2\x80\xA6", 13.0f, to_bamboo_color(palette.text_3)));
+    }
+
+    if (view_snapshot.pages_error_message.has_value() &&
+        !view_snapshot.pages_error_message->empty()) {
+        const std::string project_id = view_snapshot.project_id;
+        const std::int64_t document_id = selected_document.id;
+        Element error_col = div().flex_col().gap(8.0f).grow(1.0f).basis(px(0.0f));
+        error_col.child(text(*view_snapshot.pages_error_message)
+                            .text_size(13.0f)
+                            .text_color(to_bamboo_color(palette.danger))
+                            .text_wrap(TextWrap::Wrap));
+        Element retry_button = build_styled_button(
+            "Retry",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            true,
+            false);
+        retry_button.on_click([&ui, controller, project_id, document_id]() {
+            controller->load_document_pages_async(project_id, document_id);
+            arm_background_poll(ui, controller);
+            ui.request_repaint();
+        });
+        error_col.child(retry_button);
+        return error_col;
+    }
+
+    const bool multi_page = view_snapshot.selected_pages.size() > 1;
+    Element wrapper =
+        div().flex_col().grow(1.0f).basis(px(0.0f)).full_width().min_h(px(0.0f)).gap(8.0f);
+
+    if (multi_page) {
+        wrapper.child(ui_label(
+            std::to_string(view_snapshot.selected_pages.size()) + " pages",
+            12.5f,
+            to_bamboo_color(palette.text_3)));
+    }
 
     ScrollOptions pages_scroll_options;
     pages_scroll_options.enabled = true;
@@ -1146,133 +1518,41 @@ bamboo::Element DocumentsView::render_pages_tab(
                            .scroll_options(pages_scroll_options)
                            .scroll_key("cowriter_documents_pages_scroll");
 
-    Element content = div()
-                          .flex_col()
-                          .full_width()
-                          .p(kDocumentsLayoutConfig.pane_padding)
-                          .gap(12.0f);
-
-    if (selected_document.index_status != DocumentIndexStatus::Ready) {
-        const std::string status_detail =
-            selected_document.index_status == DocumentIndexStatus::Failed
-                ? selected_document.index_error.value_or(
-                      "This document could not be read. Try Reindex to retry extraction.")
-                : "Extracted pages will appear here once reading finishes.";
-        content.child(div()
-                          .flex_col()
-                          .full_width()
-                          .p(14.0f)
-                          .gap(6.0f)
-                          .rounded(metrics::kRadiusMd)
-                          .border(1.0f, to_bamboo_color(palette.border_soft))
-                          .bg(to_bamboo_color(palette.bg))
-                          .child(ui_label(
-                              sources::document_status_label(selected_document),
-                              13.0f,
-                              to_bamboo_color(status_accent_color(selected_document, palette)),
-                              FontWeight::SemiBold))
-                          .child(text(status_detail)
-                                     .text_size(13.0f)
-                                     .leading(1.45f)
-                                     .text_color(to_bamboo_color(palette.text_2))
-                                     .text_wrap(TextWrap::Wrap)));
-        viewport.child(content);
-        return viewport;
-    }
-
-    if (view_snapshot.loading_pages) {
-        content.child(ui_label(
-            "Loading extracted pages...",
-            13.0f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::Regular));
-        viewport.child(content);
-        return viewport;
-    }
-
-    if (view_snapshot.pages_error_message.has_value() &&
-        !view_snapshot.pages_error_message->empty()) {
-        const std::string project_id = view_snapshot.project_id;
-        const std::int64_t document_id = selected_document.id;
-        Element error_card = div()
-                                 .flex_col()
-                                 .full_width()
-                                 .p(14.0f)
-                                 .gap(8.0f)
-                                 .rounded(metrics::kRadiusMd)
-                                 .border(1.0f, to_bamboo_color(palette.danger_border))
-                                 .bg(to_bamboo_color(palette.danger_surface));
-        error_card.child(text(*view_snapshot.pages_error_message)
-                             .text_size(13.0f)
-                             .text_color(to_bamboo_color(palette.danger))
-                             .text_wrap(TextWrap::Wrap));
-        Element retry_button = build_styled_button(
-            "Retry",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            true,
-            false,
-            false);
-        retry_button.on_click([&ui, controller, project_id, document_id]() {
-            controller->load_document_pages_async(project_id, document_id);
-            arm_background_poll(ui, controller);
-            ui.request_repaint();
-        });
-        error_card.child(retry_button);
-        content.child(error_card);
-        viewport.child(content);
-        return viewport;
-    }
+    Element content = div().flex_col().full_width().gap(10.0f);
 
     if (view_snapshot.selected_pages.empty()) {
         content.child(ui_label(
             "No extracted pages found for this document.",
             13.0f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::Regular));
-        viewport.child(content);
-        return viewport;
-    }
-
-    content.child(ui_label(
-        std::to_string(view_snapshot.selected_pages.size()) +
-            (view_snapshot.selected_pages.size() == 1 ? " extracted page" : " extracted pages"),
-        12.0f,
-        to_bamboo_color(palette.text_3),
-        FontWeight::Medium));
-
-    for (const auto& page : view_snapshot.selected_pages) {
-        Element page_card = div()
-                                .flex_col()
-                                .full_width()
-                                .p(12.0f)
-                                .gap(8.0f)
-                                .rounded(metrics::kRadiusMd)
-                                .border(1.0f, to_bamboo_color(palette.border_soft))
-                                .bg(to_bamboo_color(palette.bg));
-        page_card.child(ui_label(
-            "PAGE " + std::to_string(page.number),
-            11.0f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::SemiBold));
-        if (is_blank_text(page.text)) {
-            page_card.child(ui_label(
-                "No text on this page.",
-                12.5f,
-                to_bamboo_color(palette.text_3),
-                FontWeight::Regular));
-        } else {
-            const std::string page_markdown_key =
-                "cowriter_document_page_" + std::to_string(selected_document.id) + "_" +
-                std::to_string(page.number);
-            page_card.child(build_markdown_block(ui, page_markdown_key, page.text, palette, 13.5f));
+            to_bamboo_color(palette.text_3)));
+    } else {
+        for (const auto& page : view_snapshot.selected_pages) {
+            Element page_block =
+                div().flex_col().full_width().p(10.0f).gap(8.0f).rounded(10.0f);
+            if (multi_page) {
+                page_block.child(ui_label(
+                    "PAGE " + std::to_string(page.number),
+                    11.0f,
+                    to_bamboo_color(palette.text_3),
+                    FontWeight::SemiBold));
+            }
+            if (!TextUtils::has_non_whitespace(page.text)) {
+                page_block.child(ui_label(
+                    "No text on this page.", 13.0f, to_bamboo_color(palette.text_3)));
+            } else {
+                const std::string page_markdown_key =
+                    "cowriter_document_page_" + std::to_string(selected_document.id) + "_" +
+                    std::to_string(page.number);
+                page_block.child(
+                    build_markdown_block(ui, page_markdown_key, page.text, palette, 14.0f));
+            }
+            content.child(page_block);
         }
-        content.child(page_card);
     }
 
     viewport.child(content);
-    return viewport;
+    wrapper.child(viewport);
+    return wrapper;
 }
 
 bamboo::Element DocumentsView::render_search_tab(
@@ -1283,11 +1563,10 @@ bamboo::Element DocumentsView::render_search_tab(
     const Palette& palette) const {
     using namespace bamboo;
 
-    const bool is_ready = selected_document.index_status == DocumentIndexStatus::Ready;
     const std::string project_id = view_snapshot.project_id;
     const std::string current_query = view_snapshot.document_search_query;
     const bool search_disabled =
-        !is_ready || view_snapshot.searching_document || is_blank_text(current_query);
+        view_snapshot.searching_document || !TextUtils::has_non_whitespace(current_query);
 
     Element container = div()
                             .flex_col()
@@ -1295,36 +1574,38 @@ bamboo::Element DocumentsView::render_search_tab(
                             .basis(px(0.0f))
                             .full_width()
                             .min_h(px(0.0f))
-                            .p(kDocumentsLayoutConfig.pane_padding)
-                            .gap(12.0f);
+                            .gap(8.0f);
 
     Element search_row = div().flex().items_center().gap(8.0f).full_width().shrink(0.0f);
-    Element search_field = build_input_field(
+    Element search_input;
+    Element search_box = build_search_input_box(
         "cowriter_documents_in_document_search_" + std::to_string(selected_document.id),
         current_query,
-        "Search words, numbers, or a quoted phrase...",
+        "Words, numbers or a \xE2\x80\x9Cquoted phrase\xE2\x80\x9D",
         palette,
-        !is_ready);
-    search_field.on_text_change([&ui, controller](const std::string& next_query) {
+        kDocumentsLayoutConfig.filter_input_height,
+        false,
+        search_input);
+    search_box.grow(1.0f).basis(px(0.0f));
+    search_input.on_text_change([&ui, controller](const std::string& next_query) {
         controller->set_document_search_query(next_query);
         ui.request_repaint();
     });
-    search_field.on_enter([&ui, controller, project_id]() {
+    search_input.on_enter([&ui, controller, project_id]() {
         const auto latest_snapshot = controller->snapshot(project_id);
-        if (!is_blank_text(latest_snapshot.document_search_query)) {
+        if (TextUtils::has_non_whitespace(latest_snapshot.document_search_query)) {
             controller->search_selected_document_async(
                 project_id, latest_snapshot.document_search_query);
             arm_background_poll(ui, controller);
             ui.request_repaint();
         }
     });
-    search_row.child(search_field);
+    search_row.child(search_box);
 
     Element search_button = build_styled_button(
-        view_snapshot.searching_document ? "Searching..." : "Search",
+        view_snapshot.searching_document ? "Searching\xE2\x80\xA6" : "Search",
         palette,
-        kDocumentsLayoutConfig.input_height,
-        true,
+        kDocumentsLayoutConfig.filter_input_height,
         false,
         false,
         search_disabled);
@@ -1338,14 +1619,10 @@ bamboo::Element DocumentsView::render_search_tab(
     search_row.child(search_button);
     container.child(search_row);
 
-    if (!is_ready) {
-        container.child(ui_label(
-            "In-document search becomes available once this source finishes indexing.",
-            12.5f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::Regular));
-        return container;
-    }
+    container.child(ui_label(
+        "The same word search chat uses, limited to this source.",
+        12.0f,
+        to_bamboo_color(palette.text_3)));
 
     if (view_snapshot.search_error_message.has_value() &&
         !view_snapshot.search_error_message->empty()) {
@@ -1374,65 +1651,167 @@ bamboo::Element DocumentsView::render_search_tab(
 
     if (view_snapshot.searching_document) {
         hits_column.child(ui_label(
-            "Searching source...",
-            13.0f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::Regular));
+            "Searching\xE2\x80\xA6", 13.0f, to_bamboo_color(palette.text_3)));
     } else if (view_snapshot.last_search_query.has_value() && view_snapshot.search_hits.empty()) {
-        hits_column.child(text("No passages match \"" + *view_snapshot.last_search_query + "\".")
-                              .text_size(13.0f)
-                              .text_color(to_bamboo_color(palette.text_3))
-                              .text_wrap(TextWrap::Wrap));
-    } else if (!view_snapshot.search_hits.empty()) {
-        hits_column.child(ui_label(
-            std::to_string(view_snapshot.search_hits.size()) +
-                (view_snapshot.search_hits.size() == 1 ? " matching passage"
-                                                       : " matching passages"),
-            12.0f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::Medium));
-
+        hits_column.child(
+            text("Nothing in this source matches \xE2\x80\x9C" + *view_snapshot.last_search_query +
+                 "\xE2\x80\x9D. Try other words, a number or a name.")
+                .text_size(13.0f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_wrap(TextWrap::Wrap));
+    } else {
         for (std::size_t hit_index = 0; hit_index < view_snapshot.search_hits.size(); ++hit_index) {
             const auto& search_hit = view_snapshot.search_hits[hit_index];
             Element hit_card = div()
                                    .flex_col()
                                    .full_width()
-                                   .p(12.0f)
+                                   .p(10.0f)
                                    .gap(6.0f)
-                                   .rounded(metrics::kRadiusMd)
-                                   .border(1.0f, to_bamboo_color(palette.border_soft))
+                                   .rounded(8.0f)
+                                   .border(1.0f, to_bamboo_color(palette.border_alpha()))
                                    .bg(to_bamboo_color(palette.bg));
 
-            Element hit_header = div().flex().items_center().justify_between().gap(8.0f).full_width();
             const std::string page_label =
                 !search_hit.pages.empty()
-                    ? ("Pages " + search_hit.pages)
-                    : ("Page " + std::to_string(search_hit.first_page));
-            hit_header.child(
-                ui_label(page_label, 12.0f, to_bamboo_color(palette.accent), FontWeight::SemiBold));
-            if (!search_hit.kind.empty()) {
-                hit_header.child(ui_label(
-                    search_hit.kind, 11.5f, to_bamboo_color(palette.text_3), FontWeight::Medium));
-            }
-            hit_card.child(hit_header);
+                    ? build_pages_label(search_hit.pages)
+                    : ("p. " + std::to_string(search_hit.first_page));
+            Element page_link =
+                div()
+                    .cursor(Cursor::Hand)
+                    .child(ui_label(
+                        page_label, 12.5f, to_bamboo_color(palette.accent), FontWeight::Medium));
+            page_link.on_click([&ui]() {
+                ui.state().set_string(kDocumentsLayoutConfig.detail_tab_state_key, "pages");
+                ui.request_repaint();
+            });
+            hit_card.child(page_link);
 
             const std::string hit_markdown_key =
                 "cowriter_document_hit_" + std::to_string(selected_document.id) + "_" +
                 std::to_string(hit_index);
-            hit_card.child(build_markdown_block(ui, hit_markdown_key, search_hit.text, palette, 13.0f));
+            hit_card.child(
+                build_markdown_block(ui, hit_markdown_key, search_hit.text, palette, 13.5f));
             hits_column.child(hit_card);
         }
-    } else {
-        hits_column.child(ui_label(
-            "Enter keywords or a phrase to search passages inside this document.",
-            12.5f,
-            to_bamboo_color(palette.text_3),
-            FontWeight::Regular));
     }
 
     hits_viewport.child(hits_column);
     container.child(hits_viewport);
     return container;
+}
+
+bamboo::Element DocumentsView::render_details_tab(
+    const ProjectDocument& selected_document, const Palette& palette) const {
+    using namespace bamboo;
+
+    ScrollOptions details_scroll_options;
+    details_scroll_options.enabled = true;
+    details_scroll_options.axis = ScrollAxis::Vertical;
+    details_scroll_options.mode = ScrollbarMode::Auto;
+
+    Element viewport = div()
+                           .flex_col()
+                           .grow(1.0f)
+                           .basis(px(0.0f))
+                           .full_width()
+                           .min_h(px(0.0f))
+                           .scroll_enabled(true)
+                           .scroll_options(details_scroll_options)
+                           .scroll_key("cowriter_documents_details_scroll");
+
+    Element content = div().flex_col().full_width().gap(12.0f);
+
+    if (selected_document.index_status == DocumentIndexStatus::Failed) {
+        content.child(build_callout_box(
+            "Why it couldn\xE2\x80\x99t be read",
+            format_failure_help(selected_document),
+            palette.status_failed,
+            palette));
+    }
+
+    if (sources::is_flattened(selected_document)) {
+        const std::string command = std::string("ollama pull ") + kDocumentsLayoutConfig.ocr_model_id;
+        content.child(build_callout_box(
+            "Tables and formulas may be flattened",
+            "This PDF was read without the OCR model, so its tables and formulas may have become "
+            "plain lines of text. To read them properly, install the model in Ollama, then choose "
+            "Read again.",
+            palette.status_warning,
+            palette,
+            command));
+    }
+
+    if (sources::is_indexing(selected_document)) {
+        content.child(build_callout_box(
+            sources::document_status_label(selected_document),
+            "Its pages and search open here once it has been read.",
+            palette.status_running,
+            palette));
+    }
+
+    auto add_fact = [&](const std::string& label, const std::string& value) {
+        if (value.empty()) {
+            return;
+        }
+        Element fact_row = div().flex().items_start().gap(12.0f).full_width();
+        fact_row.child(div()
+                           .w(px(110.0f))
+                           .shrink(0.0f)
+                           .child(ui_label(label, 12.5f, to_bamboo_color(palette.text_3))));
+        fact_row.child(text(value)
+                           .text_size(12.5f)
+                           .leading(1.45f)
+                           .text_color(to_bamboo_color(palette.text_2))
+                           .text_wrap(TextWrap::Wrap)
+                           .grow(1.0f)
+                           .basis(px(0.0f))
+                           .text_selectable(true));
+        content.child(fact_row);
+    };
+
+    if (selected_document.title.has_value() && TextUtils::has_non_whitespace(*selected_document.title)) {
+        add_fact("Title", TextUtils::trim(*selected_document.title));
+    }
+    if (!selected_document.authors.empty()) {
+        std::string joined_authors;
+        for (std::size_t author_index = 0; author_index < selected_document.authors.size();
+             ++author_index) {
+            if (author_index > 0) {
+                joined_authors += "; ";
+            }
+            joined_authors += selected_document.authors[author_index];
+        }
+        add_fact("Authors", joined_authors);
+    }
+    if (selected_document.year.has_value()) {
+        add_fact("Year", std::to_string(*selected_document.year));
+    }
+    if (selected_document.language.has_value() &&
+        TextUtils::has_non_whitespace(*selected_document.language)) {
+        add_fact("Language", format_language_name(TextUtils::trim_view(*selected_document.language)));
+    }
+
+    std::string size_text = sources::format_file_size(selected_document.size_bytes);
+    if (selected_document.page_count.has_value() && *selected_document.page_count > 0) {
+        size_text += ", " + std::to_string(*selected_document.page_count) +
+                     (*selected_document.page_count == 1 ? " page" : " pages");
+    }
+
+    Element divider = div().full_width().pt(2.0f).child(
+        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)));
+    content.child(divider);
+
+    add_fact("File", selected_document.filename);
+    add_fact("Size", size_text);
+    if (!selected_document.created_at.empty()) {
+        add_fact("Added", format_relative_time(selected_document.created_at));
+    }
+    if (const auto how = extraction_method_label(selected_document); how.has_value()) {
+        add_fact("How it was read", *how);
+    }
+
+    viewport.child(content);
+    return viewport;
 }
 
 }  // namespace cowriter::ui
