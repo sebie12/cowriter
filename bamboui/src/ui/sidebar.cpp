@@ -1,6 +1,8 @@
 #include "ui/sidebar.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -13,6 +15,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "core/prefs.hpp"
 #include "core/providers.hpp"
 #include "core/text_utils.hpp"
 #include "ui/shell.hpp"
@@ -43,15 +46,125 @@ constexpr std::array<WorkspaceTabSpec, 6> kWorkspaceTabs = {{
     {WorkspaceTab::Citations, "Citations", "Claims in your writing and the sources that back them", icons::kCite, "6"},
 }};
 
+constexpr const char* kTrashIcon =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
+
 struct SidebarUiState {
     bool switcher_open = false;
     bool help_open = false;
     bool workspace_open = true;
+    std::optional<std::string> pending_delete_project_id;
 };
 
 SidebarUiState& sidebar_ui_state() {
     static SidebarUiState instance;
     return instance;
+}
+
+std::atomic<bool> g_delete_in_flight{false};
+std::atomic<std::uint64_t> g_delete_version{0};
+std::atomic<std::uint64_t> g_delete_painted_version{0};
+std::atomic<bool> g_delete_poll_armed{false};
+
+void schedule_delete_poll(bamboo::Ui& ui) {
+    const bool needs_poll =
+        g_delete_in_flight.load(std::memory_order_acquire) ||
+        g_delete_painted_version.load(std::memory_order_acquire) !=
+            g_delete_version.load(std::memory_order_acquire);
+    if (!needs_poll) {
+        return;
+    }
+
+    bool expected_armed = false;
+    if (!g_delete_poll_armed.compare_exchange_strong(
+            expected_armed, true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    const std::uint64_t timer_id = ui.schedule_after(0.08f, [&ui]() {
+        g_delete_poll_armed.store(false, std::memory_order_release);
+        if (g_delete_in_flight.load(std::memory_order_acquire)) {
+            schedule_delete_poll(ui);
+        }
+        ui.request_repaint();
+    });
+    if (timer_id == 0) {
+        g_delete_poll_armed.store(false, std::memory_order_release);
+    }
+}
+
+void persist_preferences_locked(const AppState& state) {
+    DesktopPrefs preferences = load_prefs();
+    preferences.last_project_id = state.selected_project_id;
+    preferences.last_connection_id = state.selected_connection_id;
+    preferences.last_model_id = state.selected_model_id;
+    preferences.appearance = state.dark_mode ? "dark" : "light";
+    preferences.sidebar_collapsed = state.sidebar_collapsed;
+    preferences.chat_stats_open = state.show_chat_stats;
+    preferences.zoom = app_zoom();
+    save_prefs(preferences);
+}
+
+void start_delete_project(AppState& state, bamboo::Ui& ui, const std::string& project_id) {
+    if (project_id.empty()) {
+        return;
+    }
+    if (g_delete_in_flight.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    std::shared_ptr<CowriterApi> api_client;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        api_client = state.api;
+        if (!api_client) {
+            g_delete_in_flight.store(false, std::memory_order_release);
+            return;
+        }
+        state.last_error.reset();
+    }
+
+    SidebarUiState& menu_state = sidebar_ui_state();
+    menu_state.pending_delete_project_id.reset();
+    menu_state.switcher_open = false;
+
+    schedule_delete_poll(ui);
+    ui.request_repaint();
+
+    std::thread([&state, api_client = std::move(api_client), project_id]() {
+        const EmptyResult delete_result = api_client->delete_project(project_id);
+        {
+            std::lock_guard<std::mutex> lock(state.mu);
+            if (delete_result.ok()) {
+                state.projects.erase(
+                    std::remove_if(
+                        state.projects.begin(),
+                        state.projects.end(),
+                        [&project_id](const Project& project) {
+                            return project.id == project_id;
+                        }),
+                    state.projects.end());
+                state.documents_by_project.erase(project_id);
+                state.stats_by_project.erase(project_id);
+                if (state.selected_project_id.has_value() &&
+                    *state.selected_project_id == project_id) {
+                    state.selected_project_id.reset();
+                    state.active_tab = WorkspaceTab::Landing;
+                    state.settings_open = false;
+                }
+                state.last_error.reset();
+                persist_preferences_locked(state);
+            } else {
+                state.last_error =
+                    delete_result.error.has_value() &&
+                            TextUtils::has_non_whitespace(delete_result.error->message)
+                        ? delete_result.error->message
+                        : std::string("Failed to delete project");
+            }
+        }
+        g_delete_version.fetch_add(1, std::memory_order_acq_rel);
+        g_delete_in_flight.store(false, std::memory_order_release);
+    }).detach();
 }
 
 }  // namespace
@@ -61,6 +174,7 @@ bool close_sidebar_popovers() {
     const bool had_open_popover = local_ui.switcher_open || local_ui.help_open;
     local_ui.switcher_open = false;
     local_ui.help_open = false;
+    local_ui.pending_delete_project_id.reset();
     return had_open_popover;
 }
 
@@ -243,7 +357,7 @@ bamboo::Element build_switcher_menu(
     using namespace bamboo;
 
     Element panel = build_menu_panel(palette, 276.0f);
-    panel.max_h(px(360.0f));
+    panel.max_h(px(420.0f));
     panel.child(build_menu_header("Switch project", palette));
 
     ScrollOptions scroll_options;
@@ -295,6 +409,7 @@ bamboo::Element build_switcher_menu(
         const std::string target_id = project.id;
         list.child(build_menu_item(nullptr, project.title, palette, [&state, &ui, target_id]() {
             sidebar_ui_state().switcher_open = false;
+            sidebar_ui_state().pending_delete_project_id.reset();
             select_project_and_open(state, ui, target_id);
         }));
         ++shown_count;
@@ -309,18 +424,128 @@ bamboo::Element build_switcher_menu(
         const std::string folder_to_open = *active_project.path;
         list.child(build_menu_item(icons::kFolder, "Open folder", palette, [&ui, folder_to_open]() {
             sidebar_ui_state().switcher_open = false;
+            sidebar_ui_state().pending_delete_project_id.reset();
             open_directory_in_file_manager(folder_to_open);
             ui.request_repaint();
         }));
     }
     list.child(build_menu_item(icons::kProjects, "All projects", palette, [&state, &ui]() {
         sidebar_ui_state().switcher_open = false;
+        sidebar_ui_state().pending_delete_project_id.reset();
         open_landing(state, ui);
     }));
     list.child(build_menu_item(icons::kFolderPlus, "New project", palette, [&state, &ui]() {
         sidebar_ui_state().switcher_open = false;
+        sidebar_ui_state().pending_delete_project_id.reset();
         open_new_project_modal(state, ui);
     }));
+
+    if (!active_project.id.empty()) {
+        list.child(div().h(px(1.0f)).my(4.0f).full_width().bg(to_bamboo_color(palette.border_soft)));
+        const SidebarUiState& menu_state = sidebar_ui_state();
+        const bool is_confirming_delete =
+            menu_state.pending_delete_project_id.has_value() &&
+            *menu_state.pending_delete_project_id == active_project.id;
+        const bool delete_in_flight = g_delete_in_flight.load(std::memory_order_acquire);
+        const std::string target_project_id = active_project.id;
+
+        if (is_confirming_delete) {
+            Element confirmation_box = div()
+                                           .flex_col()
+                                           .gap(8.0f)
+                                           .p(8.0f)
+                                           .full_width()
+                                           .rounded(metrics::kRadiusMd)
+                                           .border(1.0f, to_bamboo_color(palette.danger_border))
+                                           .bg(to_bamboo_color(palette.danger_surface));
+            confirmation_box.child(ui_label(
+                "Delete this project?",
+                12.5f,
+                to_bamboo_color(palette.danger),
+                FontWeight::SemiBold));
+
+            Element button_row = div().flex().items_center().gap(6.0f).full_width();
+
+            Element keep_button = div()
+                                      .flex()
+                                      .items_center()
+                                      .justify_center()
+                                      .h(px(28.0f))
+                                      .grow(1.0f)
+                                      .basis(px(0.0f))
+                                      .rounded(metrics::kRadiusControl)
+                                      .border(1.0f, to_bamboo_color(palette.border))
+                                      .bg(to_bamboo_color(palette.elevated))
+                                      .cursor(Cursor::Hand);
+            Style keep_hover = keep_button.style();
+            keep_hover.bg = to_bamboo_color(palette.hover);
+            keep_button.hover_style(keep_hover);
+            keep_button.child(
+                ui_label("Keep", 12.5f, to_bamboo_color(palette.text), FontWeight::Medium));
+            keep_button.on_click([&ui]() {
+                sidebar_ui_state().pending_delete_project_id.reset();
+                ui.request_repaint();
+            });
+            button_row.child(keep_button);
+
+            Element confirm_button = div()
+                                         .flex()
+                                         .items_center()
+                                         .justify_center()
+                                         .h(px(28.0f))
+                                         .grow(1.0f)
+                                         .basis(px(0.0f))
+                                         .rounded(metrics::kRadiusControl)
+                                         .border(1.0f, to_bamboo_color(palette.danger_border))
+                                         .bg(to_bamboo_color(palette.danger_surface))
+                                         .cursor(delete_in_flight ? Cursor::Arrow : Cursor::Hand);
+            if (!delete_in_flight) {
+                Style confirm_hover = confirm_button.style();
+                confirm_hover.bg = to_bamboo_color(palette.danger_border);
+                confirm_button.hover_style(confirm_hover);
+                confirm_button.on_click([&state, &ui, target_project_id]() {
+                    start_delete_project(state, ui, target_project_id);
+                });
+            }
+            confirm_button.child(ui_label(
+                delete_in_flight ? "Deleting\xE2\x80\xA6" : "Delete",
+                12.5f,
+                to_bamboo_color(palette.danger),
+                FontWeight::SemiBold));
+            button_row.child(confirm_button);
+
+            confirmation_box.child(button_row);
+            list.child(confirmation_box);
+        } else {
+            Element delete_item = div()
+                                      .flex()
+                                      .items_center()
+                                      .gap(10.0f)
+                                      .h(px(36.0f))
+                                      .px(10.0f)
+                                      .full_width()
+                                      .rounded(metrics::kRadiusControl)
+                                      .cursor(delete_in_flight ? Cursor::Arrow : Cursor::Hand);
+            if (!delete_in_flight) {
+                Style delete_hover = delete_item.style();
+                delete_hover.bg = to_bamboo_color(palette.danger_surface);
+                delete_item.hover_style(delete_hover);
+                delete_item.on_click([&ui, target_project_id]() {
+                    sidebar_ui_state().pending_delete_project_id = target_project_id;
+                    ui.request_repaint();
+                });
+            }
+            delete_item.child(svg_icon(kTrashIcon, 15.0f, to_bamboo_color(palette.danger)));
+            delete_item.child(ui_label(
+                                  delete_in_flight ? "Deleting\xE2\x80\xA6" : "Delete project",
+                                  13.5f,
+                                  to_bamboo_color(palette.danger))
+                                  .grow(1.0f)
+                                  .basis(px(0.0f))
+                                  .ellipsis());
+            list.child(delete_item);
+        }
+    }
 
     panel.child(list);
 
@@ -490,6 +715,10 @@ SidebarView::SidebarView(AppState& state) : state_(state) {}
 bamboo::Element SidebarView::render(bamboo::Ui& ui) {
     using namespace bamboo;
 
+    g_delete_painted_version.store(
+        g_delete_version.load(std::memory_order_acquire), std::memory_order_release);
+    schedule_delete_poll(ui);
+
     Palette palette;
     WorkspaceTab active_tab = WorkspaceTab::Work;
     bool settings_open = false;
@@ -634,6 +863,9 @@ bamboo::Element SidebarView::render(bamboo::Ui& ui) {
     switcher.on_click([&ui]() {
         SidebarUiState& menu_state = sidebar_ui_state();
         menu_state.switcher_open = !menu_state.switcher_open;
+        if (!menu_state.switcher_open) {
+            menu_state.pending_delete_project_id.reset();
+        }
         menu_state.help_open = false;
         ui.request_repaint();
     });
