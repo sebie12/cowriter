@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/prefs.hpp"
+#include "core/prepare_math.hpp"
 #include "core/providers.hpp"
 #include "core/text_utils.hpp"
 #include "ui/shell.hpp"
@@ -78,6 +79,8 @@ inline constexpr const char* kCopy =
     R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5" stroke="#fff" stroke-width="1.3"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4.5A1.5 1.5 0 0 0 3 4v6.5A1.5 1.5 0 0 0 4.5 12H5.5" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>)";
 inline constexpr const char* kTool =
     R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M9.7 2.8a3.2 3.2 0 0 0-3.9 4.1L2.6 10.1a1.5 1.5 0 0 0 2.1 2.1l3.2-3.2a3.2 3.2 0 0 0 4.1-3.9L10.3 6.8 9.2 5.7l1.7-1.7a3.2 3.2 0 0 0-1.2-1.2Z" stroke="#fff" stroke-width="1.25" stroke-linejoin="round"/></svg>)";
+inline constexpr const char* kCheck =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m3.5 8.5 3 3 6-6.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
 }  // namespace chat_icons
 
 std::atomic<std::uint64_t> g_last_painted_chat_revision{0};
@@ -106,6 +109,28 @@ std::string format_message_time(const std::string& iso_timestamp) {
         return iso_timestamp.substr(time_marker + 1, 5);
     }
     return {};
+}
+
+std::optional<std::string> format_tool_payload_preview(const nlohmann::json& payload) {
+    constexpr std::size_t kMaxPreviewCodepoints = 1200;
+    if (payload.is_null()) {
+        return std::nullopt;
+    }
+    std::string formatted;
+    if (payload.is_string()) {
+        formatted = payload.get<std::string>();
+    } else if (payload.is_object() && payload.empty()) {
+        return std::nullopt;
+    } else {
+        formatted = payload.dump(2);
+    }
+    if (!TextUtils::has_non_whitespace(formatted)) {
+        return std::nullopt;
+    }
+    if (TextUtils::utf8_codepoint_count(formatted) > kMaxPreviewCodepoints) {
+        return TextUtils::truncate_utf8(formatted, kMaxPreviewCodepoints) + "\n…";
+    }
+    return formatted;
 }
 
 void persist_selected_model_locked(const AppState& state_locked) {
@@ -634,6 +659,199 @@ bamboo::Element ChatView::render_message_actions(
     return actions_row;
 }
 
+bamboo::Element ChatView::render_tool_call_row(
+    bamboo::Ui& ui,
+    const std::string& fallback_key,
+    const ToolCall& tool_call,
+    const Palette& palette) const {
+    using namespace bamboo;
+    const std::string call_key = tool_call.id.empty() ? fallback_key : tool_call.id;
+    const std::string expanded_state_key = "cowriter.chat.tool_expanded." + call_key;
+    const bool is_expanded = ui.state().get_bool(expanded_state_key, false);
+
+    const char* status_label = "Pending";
+    RgbHex status_color = palette.status_pending;
+    switch (tool_call.status) {
+        case ToolCallStatus::Pending:
+            status_label = "Pending";
+            status_color = palette.status_pending;
+            break;
+        case ToolCallStatus::Running:
+            status_label = "Running";
+            status_color = palette.status_running;
+            break;
+        case ToolCallStatus::Completed:
+            status_label = "Completed";
+            status_color = palette.status_completed;
+            break;
+        case ToolCallStatus::Failed:
+            status_label = "Failed";
+            status_color = palette.status_failed;
+            break;
+    }
+
+    const RgbHex border_color = (tool_call.status == ToolCallStatus::Failed)
+                                    ? with_alpha(palette.status_failed, 42)
+                                    : palette.border_alpha();
+
+    Element container = div()
+                            .flex_col()
+                            .full_width()
+                            .clip()
+                            .rounded(14.0f)
+                            .border(1.0f, to_bamboo_color(border_color))
+                            .bg(to_bamboo_color(with_alpha(palette.elevated, 72)));
+
+    Element header_row = div()
+                             .flex()
+                             .items_center()
+                             .gap(8.0f)
+                             .min_h(px(36.0f))
+                             .p(7.0f)
+                             .cursor(Cursor::Hand)
+                             .on_click([&ui, expanded_state_key, is_expanded]() {
+                                 ui.state().set_bool(expanded_state_key, !is_expanded);
+                                 ui.request_repaint();
+                             });
+    Style header_hover;
+    header_hover.bg = to_bamboo_color(with_alpha(palette.hover, 70));
+    header_row.hover_style(header_hover);
+
+    header_row.child(div()
+                         .size(px(22.0f), px(22.0f))
+                         .flex()
+                         .items_center()
+                         .justify_center()
+                         .rounded(7.0f)
+                         .bg(to_bamboo_color(palette.hover))
+                         .shrink(0.0f)
+                         .child(svg_icon(
+                             chat_icons::kTool, 13.0f, to_bamboo_color(palette.text_2))));
+
+    header_row.child(div()
+                         .grow(1.0f)
+                         .basis(px(0.0f))
+                         .child(text(tool_call.tool_name)
+                                    .text_size(12.0f)
+                                    .font_weight(FontWeight::SemiBold)
+                                    .text_color(to_bamboo_color(palette.text))
+                                    .ellipsis()
+                                    .text_selectable(false)));
+
+    Element status_badge = div().flex().items_center().gap(5.0f).shrink(0.0f);
+    if (tool_call.status == ToolCallStatus::Completed) {
+        status_badge.child(
+            svg_icon(chat_icons::kCheck, 13.0f, to_bamboo_color(status_color)));
+    } else if (tool_call.status == ToolCallStatus::Failed) {
+        status_badge.child(svg_icon(icons::kClose, 13.0f, to_bamboo_color(status_color)));
+    } else {
+        status_badge.child(div()
+                               .size(px(7.0f), px(7.0f))
+                               .rounded_full()
+                               .bg(to_bamboo_color(status_color))
+                               .shrink(0.0f));
+    }
+    status_badge.child(text(status_label)
+                           .text_size(11.0f)
+                           .font_weight(FontWeight::SemiBold)
+                           .text_color(to_bamboo_color(status_color))
+                           .text_selectable(false));
+    header_row.child(status_badge);
+
+    header_row.child(svg_icon(
+        is_expanded ? chat_icons::kChevronDown : icons::kChevronRight,
+        14.0f,
+        to_bamboo_color(palette.text_3)));
+
+    container.child(header_row);
+
+    if (is_expanded) {
+        Element details_panel = div().flex_col().gap(10.0f).p(12.0f);
+        container.child(div()
+                            .full_width()
+                            .h(px(1.0f))
+                            .bg(to_bamboo_color(palette.border_alpha())));
+
+        auto build_meta_item = [&](const char* label, const std::string& value) {
+            return div()
+                .flex_col()
+                .gap(2.0f)
+                .child(text(label)
+                           .text_size(10.0f)
+                           .font_weight(FontWeight::SemiBold)
+                           .text_color(to_bamboo_color(palette.text_3))
+                           .text_selectable(false))
+                .child(text(value)
+                           .text_size(11.0f)
+                           .text_color(to_bamboo_color(palette.text_2))
+                           .ellipsis());
+        };
+
+        Element metadata_row = div().flex().items_start().gap(18.0f).wrap();
+        metadata_row.child(build_meta_item("STATUS", status_label));
+        if (tool_call.model.has_value() && !tool_call.model->empty()) {
+            metadata_row.child(build_meta_item("MODEL", *tool_call.model));
+        }
+        const std::string called_time = format_message_time(tool_call.called_at);
+        if (!called_time.empty()) {
+            metadata_row.child(build_meta_item("CALLED", called_time));
+        }
+        details_panel.child(metadata_row);
+
+        auto build_payload_block = [&](const char* label,
+                                       const std::optional<std::string>& content,
+                                       const char* empty_hint,
+                                       RgbHex text_color) {
+            Element block = div().flex_col().gap(4.0f).full_width();
+            block.child(text(label)
+                            .text_size(10.0f)
+                            .font_weight(FontWeight::SemiBold)
+                            .text_color(to_bamboo_color(palette.text_3))
+                            .text_selectable(false));
+            if (content.has_value()) {
+                block.child(div()
+                                .full_width()
+                                .p(10.0f)
+                                .rounded(6.0f)
+                                .border(1.0f, to_bamboo_color(palette.border_soft))
+                                .bg(to_bamboo_color(palette.sidebar))
+                                .clip()
+                                .child(text(*content)
+                                           .text_size(11.0f)
+                                           .leading(1.5f)
+                                           .text_color(to_bamboo_color(text_color))
+                                           .text_wrap(TextWrap::Wrap)
+                                           .text_selectable(true)));
+            } else {
+                block.child(text(empty_hint)
+                                .text_size(11.0f)
+                                .text_color(to_bamboo_color(palette.text_3))
+                                .text_selectable(false));
+            }
+            return block;
+        };
+
+        details_panel.child(build_payload_block(
+            "INPUT",
+            format_tool_payload_preview(tool_call.input),
+            "No input parameters.",
+            palette.text_2));
+        details_panel.child(build_payload_block(
+            "OUTPUT",
+            format_tool_payload_preview(tool_call.output),
+            "No output available yet.",
+            palette.text_2));
+        if (tool_call.error.has_value() && !tool_call.error->empty()) {
+            details_panel.child(build_payload_block(
+                "ERROR", tool_call.error, "", palette.status_failed));
+        }
+
+        container.child(details_panel);
+    }
+
+    return container;
+}
+
 bamboo::Element ChatView::render_sources_strip(
     bamboo::Ui& ui,
     const std::string& message_id,
@@ -1068,8 +1286,10 @@ bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_
         const auto& grouped_reply = grouped_replies[reply_index];
         const auto& message = grouped_reply.message;
         const bool has_sources = !grouped_reply.sources.empty();
-        const float bottom_spacing = has_sources ? kChatLayoutConfig.timeline_tight_gap
-                                                 : kChatLayoutConfig.timeline_message_gap;
+        const bool has_tool_calls = !grouped_reply.tool_calls.empty();
+        const bool has_attachments = has_sources || has_tool_calls;
+        const float bottom_spacing = has_attachments ? kChatLayoutConfig.timeline_tight_gap
+                                                     : kChatLayoutConfig.timeline_message_gap;
 
         if (message.role == Role::User) {
             Element user_row = div().flex_col().items_end().full_width().pb(bottom_spacing);
@@ -1098,7 +1318,7 @@ bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_
 
             if (!message.content.empty()) {
                 markdown::ViewProps markdown_props;
-                markdown_props.source = message.content;
+                markdown_props.source = cowriter::math::prepare_math(message.content);
                 markdown_props.key = "cowriter_chat_markdown_" +
                                      (message.id.empty() ? std::to_string(reply_index)
                                                          : message.id);
@@ -1150,6 +1370,26 @@ bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_
             }
 
             timeline_content.child(assistant_row);
+
+            if (has_tool_calls) {
+                const std::string reply_section_id =
+                    message.id.empty() ? ("turn_" + std::to_string(reply_index)) : message.id;
+                Element tools_container = div()
+                                              .flex_col()
+                                              .full_width()
+                                              .gap(6.0f)
+                                              .pb(has_sources
+                                                      ? kChatLayoutConfig.timeline_tight_gap
+                                                      : kChatLayoutConfig.timeline_message_gap);
+                for (std::size_t tool_index = 0; tool_index < grouped_reply.tool_calls.size();
+                     ++tool_index) {
+                    const std::string fallback_tool_key =
+                        reply_section_id + "_tool_" + std::to_string(tool_index);
+                    tools_container.child(render_tool_call_row(
+                        ui, fallback_tool_key, grouped_reply.tool_calls[tool_index], palette));
+                }
+                timeline_content.child(tools_container);
+            }
 
             if (has_sources) {
                 const std::string source_section_id =
@@ -1274,6 +1514,11 @@ bamboo::Element ChatView::render_composer_footer(
         }
         ui.request_repaint();
     });
+    if (view_model.has_project && !view_model.chat_streaming) {
+        composer_input.on_enter([&ui, &state_reference]() {
+            ChatView(state_reference).dispatch_send_message(ui);
+        });
+    }
     composer_card.child(composer_input);
 
     if (view_model.chat_streaming) {

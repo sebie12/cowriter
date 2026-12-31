@@ -49,6 +49,11 @@ private:
     bamboo::Element render_timeline(bamboo::Ui& ui, const ViewModel& view_model) const;
     bamboo::Element render_message_actions(
         bamboo::Ui& ui, const Message& message, const Palette& palette) const;
+    bamboo::Element render_tool_call_row(
+        bamboo::Ui& ui,
+        const std::string& fallback_key,
+        const ToolCall& tool_call,
+        const Palette& palette) const;
     bamboo::Element render_sources_strip(
         bamboo::Ui& ui,
         const std::string& message_id,
