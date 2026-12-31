@@ -9,9 +9,8 @@
 #include <thread>
 #include <unordered_set>
 
-#include <bamboo/components/resize/ResizeApi.hpp>
-
 #include "core/prefs.hpp"
+#include "core/text_utils.hpp"
 #include "ui/chat_view.hpp"
 #include "ui/citations_view.hpp"
 #include "ui/documents_view.hpp"
@@ -51,7 +50,6 @@ void schedule_background_poll(bamboo::Ui& ui) {
         ui.request_repaint();
     });
     if (timer_id == 0) {
-        // Headless/offscreen host without timer support.
         g_poll_armed.store(false, std::memory_order_release);
     }
 }
@@ -86,333 +84,50 @@ void ensure_initial_load(AppState& state, bamboo::Ui& ui) {
     }
 }
 
-bamboo::Element build_header_button(
-    const char* svg_markup,
-    const std::string& label,
-    bool active,
-    const Palette& palette,
-    std::function<void()> on_click) {
-    using namespace bamboo;
-
-    const Color background_color =
-        active ? to_bamboo_color(palette.accent_surface()) : colors::transparent;
-    const Color foreground_color =
-        active ? to_bamboo_color(palette.text) : to_bamboo_color(palette.text_2);
-    const Color icon_tint =
-        active ? to_bamboo_color(palette.accent) : to_bamboo_color(palette.text_2);
-
-    Element button = div()
-                         .flex()
-                         .items_center()
-                         .justify_center()
-                         .gap(6.0f)
-                         .h(px(28.0f))
-                         .px(label.empty() ? 6.0f : 9.0f)
-                         .rounded(metrics::kRadiusControl)
-                         .bg(background_color)
-                         .cursor(Cursor::Hand)
-                         .shrink(0.0f);
-    if (label.empty()) {
-        button.w(px(28.0f));
-    }
-    if (active) {
-        button.border(1.0f, to_bamboo_color(palette.border_soft));
-    }
-
-    Style hover_style = button.style();
-    hover_style.bg = to_bamboo_color(active ? palette.active : palette.hover);
-    button.hover_style(hover_style);
-
-    if (svg_markup != nullptr) {
-        button.child(svg_icon(svg_markup, 14.0f, icon_tint));
-    }
-    if (!label.empty()) {
-        button.child(ui_label(
-            label, 12.5f, foreground_color, active ? FontWeight::Medium : FontWeight::Regular));
-    }
-    button.on_click(std::move(on_click));
-    return button;
-}
-
-bamboo::Element build_header_bar(
-    bamboo::Ui& ui,
-    AppState& state,
-    const Palette& palette,
-    WorkspaceTab effective_tab,
-    bool settings_open,
-    bool sidebar_collapsed,
-    bool dark_mode,
-    bool server_unreachable,
-    bool loading_projects,
-    const std::optional<std::string>& project_title,
-    bool project_path_missing) {
-    using namespace bamboo;
-
-    Element header = div()
-                         .flex()
-                         .items_center()
-                         .justify_between()
-                         .gap(12.0f)
-                         .h(px(metrics::kHeaderHeight))
-                         .full_width()
-                         .px(10.0f)
-                         .shrink(0.0f);
-
-    // Left cluster: sidebar toggle + breadcrumb
-    Element left_cluster = div().flex().items_center().gap(8.0f).grow(1.0f).basis(px(0.0f));
-
-    left_cluster.child(build_header_button(
-        icons::kPanel,
-        "",
-        sidebar_collapsed,
-        palette,
-        [&state, &ui]() { toggle_sidebar_collapsed(state, ui); }));
-
-    Element breadcrumb = div().flex().items_center().gap(6.0f).grow(1.0f).basis(px(0.0f));
-
-    if (project_title.has_value() && (effective_tab != WorkspaceTab::Landing || settings_open)) {
-        Element project_crumb = div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(5.0f)
-                                    .px(6.0f)
-                                    .py(3.0f)
-                                    .rounded(metrics::kRadiusSm)
-                                    .cursor(Cursor::Hand);
-        Style project_hover_style = project_crumb.style();
-        project_hover_style.bg = to_bamboo_color(palette.hover);
-        project_crumb.hover_style(project_hover_style);
-
-        if (project_path_missing) {
-            project_crumb.child(div()
-                                    .size(px(6.0f), px(6.0f))
-                                    .rounded_full()
-                                    .bg(to_bamboo_color(palette.status_warning)));
-        }
-        project_crumb.child(
-            ui_label(*project_title, 13.0f, to_bamboo_color(palette.text_2), FontWeight::Medium)
-                .ellipsis());
-        project_crumb.on_click([&state, &ui, settings_open]() {
-            if (settings_open) {
-                toggle_settings(state, ui);
-            } else {
-                open_landing(state, ui);
-            }
-        });
-        breadcrumb.child(project_crumb);
-        breadcrumb.child(ui_label("/", 12.0f, to_bamboo_color(palette.text_3)));
-        breadcrumb.child(ui_label(
-            workspace_tab_label(effective_tab),
-            13.0f,
-            to_bamboo_color(palette.text),
-            FontWeight::SemiBold));
-    } else if (settings_open) {
-        Element home_crumb = div()
-                                 .px(6.0f)
-                                 .py(3.0f)
-                                 .rounded(metrics::kRadiusSm)
-                                 .cursor(Cursor::Hand);
-        Style home_hover_style = home_crumb.style();
-        home_hover_style.bg = to_bamboo_color(palette.hover);
-        home_crumb.hover_style(home_hover_style);
-        home_crumb.child(
-            ui_label("Home", 13.0f, to_bamboo_color(palette.text_2), FontWeight::Medium));
-        home_crumb.on_click([&state, &ui]() { open_landing(state, ui); });
-        breadcrumb.child(home_crumb);
-        breadcrumb.child(ui_label("/", 12.0f, to_bamboo_color(palette.text_3)));
-        breadcrumb.child(
-            ui_label("Settings", 13.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    } else {
-        breadcrumb.child(
-            ui_label("Home", 13.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    }
-
-    left_cluster.child(breadcrumb);
-    header.child(left_cluster);
-
-    // Right cluster: status pill + theme indicator/toggle + Settings toggle
-    Element right_cluster = div().flex().items_center().gap(6.0f).shrink(0.0f);
-
-    if (server_unreachable) {
-        Element status_pill = div()
-                                  .flex()
-                                  .items_center()
-                                  .gap(5.0f)
-                                  .h(px(24.0f))
-                                  .px(8.0f)
-                                  .rounded_full()
-                                  .bg(to_bamboo_color(palette.warning_surface()))
-                                  .border(1.0f, to_bamboo_color(palette.warning_border()));
-        status_pill.child(div()
-                              .size(px(6.0f), px(6.0f))
-                              .rounded_full()
-                              .bg(to_bamboo_color(palette.status_warning)));
-        status_pill.child(ui_label(
-            "Server offline",
-            11.5f,
-            to_bamboo_color(palette.status_warning),
-            FontWeight::Medium));
-        right_cluster.child(status_pill);
-    } else if (loading_projects) {
-        Element status_pill = div()
-                                  .flex()
-                                  .items_center()
-                                  .gap(5.0f)
-                                  .h(px(24.0f))
-                                  .px(8.0f)
-                                  .rounded_full()
-                                  .bg(to_bamboo_color(palette.elevated))
-                                  .border(1.0f, to_bamboo_color(palette.border_soft));
-        status_pill.child(div()
-                              .size(px(6.0f), px(6.0f))
-                              .rounded_full()
-                              .bg(to_bamboo_color(palette.status_running)));
-        status_pill.child(
-            ui_label("Syncing...", 11.5f, to_bamboo_color(palette.text_3), FontWeight::Medium));
-        right_cluster.child(status_pill);
-    }
-
-    right_cluster.child(build_header_button(
-        icons::kProjects,
-        "New Project",
-        state.project_modal_controller && state.project_modal_controller->is_open(),
-        palette,
-        [&state, &ui]() {
-            if (state.project_modal_controller) {
-                state.project_modal_controller->open();
-                ui.request_repaint();
-            }
-        }));
-
-    right_cluster.child(build_header_button(
-        icons::kAppearance,
-        dark_mode ? "Dark" : "Light",
-        false,
-        palette,
-        [&state, &ui]() { toggle_dark_mode(state, ui); }));
-
-    right_cluster.child(build_header_button(
-        icons::kSettings,
-        "Settings",
-        settings_open,
-        palette,
-        [&state, &ui]() { toggle_settings(state, ui); }));
-
-    header.child(right_cluster);
-    return header;
-}
-
-bamboo::Element build_server_down_banner(
-    bamboo::Ui& ui,
-    AppState& state,
-    const Palette& palette,
-    bool loading_projects,
-    const std::string& api_base_url) {
-    using namespace bamboo;
-
-    Element banner = div()
-                         .flex()
-                         .items_center()
-                         .justify_between()
-                         .gap(12.0f)
-                         .mx(8.0f)
-                         .px(12.0f)
-                         .py(9.0f)
-                         .rounded(metrics::kRadiusMd)
-                         .bg(to_bamboo_color(palette.warning_surface()))
-                         .border(1.0f, to_bamboo_color(palette.warning_border()))
-                         .shrink(0.0f);
-    banner.style().margin.bottom = 8.0f;
-
-    Element message_group = div().flex().items_center().gap(10.0f).grow(1.0f).basis(px(0.0f));
-    message_group.child(svg_icon(icons::kWarning, 16.0f, to_bamboo_color(palette.status_warning)));
-
-    Element message_column = div().flex_col().gap(2.0f).grow(1.0f).basis(px(0.0f));
-    message_column.child(ui_label(
-        "Can't reach Cowriter's local server",
-        13.0f,
-        to_bamboo_color(palette.text),
-        FontWeight::SemiBold));
-    message_column.child(ui_label(
-        "Start the Flask backend (" + api_base_url + ") and click Retry to reconnect.",
-        12.0f,
-        to_bamboo_color(palette.text_2)));
-    message_group.child(message_column);
-    banner.child(message_group);
-
-    Element retry_button = div()
-                               .flex()
-                               .items_center()
-                               .justify_center()
-                               .gap(6.0f)
-                               .h(px(30.0f))
-                               .px(12.0f)
-                               .rounded(metrics::kRadiusControl)
-                               .bg(to_bamboo_color(palette.elevated))
-                               .border(1.0f, to_bamboo_color(palette.border))
-                               .cursor(Cursor::Hand)
-                               .shrink(0.0f);
-    Style retry_hover_style = retry_button.style();
-    retry_hover_style.bg = to_bamboo_color(palette.hover);
-    retry_button.hover_style(retry_hover_style);
-    retry_button.child(svg_icon(icons::kRefresh, 13.0f, to_bamboo_color(palette.text)));
-    retry_button.child(ui_label(
-        loading_projects ? "Retrying..." : "Retry",
-        12.5f,
-        to_bamboo_color(loading_projects ? palette.text_3 : palette.text),
-        FontWeight::Medium));
-    retry_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
-
-    banner.child(retry_button);
-    return banner;
-}
-
-bamboo::Element build_error_banner(
+// Faithful port of desktop/src/views/landing.rs::error_banner.
+bamboo::Element build_floating_error_banner(
     bamboo::Ui& ui,
     AppState& state,
     const Palette& palette,
     const std::string& error_message) {
     using namespace bamboo;
 
+    Element overlay = div()
+                          .absolute()
+                          .top(12.0f)
+                          .left(0.0f)
+                          .right(0.0f)
+                          .flex()
+                          .justify_center()
+                          .index(40);
+
     Element banner = div()
                          .flex()
                          .items_center()
-                         .justify_between()
-                         .gap(12.0f)
-                         .mx(8.0f)
+                         .gap(10.0f)
+                         .max_w(px(680.0f))
+                         .mx(16.0f)
                          .px(12.0f)
-                         .py(8.0f)
+                         .py(9.0f)
+                         .border(1.0f, to_bamboo_color(palette.danger_border))
                          .rounded(metrics::kRadiusMd)
                          .bg(to_bamboo_color(palette.danger_surface))
-                         .border(1.0f, to_bamboo_color(palette.danger_border))
-                         .shrink(0.0f);
-    banner.style().margin.bottom = 8.0f;
+                         .cursor(Cursor::Hand);
 
-    banner.child(ui_label(error_message, 12.5f, to_bamboo_color(palette.danger)));
-
-    Element dismiss_button = div()
-                                 .flex()
-                                 .items_center()
-                                 .justify_center()
-                                 .h(px(24.0f))
-                                 .px(8.0f)
-                                 .rounded(metrics::kRadiusSm)
-                                 .cursor(Cursor::Hand)
-                                 .shrink(0.0f);
-    Style dismiss_hover_style = dismiss_button.style();
-    dismiss_hover_style.bg = to_bamboo_color(palette.hover);
-    dismiss_button.hover_style(dismiss_hover_style);
-    dismiss_button.child(
-        ui_label("Dismiss", 11.5f, to_bamboo_color(palette.danger), FontWeight::Medium));
-    dismiss_button.on_click([&state, &ui]() {
+    banner.child(ui_label(error_message, 12.0f, to_bamboo_color(palette.danger))
+                     .grow(1.0f)
+                     .basis(px(0.0f)));
+    banner.child(svg_icon(icons::kClose, 12.0f, to_bamboo_color(palette.danger)));
+    banner.on_click([&state, &ui]() {
         {
             std::lock_guard<std::mutex> lock(state.mu);
             state.last_error.reset();
         }
         ui.request_repaint();
     });
-    banner.child(dismiss_button);
-    return banner;
+
+    overlay.child(banner);
+    return overlay;
 }
 
 }  // namespace
@@ -447,6 +162,27 @@ bamboo::Element ui_label(
         .text_selectable(false);
 }
 
+bamboo::Element shortcut_chips(
+    std::initializer_list<std::string_view> keys, const Palette& palette) {
+    using namespace bamboo;
+    Element row = div().flex().items_center().gap(3.0f).shrink(0.0f);
+    for (const std::string_view key : keys) {
+        Element chip = div()
+                           .flex()
+                           .items_center()
+                           .justify_center()
+                           .min_w(px(20.0f))
+                           .px(5.0f)
+                           .py(1.0f)
+                           .border(1.0f, to_bamboo_color(palette.border))
+                           .rounded(metrics::kRadiusSm)
+                           .bg(to_bamboo_color(palette.bg));
+        chip.child(ui_label(key, 11.5f, to_bamboo_color(palette.text_2), FontWeight::Medium));
+        row.child(chip);
+    }
+    return row;
+}
+
 bamboo::Theme make_bamboo_theme(const Palette& palette) {
     bamboo::Theme theme = palette.dark ? bamboo::Theme::dark() : bamboo::Theme::light();
     theme.bg = to_bamboo_color(palette.bg);
@@ -464,7 +200,7 @@ bamboo::Theme make_bamboo_theme(const Palette& palette) {
     theme.indent_guide = to_bamboo_color(with_alpha(palette.border_soft, 60));
 
     theme.scrollbar_thumb = to_bamboo_color(with_alpha(palette.text_3, 45));
-    theme.scrollbar_thumb_hover = to_bamboo_color(with_alpha(palette.text_3, 85));
+    theme.scrollbar_thumb_hover = to_bamboo_color(palette.text_3);
     theme.scrollbar_track = bamboo::colors::transparent;
 
     theme.minimap_background = to_bamboo_color(with_alpha(palette.elevated, 75));
@@ -481,7 +217,7 @@ bamboo::Theme make_bamboo_theme(const Palette& palette) {
     theme.ime_candidate_text = to_bamboo_color(palette.text);
     theme.ime_candidate_selected = to_bamboo_color(palette.active);
 
-    theme.radius_xs = 4.0f;
+    theme.radius_xs = metrics::kRadiusSm;
     theme.radius_sm = metrics::kRadiusSm;
     theme.radius_md = metrics::kRadiusMd;
     theme.radius_lg = metrics::kRadiusLg;
@@ -489,7 +225,7 @@ bamboo::Theme make_bamboo_theme(const Palette& palette) {
     theme.radius_panel = metrics::kRadiusPane;
     theme.radius_input = metrics::kRadiusControl;
 
-    theme.font_size = 13.5f;
+    theme.font_size = 13.0f;
     theme.line_height = 1.4f;
     theme.shadow_color = to_bamboo_color(palette.shadow_color());
     return theme;
@@ -578,7 +314,7 @@ void select_project_and_open(AppState& state, bamboo::Ui& ui, const std::string&
     {
         std::lock_guard<std::mutex> lock(state.mu);
         state.selected_project_id = project_id;
-        state.active_tab = WorkspaceTab::Chat;
+        state.active_tab = WorkspaceTab::Work;
         state.settings_open = false;
         api = state.api;
         persist_preferences_locked(state);
@@ -617,7 +353,7 @@ void toggle_settings(AppState& state, bamboo::Ui& ui) {
             state.settings_open = false;
             if (state.active_tab == WorkspaceTab::Settings) {
                 state.active_tab = state.selected_project_id.has_value()
-                                       ? WorkspaceTab::Chat
+                                       ? WorkspaceTab::Work
                                        : WorkspaceTab::Landing;
             }
         } else {
@@ -648,34 +384,42 @@ void toggle_sidebar_collapsed(AppState& state, bamboo::Ui& ui) {
     ui.request_repaint();
 }
 
+void open_new_project_modal(AppState& state, bamboo::Ui& ui) {
+    if (state.project_modal_controller) {
+        state.project_modal_controller->open();
+        ui.request_repaint();
+    }
+}
+
 std::string format_display_path(const std::string& raw_path) {
-    if (raw_path.empty()) return raw_path;
+    const std::string trimmed_path = TextUtils::trim(raw_path);
+    if (trimmed_path.empty()) return trimmed_path;
     if (const char* home_env = std::getenv("HOME"); home_env && *home_env != '\0') {
         const std::string home_directory(home_env);
-        if (raw_path == home_directory) {
+        if (trimmed_path == home_directory) {
             return "~";
         }
-        if (raw_path.size() > home_directory.size() &&
-            raw_path.compare(0, home_directory.size(), home_directory) == 0 &&
-            raw_path[home_directory.size()] == '/') {
-            return "~" + raw_path.substr(home_directory.size());
+        if (trimmed_path.size() > home_directory.size() &&
+            trimmed_path.compare(0, home_directory.size(), home_directory) == 0 &&
+            trimmed_path[home_directory.size()] == '/') {
+            return "~" + trimmed_path.substr(home_directory.size());
         }
     }
-    return raw_path;
+    return trimmed_path;
 }
 
 std::string format_relative_time(const std::string& iso_timestamp) {
-    if (iso_timestamp.size() < 10) return iso_timestamp;
-    // Parse YYYY-MM-DD prefix for compact, locale-independent recency labels.
+    const std::string trimmed = TextUtils::trim(iso_timestamp);
+    if (trimmed.size() < 10) return trimmed;
     int year = 0;
     int month = 0;
     int day = 0;
     char first_separator = 0;
     char second_separator = 0;
-    std::istringstream date_stream(iso_timestamp.substr(0, 10));
+    std::istringstream date_stream(trimmed.substr(0, 10));
     if (!(date_stream >> year >> first_separator >> month >> second_separator >> day) ||
         first_separator != '-' || second_separator != '-') {
-        return iso_timestamp.substr(0, 10);
+        return trimmed.substr(0, 10);
     }
 
     const std::time_t current_time = std::time(nullptr);
@@ -713,7 +457,7 @@ std::string format_relative_time(const std::string& iso_timestamp) {
         return std::string(kMonthNames[month - 1]) + " " + std::to_string(day) + ", " +
                std::to_string(year);
     }
-    return iso_timestamp.substr(0, 10);
+    return trimmed.substr(0, 10);
 }
 
 bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
@@ -726,31 +470,19 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
 
     WorkspaceTab effective_tab = WorkspaceTab::Landing;
     Palette palette;
-    bool collapsed = false;
     bool dark_mode = true;
     bool settings_open = false;
-    bool server_unreachable = false;
-    bool loading_projects = false;
+    bool has_selected_project = false;
     std::optional<std::string> last_error;
-    std::optional<std::string> project_title;
-    bool project_path_missing = false;
-    std::string api_base_url;
 
     {
         std::lock_guard<std::mutex> lock(state.mu);
         settings_open = state.settings_open || state.active_tab == WorkspaceTab::Settings;
         effective_tab = settings_open ? WorkspaceTab::Settings : state.active_tab;
         palette = state.palette();
-        collapsed = state.sidebar_collapsed;
         dark_mode = state.dark_mode;
-        server_unreachable = state.server_unreachable;
-        loading_projects = state.loading_projects;
+        has_selected_project = state.selected_project_id.has_value();
         last_error = state.last_error;
-        if (const Project* selected_project = state.selected_project_locked()) {
-            project_title = selected_project->title;
-            project_path_missing = selected_project->path_missing;
-        }
-        api_base_url = state.api ? state.api->base_url() : resolve_api_base_url();
     }
 
     // Keep BamboUI's global theme synchronized if dark_mode changed externally.
@@ -760,94 +492,92 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
         last_synced_dark_mode = dark_mode;
     }
 
-    Element root = div().flex().size_full().bg(to_bamboo_color(palette.sidebar));
+    const bool show_landing = (effective_tab == WorkspaceTab::Landing && !settings_open);
 
-    if (!collapsed) {
+    // Full-screen start screen: no sidebar, no header bar (desktop/src/views/landing.rs).
+    if (show_landing) {
+        Element landing_root = div().flex().size_full().bg(to_bamboo_color(palette.bg));
+        landing_root.child(build_landing(ui, state));
+        if (last_error.has_value() && !last_error->empty()) {
+            landing_root.child(build_floating_error_banner(ui, state, palette, *last_error));
+        }
+        if (state.project_modal_controller && state.project_modal_controller->is_open()) {
+            landing_root.child(ProjectModalView(state).render(ui));
+        }
+        return landing_root;
+    }
+
+    // Workspace shell: sidebar (248px or 56px rail) + minimal 42px header + pane.
+    Element root = div().flex().size_full().bg(to_bamboo_color(palette.sidebar));
+    if (has_selected_project || !settings_open) {
         root.child(build_sidebar(ui, state));
-        resize::ResizeProps splitter_props;
-        splitter_props.axis = resize::ResizeAxis::Horizontal;
-        splitter_props.handle = resize::ResizeHandle::Hairline;
-        splitter_props.thickness = kSidebarSplitConfig.handle_thickness;
-        splitter_props.line_thickness = kSidebarSplitConfig.line_thickness;
-        splitter_props.line_color = "border";
-        splitter_props.ratio = kSidebarSplitConfig.default_ratio;
-        splitter_props.min_a = kSidebarSplitConfig.min_sidebar_width;
-        splitter_props.min_b = kSidebarSplitConfig.min_content_width;
-        splitter_props.radius = 0.0f;
-        splitter_props.key = kSidebarSplitConfig.split_key;
-        root.child(resize::build(splitter_props, ui));
     }
 
     Element workspace_column =
-        div().flex_col().grow(1.0f).basis(px(0.0f)).bg(to_bamboo_color(palette.sidebar));
+        div().flex_col().grow(1.0f).basis(px(0.0f)).h(pct(100.0f)).bg(to_bamboo_color(palette.sidebar));
 
-    workspace_column.child(build_header_bar(
-        ui,
-        state,
-        palette,
-        effective_tab,
-        settings_open,
-        collapsed,
-        dark_mode,
-        server_unreachable,
-        loading_projects,
-        project_title,
-        project_path_missing));
+    // Minimal 42px header matching desktop/src/views/workspace.rs.
+    Element header = div().h(px(metrics::kHeaderHeight)).full_width().shrink(0.0f);
+    workspace_column.child(header);
 
-    if (server_unreachable) {
-        workspace_column.child(
-            build_server_down_banner(ui, state, palette, loading_projects, api_base_url));
-    } else if (last_error.has_value() && !last_error->empty() &&
-               effective_tab != WorkspaceTab::Landing) {
-        workspace_column.child(build_error_banner(ui, state, palette, *last_error));
-    }
-
-    // Linear-style inset rounded content frame.
     const float frame_inset = kSidebarSplitConfig.content_frame_inset;
-    Element content_frame = div()
-                                .flex_col()
-                                .grow(1.0f)
-                                .basis(px(0.0f))
-                                .pr(frame_inset)
-                                .pb(frame_inset)
-                                .pl(collapsed ? frame_inset : 0.0f);
+    if (effective_tab == WorkspaceTab::Work) {
+        // Work renders its own split panes with rounded borders (workspace.rs).
+        Element content_frame =
+            div().flex_col().grow(1.0f).basis(px(0.0f)).pb(frame_inset);
+        content_frame.child(WorkView(state).render(ui));
+        workspace_column.child(content_frame);
+    } else {
+        Element content_frame = div()
+                                    .flex_col()
+                                    .grow(1.0f)
+                                    .basis(px(0.0f))
+                                    .pr(frame_inset)
+                                    .pb(frame_inset)
+                                    .pl(has_selected_project ? 0.0f : frame_inset);
 
-    Element content_pane = div()
-                               .flex_col()
-                               .size_full()
-                               .rounded(metrics::kRadiusPane)
-                               .border(1.0f, to_bamboo_color(palette.border_soft))
-                               .bg(to_bamboo_color(palette.bg));
+        Element content_pane = div()
+                                   .flex_col()
+                                   .size_full()
+                                   .rounded(metrics::kRadiusPane)
+                                   .border(1.0f, to_bamboo_color(palette.border_soft))
+                                   .bg(to_bamboo_color(palette.bg));
 
-    switch (effective_tab) {
-        case WorkspaceTab::Landing:
-            content_pane.child(build_landing(ui, state));
-            break;
-        case WorkspaceTab::Chat:
-            content_pane.child(build_chat_view(ui, state));
-            break;
-        case WorkspaceTab::Settings:
-            content_pane.child(build_settings_view(ui, state));
-            break;
-        case WorkspaceTab::Work:
-            content_pane.child(WorkView(state).render(ui));
-            break;
-        case WorkspaceTab::Documents:
-            content_pane.child(DocumentsView(state).render(ui));
-            break;
-        case WorkspaceTab::Memories:
-            content_pane.child(MemoriesView(state).render(ui));
-            break;
-        case WorkspaceTab::Instructions:
-            content_pane.child(InstructionsView(state).render(ui));
-            break;
-        case WorkspaceTab::Citations:
-            content_pane.child(CitationsView(state).render(ui));
-            break;
+        switch (effective_tab) {
+            case WorkspaceTab::Landing:
+                content_pane.child(build_landing(ui, state));
+                break;
+            case WorkspaceTab::Chat:
+                content_pane.child(build_chat_view(ui, state));
+                break;
+            case WorkspaceTab::Settings:
+                content_pane.child(build_settings_view(ui, state));
+                break;
+            case WorkspaceTab::Work:
+                content_pane.child(WorkView(state).render(ui));
+                break;
+            case WorkspaceTab::Documents:
+                content_pane.child(DocumentsView(state).render(ui));
+                break;
+            case WorkspaceTab::Memories:
+                content_pane.child(MemoriesView(state).render(ui));
+                break;
+            case WorkspaceTab::Instructions:
+                content_pane.child(InstructionsView(state).render(ui));
+                break;
+            case WorkspaceTab::Citations:
+                content_pane.child(CitationsView(state).render(ui));
+                break;
+        }
+
+        content_frame.child(content_pane);
+        workspace_column.child(content_frame);
     }
 
-    content_frame.child(content_pane);
-    workspace_column.child(content_frame);
+    if (last_error.has_value() && !last_error->empty()) {
+        workspace_column.child(build_floating_error_banner(ui, state, palette, *last_error));
+    }
+
     root.child(workspace_column);
 
     if (state.project_modal_controller && state.project_modal_controller->is_open()) {

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <initializer_list>
 #include <string>
+#include <string_view>
 
 #include <bamboo/bamboo.hpp>
 
@@ -31,6 +33,8 @@ bamboo::Element ui_label(
     float size,
     bamboo::Color color,
     bamboo::FontWeight weight = bamboo::FontWeight::Regular);
+bamboo::Element shortcut_chips(
+    std::initializer_list<std::string_view> keys, const Palette& palette);
 
 void trigger_refresh(AppState& state, bamboo::Ui& ui, bool include_providers = false);
 void select_project_and_open(AppState& state, bamboo::Ui& ui, const std::string& project_id);
@@ -39,6 +43,7 @@ void open_landing(AppState& state, bamboo::Ui& ui);
 void toggle_settings(AppState& state, bamboo::Ui& ui);
 void toggle_dark_mode(AppState& state, bamboo::Ui& ui);
 void toggle_sidebar_collapsed(AppState& state, bamboo::Ui& ui);
+void open_new_project_modal(AppState& state, bamboo::Ui& ui);
 
 std::string format_display_path(const std::string& raw_path);
 std::string format_relative_time(const std::string& iso_timestamp);
@@ -72,6 +77,26 @@ inline constexpr const char* kProjects =
     R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="2" y="4.5" width="10" height="9.5" rx="1.5" stroke="#fff" stroke-width="1.3"/><path d="M4.5 2h8A1.5 1.5 0 0 1 14 3.5V11" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>)";
 inline constexpr const char* kFolder =
     R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M1.5 4.5A1.5 1.5 0 0 1 3 3h3l1.5 1.5H13A1.5 1.5 0 0 1 14.5 6v6A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12V4.5Z" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>)";
+inline constexpr const char* kFolderPlus =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M1.5 4.5A1.5 1.5 0 0 1 3 3h3l1.5 1.5H13A1.5 1.5 0 0 1 14.5 6v6A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12V4.5Z" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 7v4M6 9h4" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kPlus =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kSearch =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="#fff" stroke-width="1.3"/><path d="m10.5 10.5 3 3" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kHelp =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="#fff" stroke-width="1.3"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.75c-.5.22-.8.6-.8 1.15v.4" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.6" r="0.8" fill="#fff"/></svg>)";
+inline constexpr const char* kLocal =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="7.5" rx="1" stroke="#fff" stroke-width="1.3"/><path d="M1.5 13h13" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kCloud =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M4.5 12.5a3 3 0 0 1-.4-5.97A4 4 0 0 1 11.8 6 2.75 2.75 0 0 1 11.75 12.5H4.5Z" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>)";
+inline constexpr const char* kChevronRight =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m6 4 4 4-4 4" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
+inline constexpr const char* kClose =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m4 4 8 8M12 4l-8 8" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kStatusRunning =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.25" stroke="#fff" stroke-width="1.5" stroke-opacity="0.35"/><path d="M8 1.75a6.25 6.25 0 0 1 6.25 6.25" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kStatusFailed =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.25" stroke="#fff" stroke-width="1.5"/><path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>)";
 }  // namespace icons
 
 }  // namespace cowriter::ui

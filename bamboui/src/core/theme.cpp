@@ -1,7 +1,10 @@
 #include "core/theme.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+
+#include "core/text_utils.hpp"
 
 namespace cowriter {
 
@@ -11,6 +14,59 @@ constexpr RgbHex hex_alpha(std::uint32_t value, std::uint8_t alpha_percent) {
     return with_alpha(RgbHex{value, 255}, alpha_percent);
 }
 }  // namespace
+
+const char* editor_theme_label(EditorThemeChoice choice) noexcept {
+    switch (choice) {
+        case EditorThemeChoice::White: return "White";
+        case EditorThemeChoice::Sepia: return "Warm paper";
+        case EditorThemeChoice::Dark: return "Dark";
+        case EditorThemeChoice::MatchApp: return "Match app";
+    }
+    return "White";
+}
+
+const char* editor_theme_short_label(EditorThemeChoice choice) noexcept {
+    switch (choice) {
+        case EditorThemeChoice::White: return "White";
+        case EditorThemeChoice::Sepia: return "Warm";
+        case EditorThemeChoice::Dark: return "Dark";
+        case EditorThemeChoice::MatchApp: return "App";
+    }
+    return "White";
+}
+
+float ease_out_quint(float progress) noexcept {
+    const float clamped = std::clamp(progress, 0.0f, 1.0f);
+    const float inverse = 1.0f - clamped;
+    return 1.0f - inverse * inverse * inverse * inverse * inverse;
+}
+
+float ease_out_expo(float progress) noexcept {
+    if (progress >= 1.0f) return 1.0f;
+    if (progress <= 0.0f) return 0.0f;
+    return 1.0f - std::pow(2.0f, -10.0f * progress);
+}
+
+std::string resolve_serif_family(const std::vector<std::string>& available_families) {
+    static constexpr std::array<std::string_view, 8> kCandidates = {
+        "Times New Roman",
+        "Times",
+        "Liberation Serif",
+        "Nimbus Roman",
+        "TeX Gyre Termes",
+        "Noto Serif",
+        "DejaVu Serif",
+        "Georgia",
+    };
+    for (const std::string_view candidate : kCandidates) {
+        for (const std::string& family : available_families) {
+            if (TextUtils::equals_ignore_case_ascii(family, candidate)) {
+                return family;
+            }
+        }
+    }
+    return std::string(metrics::kProseFont);
+}
 
 RgbHex mix_rgb(RgbHex first_color, RgbHex second_color, float weight) {
     const float clamped_weight = std::clamp(weight, 0.0f, 1.0f);
@@ -62,6 +118,8 @@ Palette Palette::dark_palette() {
         .field_border = hex(0x71717c),
         .field_border_hover = hex(0x8a8a95),
         .wordmark = hex(0xf3f3f4),
+        .close_hover = hex(0xc4473f),
+        .close_hover_ink = hex(0xffffff),
         .dialog = hex(0x1b1b1e),
         .dialog_border = hex(0x38383f),
         .spelling = {hex(0x78aeff), hex_alpha(0x78aeff, 16)},
@@ -100,6 +158,8 @@ Palette Palette::light_palette() {
         .field_border = hex(0x8a8a94),
         .field_border_hover = hex(0x6e6e78),
         .wordmark = hex(0x242428),
+        .close_hover = hex(0xc4473f),
+        .close_hover_ink = hex(0xffffff),
         .dialog = hex(0xffffff),
         .dialog_border = hex(0xd4d4da),
         .spelling = {hex(0x1f63d6), hex_alpha(0x1f63d6, 12)},
@@ -110,12 +170,64 @@ Palette Palette::light_palette() {
     };
 }
 
+Palette Palette::editor_white() {
+    Palette palette = light_palette();
+    palette.bg = hex(0xffffff);
+    palette.sidebar = hex(0xf6f6f8);
+    palette.elevated = hex(0xffffff);
+    palette.hover = hex(0xededf1);
+    palette.active = hex(0xe2e2e8);
+    palette.border = hex(0xd4d4dc);
+    palette.border_soft = hex(0xe8e8ee);
+    palette.text = hex(0x1a1a1e);
+    palette.text_2 = hex(0x45454e);
+    palette.text_3 = hex(0x70707c);
+    palette.focus = hex(0x2563eb);
+    palette.accent = hex(0x1d4ed8);
+    palette.accent_ink = hex(0xffffff);
+    palette.status_running = hex(0x2563eb);
+    palette.status_completed = hex(0x15803d);
+    palette.status_warning = hex(0xb45309);
+    return palette;
+}
+
+Palette Palette::editor_sepia() {
+    Palette palette = light_palette();
+    palette.bg = hex(0xfaf6ee);
+    palette.sidebar = hex(0xf2ece0);
+    palette.elevated = hex(0xfffdf9);
+    palette.hover = hex(0xeae2d2);
+    palette.active = hex(0xdfd5c1);
+    palette.border = hex(0xd5cab6);
+    palette.border_soft = hex(0xe6dece);
+    palette.text = hex(0x29231b);
+    palette.text_2 = hex(0x554b3e);
+    palette.text_3 = hex(0x807362);
+    palette.focus = hex(0x9a5b13);
+    palette.accent = hex(0x8c4f0f);
+    palette.accent_ink = hex(0xffffff);
+    palette.status_running = hex(0x8c4f0f);
+    palette.status_completed = hex(0x2f6b3c);
+    palette.status_warning = hex(0xa15c07);
+    return palette;
+}
+
+Palette Palette::for_editor(EditorThemeChoice choice, const Palette& app_palette) {
+    switch (choice) {
+        case EditorThemeChoice::White: return editor_white();
+        case EditorThemeChoice::Sepia: return editor_sepia();
+        case EditorThemeChoice::Dark: return dark_palette();
+        case EditorThemeChoice::MatchApp: return app_palette;
+    }
+    return editor_white();
+}
+
 RgbHex Palette::accent_surface() const {
-    return mix_rgb(sidebar, accent, dark ? 0.16f : 0.12f);
+    return mix_rgb(sidebar, accent, 0.14f);
 }
 
 RgbHex Palette::warning_surface() const {
-    return with_alpha(status_warning, dark ? 10 : 12);
+    return with_alpha(status_warning, 8);
 }
 
 RgbHex Palette::warning_border() const {
