@@ -19,17 +19,19 @@ namespace cowriter::ui {
 namespace {
 
 struct CitationsLayoutConfig {
-    float header_padding_x = 20.0f;
-    float header_padding_y = 14.0f;
-    float content_padding_x = 20.0f;
+    float toolbar_padding_x = 18.0f;
+    float toolbar_padding_y = 12.0f;
+    float content_padding_x = 18.0f;
     float content_padding_top = 16.0f;
-    float content_padding_bottom = 28.0f;
-    float content_max_width = 860.0f;
-    float card_padding_x = 16.0f;
-    float card_padding_y = 14.0f;
-    float action_button_height = 30.0f;
+    float content_padding_bottom = 24.0f;
+    float content_max_width = 760.0f;
+    float empty_state_max_width = 480.0f;
+    float card_padding_x = 14.0f;
+    float card_padding_y = 12.0f;
+    float action_button_height = 28.0f;
     float compact_button_height = 26.0f;
-    float ieee_badge_min_width = 36.0f;
+    float ieee_badge_min_width = 30.0f;
+    float entry_indent_left = 40.0f;
     float finding_accent_width = 3.0f;
     float background_poll_interval_seconds = 0.05f;
     const char* scroll_state_key = "cowriter_citations_scroll";
@@ -250,19 +252,19 @@ bamboo::Element build_badge_pill(
     return pill;
 }
 
-std::string build_citations_summary_subtitle(const CitationsSnapshot& view_snapshot) {
+std::string build_citations_summary(const CitationsSnapshot& view_snapshot) {
     const std::size_t total_citations = view_snapshot.citations.size();
     const std::size_t total_sources = view_snapshot.source_groups.size();
     if (total_citations == 0) {
-        return "No citations saved yet";
+        return "No citations";
     }
     if (total_citations == 1) {
-        return "1 citation from 1 source";
+        return "1 citation";
     }
     if (total_sources == 1) {
-        return std::to_string(total_citations) + " citations from 1 source";
+        return std::to_string(total_citations) + " citations of 1 source";
     }
-    return std::to_string(total_citations) + " citations across " +
+    return std::to_string(total_citations) + " citations of " +
            std::to_string(total_sources) + " sources";
 }
 
@@ -274,17 +276,11 @@ std::string format_import_headline(const CitationImportResult& import_result) {
         return essay_label + " cites no sources.";
     }
     if (import_result.imported == 0 && import_result.unmatched.empty()) {
-        return "Everything " + essay_label + " cites is already saved here (" +
-               std::to_string(import_result.already_imported) + " already imported).";
+        return "Everything " + essay_label + " cites is already here.";
     }
-    std::string headline = "Imported " + std::to_string(import_result.imported) +
-                           (import_result.imported == 1 ? " citation" : " citations") +
-                           " from " + essay_label;
-    if (import_result.already_imported > 0) {
-        headline += " (" + std::to_string(import_result.already_imported) + " already imported)";
-    }
-    headline += ".";
-    return headline;
+    return "Imported " + std::to_string(import_result.imported) +
+           (import_result.imported == 1 ? " citation" : " citations") +
+           " from " + essay_label + ".";
 }
 
 std::string build_finding_tracking_key(const ProofreadIssue& finding, std::size_t finding_index) {
@@ -375,13 +371,24 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
     arm_citations_background_poll(ui, citations_controller, document_controller);
 
     Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
-    root.child(render_header_bar(ui, citations_controller, view_snapshot, project_id, palette));
+    root.child(render_toolbar(
+        ui, citations_controller, view_snapshot, project_id, has_project_folder, palette));
     root.child(
         div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
     if ((view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) ||
         (view_snapshot.status_message.has_value() && !view_snapshot.status_message->empty())) {
         root.child(render_notifications(ui, citations_controller, view_snapshot, palette));
+    }
+
+    if (view_snapshot.last_import.has_value()) {
+        root.child(div()
+                       .full_width()
+                       .px(kCitationsLayoutConfig.content_padding_x)
+                       .pt(10.0f)
+                       .shrink(0.0f)
+                       .child(render_import_summary_banner(
+                           ui, citations_controller, view_snapshot, palette)));
     }
 
     ScrollOptions body_scroll;
@@ -407,13 +414,8 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
                                  .flex_col()
                                  .full_width()
                                  .max_w(px(kCitationsLayoutConfig.content_max_width))
-                                 .gap(14.0f)
+                                 .gap(12.0f)
                                  .shrink(0.0f);
-
-    if (view_snapshot.last_import.has_value()) {
-        content_column.child(
-            render_import_summary_banner(ui, citations_controller, view_snapshot, palette));
-    }
 
     if (view_snapshot.last_corroboration.has_value()) {
         content_column.child(
@@ -422,44 +424,35 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
 
     if (view_snapshot.loading && view_snapshot.citations.empty()) {
         content_column.child(
-            div()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .full_width()
-                .py(40.0f)
-                .child(ui_label(
-                    "Loading citations...", 13.5f, to_bamboo_color(palette.text_3))));
+            ui_label("Loading citations\xE2\x80\xA6", 13.0f, to_bamboo_color(palette.text_3)));
     } else if (view_snapshot.source_groups.empty()) {
         const std::string empty_guidance =
             has_project_folder
-                ? "Click Check Sources to find claims your uploaded sources back up, or click "
-                  "Import from Essay to pull existing citations from your project folder."
-                : "Click Check Sources to compare your draft against uploaded sources and save "
-                  "IEEE-numbered citations here.";
-        Element empty_card = div()
-                                 .flex_col()
-                                 .items_center()
-                                 .justify_center()
-                                 .full_width()
-                                 .px(24.0f)
-                                 .py(36.0f)
-                                 .gap(8.0f)
-                                 .rounded(metrics::kRadiusLg)
-                                 .border(1.0f, to_bamboo_color(palette.border_soft))
-                                 .bg(to_bamboo_color(palette.elevated));
-        empty_card.child(svg_icon(icons::kCite, 24.0f, to_bamboo_color(palette.text_3)));
-        empty_card.child(ui_label(
-            "No citations yet", 16.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-        empty_card.child(text(empty_guidance)
-                             .text_size(13.0f)
-                             .leading(1.5f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_align(TextAlign::Center)
-                             .text_wrap(TextWrap::Wrap)
-                             .max_w(px(500.0f))
-                             .text_selectable(false));
-        content_column.child(empty_card);
+                ? "In the Work tab, select Check sources to find the claims your sources back up, "
+                  "then cite them. Import from essay adds the citations your LaTeX essay already "
+                  "makes."
+                : "In the Work tab, select Check sources to find the claims your sources back up, "
+                  "then cite them.";
+        Element empty_state = div()
+                                  .flex_col()
+                                  .items_center()
+                                  .full_width()
+                                  .max_w(px(kCitationsLayoutConfig.empty_state_max_width))
+                                  .pt(40.0f)
+                                  .pb(80.0f)
+                                  .gap(6.0f);
+        empty_state.child(ui_label(
+            "No citations yet", 17.0f, to_bamboo_color(palette.text), FontWeight::Medium));
+        empty_state.child(text(empty_guidance)
+                              .text_size(13.0f)
+                              .leading(1.54f)
+                              .text_color(to_bamboo_color(palette.text_3))
+                              .text_align(TextAlign::Center)
+                              .text_wrap(TextWrap::Wrap)
+                              .text_selectable(false));
+        Element center_wrap = div().flex().justify_center().full_width();
+        center_wrap.child(empty_state);
+        content_column.child(center_wrap);
     } else {
         for (const auto& source_group : view_snapshot.source_groups) {
             content_column.child(render_source_group_card(
@@ -467,13 +460,15 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
         }
 
         content_column.child(
-            text("Removing a citation here does not modify your draft or .tex/.bib files, "
-                 "and citation numbers are never reused.")
-                .text_size(11.5f)
-                .leading(1.45f)
-                .text_color(to_bamboo_color(palette.text_3))
-                .text_wrap(TextWrap::Wrap)
-                .text_selectable(false));
+            div()
+                .pt(4.0f)
+                .child(text("Removing a citation here doesn't change the [n] already in your draft "
+                            "or \\cite{...} in your .tex/.bib files, and numbers are never reused.")
+                           .text_size(11.5f)
+                           .leading(1.48f)
+                           .text_color(to_bamboo_color(palette.text_3))
+                           .text_wrap(TextWrap::Wrap)
+                           .text_selectable(false)));
     }
 
     scroll_viewport.child(content_column);
@@ -489,14 +484,14 @@ bamboo::Element CitationsView::render_empty_project_state(const Palette& palette
         .justify_center()
         .size_full()
         .p(28.0f)
-        .gap(10.0f)
+        .gap(8.0f)
         .bg(to_bamboo_color(palette.bg))
-        .child(svg_icon(icons::kCite, 26.0f, to_bamboo_color(palette.text_3)))
         .child(ui_label(
-            "No project selected", 18.0f, to_bamboo_color(palette.text), FontWeight::SemiBold))
+            "No project selected", 17.0f, to_bamboo_color(palette.text), FontWeight::Medium))
         .child(text("Choose a project from the sidebar to review its IEEE citations, import "
                     "citations from your essay, or check your draft against uploaded sources.")
-                   .text_size(13.5f)
+                   .text_size(13.0f)
+                   .leading(1.5f)
                    .text_color(to_bamboo_color(palette.text_3))
                    .text_align(TextAlign::Center)
                    .text_wrap(TextWrap::Wrap)
@@ -504,65 +499,39 @@ bamboo::Element CitationsView::render_empty_project_state(const Palette& palette
                    .text_selectable(false));
 }
 
-bamboo::Element CitationsView::render_header_bar(
+bamboo::Element CitationsView::render_toolbar(
     bamboo::Ui& ui,
     const std::shared_ptr<CitationsController>& controller,
     const CitationsSnapshot& view_snapshot,
     const std::string& project_id,
+    bool has_project_folder,
     const Palette& palette) const {
     using namespace bamboo;
 
-    Element header = div()
-                         .flex()
-                         .items_center()
-                         .justify_between()
-                         .wrap()
-                         .gap(12.0f)
-                         .full_width()
-                         .px(kCitationsLayoutConfig.header_padding_x)
-                         .py(kCitationsLayoutConfig.header_padding_y)
-                         .shrink(0.0f);
+    Element toolbar = div()
+                          .flex()
+                          .wrap()
+                          .items_center()
+                          .gap(16.0f)
+                          .full_width()
+                          .px(kCitationsLayoutConfig.toolbar_padding_x)
+                          .py(kCitationsLayoutConfig.toolbar_padding_y)
+                          .shrink(0.0f);
 
-    Element title_column = div().flex_col().gap(3.0f).shrink(0.0f);
-    Element title_row = div().flex().items_center().gap(8.0f);
-    title_row.child(svg_icon(icons::kCite, 16.0f, to_bamboo_color(palette.accent)));
-    title_row.child(
-        ui_label("Citations", 18.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    title_row.child(build_badge_pill(
-        std::to_string(view_snapshot.citations.size()),
-        palette.source.background,
-        with_alpha(palette.source.ink, 38),
-        palette.source.ink));
-    title_column.child(title_row);
-    title_column.child(ui_label(
-        build_citations_summary_subtitle(view_snapshot),
+    toolbar.child(ui_label(
+        build_citations_summary(view_snapshot),
         12.0f,
         to_bamboo_color(palette.text_3)));
-    header.child(title_column);
+
+    toolbar.child(div().grow(1.0f).basis(px(0.0f)));
 
     Element actions_row = div().flex().items_center().wrap().gap(8.0f).shrink(0.0f);
 
-    Element import_button = build_action_button(
-        view_snapshot.importing ? "Importing..." : "Import from Essay",
-        palette,
-        kCitationsLayoutConfig.action_button_height,
-        false,
-        false,
-        view_snapshot.importing);
-    if (!view_snapshot.importing) {
-        import_button.on_click([&ui, controller, project_id]() {
-            controller->import_from_essay_async(project_id);
-            arm_citations_background_poll(ui, controller, nullptr);
-            ui.request_repaint();
-        });
-    }
-    actions_row.child(import_button);
-
     Element check_sources_button = build_action_button(
-        view_snapshot.checking_sources ? "Checking Sources..." : "Check Sources",
+        view_snapshot.checking_sources ? "Checking sources\xE2\x80\xA6" : "Check sources",
         palette,
         kCitationsLayoutConfig.action_button_height,
-        true,
+        false,
         false,
         view_snapshot.checking_sources);
     if (!view_snapshot.checking_sources) {
@@ -591,24 +560,51 @@ bamboo::Element CitationsView::render_header_bar(
     }
     actions_row.child(check_sources_button);
 
-    Element refresh_button = build_action_button(
-        view_snapshot.loading ? "Refreshing..." : "Refresh",
-        palette,
-        kCitationsLayoutConfig.action_button_height,
-        false,
-        false,
-        view_snapshot.loading);
+    if (has_project_folder) {
+        Element import_button = build_action_button(
+            view_snapshot.importing ? "Importing\xE2\x80\xA6" : "Import from essay",
+            palette,
+            kCitationsLayoutConfig.action_button_height,
+            false,
+            false,
+            view_snapshot.importing);
+        if (!view_snapshot.importing) {
+            import_button.on_click([&ui, controller, project_id]() {
+                controller->import_from_essay_async(project_id);
+                arm_citations_background_poll(ui, controller, nullptr);
+                ui.request_repaint();
+            });
+        }
+        actions_row.child(import_button);
+    }
+
+    Element refresh_icon_button = div()
+                                      .flex()
+                                      .items_center()
+                                      .justify_center()
+                                      .size(px(kCitationsLayoutConfig.action_button_height),
+                                            px(kCitationsLayoutConfig.action_button_height))
+                                      .rounded(metrics::kRadiusControl)
+                                      .bg(to_bamboo_color(palette.elevated))
+                                      .border(1.0f, to_bamboo_color(palette.border_soft))
+                                      .shrink(0.0f)
+                                      .child(svg_icon(
+                                          icons::kRefresh,
+                                          13.0f,
+                                          to_bamboo_color(view_snapshot.loading ? palette.text_3
+                                                                                : palette.text_2)));
     if (!view_snapshot.loading) {
-        refresh_button.on_click([&ui, controller, project_id]() {
+        refresh_icon_button.cursor(Cursor::Hand);
+        refresh_icon_button.on_click([&ui, controller, project_id]() {
             controller->refresh_async(project_id);
             arm_citations_background_poll(ui, controller, nullptr);
             ui.request_repaint();
         });
     }
-    actions_row.child(refresh_button);
+    actions_row.child(refresh_icon_button);
 
-    header.child(actions_row);
-    return header;
+    toolbar.child(actions_row);
+    return toolbar;
 }
 
 bamboo::Element CitationsView::render_notifications(
@@ -622,7 +618,7 @@ bamboo::Element CitationsView::render_notifications(
                                  .flex_col()
                                  .gap(8.0f)
                                  .full_width()
-                                 .px(kCitationsLayoutConfig.header_padding_x)
+                                 .px(kCitationsLayoutConfig.toolbar_padding_x)
                                  .pt(10.0f)
                                  .shrink(0.0f);
 
@@ -645,13 +641,12 @@ bamboo::Element CitationsView::render_notifications(
                                .grow(1.0f)
                                .basis(px(0.0f))
                                .text_selectable(false));
-        Element dismiss_button = build_action_button(
-            "Dismiss",
-            palette,
-            kCitationsLayoutConfig.compact_button_height,
-            false,
-            true,
-            false);
+        Element dismiss_button = div()
+                                     .p(3.0f)
+                                     .rounded(5.0f)
+                                     .cursor(Cursor::Hand)
+                                     .child(svg_icon(
+                                         icons::kClose, 12.0f, to_bamboo_color(palette.danger)));
         dismiss_button.on_click([&ui, controller]() {
             controller->clear_notifications();
             ui.request_repaint();
@@ -670,22 +665,21 @@ bamboo::Element CitationsView::render_notifications(
                                     .px(12.0f)
                                     .py(8.0f)
                                     .rounded(metrics::kRadiusMd)
-                                    .bg(to_bamboo_color(palette.accent_surface()))
-                                    .border(1.0f, to_bamboo_color(palette.border));
+                                    .bg(to_bamboo_color(palette.elevated))
+                                    .border(1.0f, to_bamboo_color(palette.border_soft));
         status_banner.child(text(*view_snapshot.status_message)
                                 .text_size(12.5f)
-                                .text_color(to_bamboo_color(palette.text))
+                                .text_color(to_bamboo_color(palette.text_2))
                                 .text_wrap(TextWrap::Wrap)
                                 .grow(1.0f)
                                 .basis(px(0.0f))
                                 .text_selectable(false));
-        Element dismiss_button = build_action_button(
-            "Dismiss",
-            palette,
-            kCitationsLayoutConfig.compact_button_height,
-            false,
-            false,
-            false);
+        Element dismiss_button = div()
+                                     .p(3.0f)
+                                     .rounded(5.0f)
+                                     .cursor(Cursor::Hand)
+                                     .child(svg_icon(
+                                         icons::kClose, 12.0f, to_bamboo_color(palette.text_3)));
         dismiss_button.on_click([&ui, controller]() {
             controller->clear_notifications();
             ui.request_repaint();
@@ -706,82 +700,41 @@ bamboo::Element CitationsView::render_import_summary_banner(
 
     const CitationImportResult& import_result = *view_snapshot.last_import;
     Element banner = div()
-                         .flex_col()
+                         .flex()
+                         .items_start()
                          .gap(10.0f)
                          .full_width()
-                         .px(kCitationsLayoutConfig.card_padding_x)
-                         .py(kCitationsLayoutConfig.card_padding_y)
-                         .rounded(metrics::kRadiusLg)
+                         .px(12.0f)
+                         .py(10.0f)
+                         .rounded(metrics::kRadiusMd)
                          .bg(to_bamboo_color(palette.elevated))
-                         .border(1.0f, to_bamboo_color(palette.border));
+                         .border(1.0f, to_bamboo_color(palette.border_soft));
 
-    Element top_row = div().flex().items_center().justify_between().gap(10.0f).full_width();
-    Element title_cluster = div().flex().items_center().wrap().gap(8.0f).grow(1.0f).basis(px(0.0f));
-    title_cluster.child(ui_label(
-        "Essay Import Summary", 13.5f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    title_cluster.child(build_badge_pill(
-        std::to_string(import_result.imported) + " imported",
-        with_alpha(palette.status_completed, 16),
-        with_alpha(palette.status_completed, 45),
-        palette.status_completed));
-    if (import_result.already_imported > 0) {
-        title_cluster.child(build_badge_pill(
-            std::to_string(import_result.already_imported) + " already imported",
-            palette.bg,
-            palette.border_soft,
-            palette.text_2));
-    }
-    if (!import_result.unmatched.empty()) {
-        title_cluster.child(build_badge_pill(
-            std::to_string(import_result.unmatched.size()) + " unmatched",
-            palette.warning_surface(),
-            palette.warning_border(),
-            palette.status_warning));
-    }
-    top_row.child(title_cluster);
-
-    Element dismiss_button = build_action_button(
-        "Dismiss", palette, kCitationsLayoutConfig.compact_button_height, false, false, false);
-    dismiss_button.on_click([&ui, controller, project_id = view_snapshot.project_id]() {
-        controller->dismiss_last_import(project_id);
-        ui.request_repaint();
-    });
-    top_row.child(dismiss_button);
-    banner.child(top_row);
-
-    banner.child(text(format_import_headline(import_result))
-                     .text_size(12.5f)
-                     .leading(1.45f)
-                     .text_color(to_bamboo_color(palette.text_2))
-                     .text_wrap(TextWrap::Wrap)
-                     .text_selectable(false));
+    Element lines_col = div().flex_col().gap(4.0f).grow(1.0f).basis(px(0.0f));
+    lines_col.child(text(format_import_headline(import_result))
+                        .text_size(12.0f)
+                        .leading(1.5f)
+                        .text_color(to_bamboo_color(palette.text_2))
+                        .text_wrap(TextWrap::Wrap)
+                        .text_selectable(false));
 
     if (!import_result.unmatched.empty()) {
-        Element unmatched_box = div()
-                                    .flex_col()
-                                    .gap(6.0f)
-                                    .full_width()
-                                    .px(12.0f)
-                                    .py(10.0f)
-                                    .rounded(metrics::kRadiusMd)
-                                    .bg(to_bamboo_color(palette.bg))
-                                    .border(1.0f, to_bamboo_color(palette.border_soft));
-        unmatched_box.child(ui_label(
+        lines_col.child(ui_label(
             "Not linked to a source yet:",
-            11.5f,
-            to_bamboo_color(palette.text_2),
-            FontWeight::Medium));
+            12.0f,
+            to_bamboo_color(palette.text_2)));
 
         for (std::size_t unmatched_index = 0; unmatched_index < import_result.unmatched.size();
              ++unmatched_index) {
             const auto& unmatched_cite = import_result.unmatched[unmatched_index];
-            Element unmatched_row = div().flex().items_center().wrap().gap(8.0f).full_width();
-            unmatched_row.child(build_badge_pill(
-                unmatched_cite.key,
-                palette.elevated,
-                palette.border,
-                palette.text,
-                true));
+            Element unmatched_row =
+                div().flex().items_center().wrap().gap(6.0f).pl(10.0f).full_width();
+            unmatched_row.child(ui_label(
+                                    unmatched_cite.key,
+                                    11.0f,
+                                    to_bamboo_color(palette.text),
+                                    FontWeight::Medium)
+                                    .font_family("monospace"));
             if (unmatched_index < view_snapshot.unmatched_title_previews.size() &&
                 view_snapshot.unmatched_title_previews[unmatched_index].has_value()) {
                 unmatched_row.child(
@@ -799,16 +752,33 @@ bamboo::Element CitationsView::render_import_summary_banner(
             }
             const char* unmatched_reason =
                 unmatched_cite.in_bibliography
-                    ? "upload this source in Documents to link it"
+                    ? "upload this source in the Documents tab to link it"
                     : "not found in the essay's .bib files";
             unmatched_row.child(ui_label(
                 std::string("(") + unmatched_reason + ")",
-                11.5f,
+                12.0f,
                 to_bamboo_color(palette.text_3)));
-            unmatched_box.child(unmatched_row);
+            lines_col.child(unmatched_row);
         }
-        banner.child(unmatched_box);
     }
+
+    banner.child(lines_col);
+
+    Element dismiss_button = div()
+                                 .p(3.0f)
+                                 .rounded(5.0f)
+                                 .cursor(Cursor::Hand)
+                                 .shrink(0.0f)
+                                 .child(svg_icon(
+                                     icons::kClose, 12.0f, to_bamboo_color(palette.text_3)));
+    Style dismiss_hover = dismiss_button.style();
+    dismiss_hover.bg = to_bamboo_color(palette.hover);
+    dismiss_button.hover_style(dismiss_hover);
+    dismiss_button.on_click([&ui, controller, project_id = view_snapshot.project_id]() {
+        controller->dismiss_last_import(project_id);
+        ui.request_repaint();
+    });
+    banner.child(dismiss_button);
 
     return banner;
 }
@@ -830,12 +800,12 @@ bamboo::Element CitationsView::render_corroboration_section(
                           .py(kCitationsLayoutConfig.card_padding_y)
                           .rounded(metrics::kRadiusLg)
                           .bg(to_bamboo_color(palette.elevated))
-                          .border(1.0f, to_bamboo_color(palette.border));
+                          .border(1.0f, to_bamboo_color(palette.border_soft));
 
     Element header_row = div().flex().items_center().justify_between().gap(10.0f).full_width();
     Element header_left = div().flex().items_center().wrap().gap(8.0f).grow(1.0f).basis(px(0.0f));
     header_left.child(ui_label(
-        "Source Check Findings", 14.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+        "Source check findings", 13.5f, to_bamboo_color(palette.text), FontWeight::SemiBold));
     header_left.child(build_badge_pill(
         std::to_string(corroboration.claims_checked) +
             (corroboration.claims_checked == 1 ? " claim checked" : " claims checked"),
@@ -858,8 +828,16 @@ bamboo::Element CitationsView::render_corroboration_section(
     }
     header_row.child(header_left);
 
-    Element dismiss_button = build_action_button(
-        "Dismiss", palette, kCitationsLayoutConfig.compact_button_height, false, false, false);
+    Element dismiss_button = div()
+                                 .p(3.0f)
+                                 .rounded(5.0f)
+                                 .cursor(Cursor::Hand)
+                                 .shrink(0.0f)
+                                 .child(svg_icon(
+                                     icons::kClose, 12.0f, to_bamboo_color(palette.text_3)));
+    Style dismiss_hover = dismiss_button.style();
+    dismiss_hover.bg = to_bamboo_color(palette.hover);
+    dismiss_button.hover_style(dismiss_hover);
     dismiss_button.on_click([&ui, controller, project_id = view_snapshot.project_id]() {
         controller->dismiss_last_corroboration(project_id);
         ui.request_repaint();
@@ -924,7 +902,7 @@ bamboo::Element CitationsView::render_corroboration_section(
                        .shrink(0.0f));
 
         Element card_body =
-            div().flex_col().gap(8.0f).grow(1.0f).basis(px(0.0f)).px(12.0f).py(10.0f);
+            div().flex_col().gap(6.0f).grow(1.0f).basis(px(0.0f)).px(12.0f).py(10.0f);
 
         Element meta_row =
             div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
@@ -942,11 +920,10 @@ bamboo::Element CitationsView::render_corroboration_section(
                     source_heading, 12.0f, to_bamboo_color(palette.text_2), FontWeight::Medium));
             }
             if (finding.source->page.has_value()) {
-                badges_row.child(build_badge_pill(
-                    "p. " + std::to_string(*finding.source->page),
-                    palette.elevated,
-                    palette.border_soft,
-                    palette.text_3));
+                badges_row.child(ui_label(
+                    "page " + std::to_string(*finding.source->page),
+                    11.0f,
+                    to_bamboo_color(palette.text_3)));
             }
         }
         meta_row.child(badges_row);
@@ -956,11 +933,11 @@ bamboo::Element CitationsView::render_corroboration_section(
             const bool is_saving = view_snapshot.saving_finding_ids.count(finding_key) > 0;
             const bool is_saved = view_snapshot.saved_finding_ids.count(finding_key) > 0;
 
-            std::string save_label = "Save Citation";
+            std::string save_label = "Cite";
             if (is_saving) {
-                save_label = "Saving...";
+                save_label = "Saving\xE2\x80\xA6";
             } else if (is_saved) {
-                save_label = "Saved";
+                save_label = "Cited";
             }
 
             Element save_button = build_action_button(
@@ -1001,9 +978,9 @@ bamboo::Element CitationsView::render_corroboration_section(
                 ? cached_preview->quote_preview
                 : finding.quote;
         if (!display_quote.empty()) {
-            card_body.child(text("\"" + display_quote + "\"")
+            card_body.child(text("\xE2\x80\x9C" + display_quote + "\xE2\x80\x9D")
                                 .text_size(13.0f)
-                                .leading(1.45f)
+                                .leading(1.5f)
                                 .text_color(to_bamboo_color(palette.text))
                                 .text_wrap(TextWrap::Wrap)
                                 .text_selectable(true));
@@ -1023,22 +1000,14 @@ bamboo::Element CitationsView::render_corroboration_section(
                 ? cached_preview->passage_preview
                 : (finding.source.has_value() ? finding.source->passage : std::string{});
         if (!display_passage.empty()) {
-            Element passage_box = div()
-                                      .flex()
-                                      .gap(8.0f)
-                                      .full_width()
-                                      .px(10.0f)
-                                      .py(6.0f)
-                                      .rounded(metrics::kRadiusSm)
-                                      .bg(to_bamboo_color(palette.elevated));
+            Element passage_box = div().flex().gap(8.0f).full_width().pl(2.0f);
             passage_box.child(div()
                                   .w(px(2.0f))
                                   .bg(to_bamboo_color(palette.border))
-                                  .rounded_full()
                                   .shrink(0.0f));
             passage_box.child(text(display_passage)
                                   .text_size(12.0f)
-                                  .leading(1.45f)
+                                  .leading(1.5f)
                                   .text_color(to_bamboo_color(palette.text_2))
                                   .text_wrap(TextWrap::Wrap)
                                   .grow(1.0f)
@@ -1072,45 +1041,43 @@ bamboo::Element CitationsView::render_source_group_card(
                        .bg(to_bamboo_color(palette.elevated))
                        .border(1.0f, to_bamboo_color(palette.border_soft));
 
-    Element group_header = div().flex().items_center().gap(10.0f).full_width();
+    Element group_header = div().flex().items_start().gap(10.0f).full_width();
 
     Element ieee_badge = div()
                              .flex()
                              .items_center()
                              .justify_center()
                              .min_w(px(kCitationsLayoutConfig.ieee_badge_min_width))
-                             .px(7.0f)
-                             .py(3.0f)
-                             .rounded(metrics::kRadiusSm)
+                             .px(5.0f)
+                             .py(1.0f)
+                             .rounded(5.0f)
                              .bg(to_bamboo_color(palette.source.background))
-                             .border(1.0f, to_bamboo_color(with_alpha(palette.source.ink, 35)))
                              .shrink(0.0f);
     ieee_badge.child(ui_label(
                          "[" + std::to_string(source_group.number) + "]",
                          12.0f,
                          to_bamboo_color(palette.source.ink),
-                         FontWeight::SemiBold)
+                         FontWeight::Bold)
                          .font_family("monospace"));
     group_header.child(ieee_badge);
 
     Element source_title_wrap = div().flex_col().gap(2.0f).grow(1.0f).basis(px(0.0f));
     source_title_wrap.child(text(source_group.source_label)
-                                .text_size(14.0f)
+                                .text_size(13.5f)
                                 .font_weight(FontWeight::SemiBold)
                                 .text_color(to_bamboo_color(palette.text))
                                 .text_wrap(TextWrap::Wrap)
                                 .text_selectable(true));
     const std::size_t claim_count = source_group.citations.size();
     source_title_wrap.child(ui_label(
-        std::to_string(claim_count) + (claim_count == 1 ? " cited claim" : " cited claims"),
-        11.5f,
-        to_bamboo_color(palette.text_3)));
+        std::to_string(claim_count) + (claim_count == 1 ? " citation" : " citations"),
+        12.0f,
+        to_bamboo_color(palette.text_2)));
     group_header.child(source_title_wrap);
 
     card.child(group_header);
 
     for (const auto& citation : source_group.citations) {
-        card.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)));
         card.child(render_citation_entry(ui, controller, view_snapshot, citation, palette));
     }
 
@@ -1138,14 +1105,18 @@ bamboo::Element CitationsView::render_citation_entry(
             ? preview_entry->second.claim_preview
             : citation.claim;
 
-    Element entry = div().flex_col().gap(8.0f).full_width().pl(8.0f);
+    Element entry =
+        div().flex_col().gap(5.0f).full_width().pl(kCitationsLayoutConfig.entry_indent_left);
     if (is_deleting) {
-        entry.opacity(0.55f);
+        entry.opacity(0.5f);
     }
 
-    entry.child(text("\"" + display_claim + "\"")
+    entry.child(div().full_width().pb(5.0f).child(
+        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft))));
+
+    entry.child(text("\xE2\x80\x9C" + display_claim + "\xE2\x80\x9D")
                     .text_size(13.0f)
-                    .leading(1.5f)
+                    .leading(1.54f)
                     .text_color(to_bamboo_color(palette.text))
                     .text_wrap(TextWrap::Wrap)
                     .text_selectable(true));
@@ -1155,22 +1126,14 @@ bamboo::Element CitationsView::render_citation_entry(
             ? preview_entry->second.passage_preview
             : citation.passage;
     if (display_passage.has_value() && !display_passage->empty()) {
-        Element passage_box = div()
-                                  .flex()
-                                  .gap(8.0f)
-                                  .full_width()
-                                  .px(10.0f)
-                                  .py(6.0f)
-                                  .rounded(metrics::kRadiusSm)
-                                  .bg(to_bamboo_color(palette.bg));
+        Element passage_box = div().flex().gap(10.0f).full_width();
         passage_box.child(div()
                               .w(px(2.0f))
                               .bg(to_bamboo_color(palette.border))
-                              .rounded_full()
                               .shrink(0.0f));
         passage_box.child(text(*display_passage)
                               .text_size(12.0f)
-                              .leading(1.45f)
+                              .leading(1.5f)
                               .text_color(to_bamboo_color(palette.text_2))
                               .text_wrap(TextWrap::Wrap)
                               .grow(1.0f)
@@ -1179,52 +1142,32 @@ bamboo::Element CitationsView::render_citation_entry(
         entry.child(passage_box);
     }
 
-    Element footer_row =
-        div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
-    Element pills_row = div().flex().items_center().wrap().gap(6.0f);
-
-    const bool from_essay = (citation.origin == CitationOrigin::Essay);
-    pills_row.child(build_badge_pill(
-        from_essay ? "Essay" : "Draft",
-        from_essay ? palette.accent_surface() : palette.bg,
-        from_essay ? with_alpha(palette.accent, 45) : palette.border_soft,
-        from_essay ? palette.accent : palette.text_2));
-
+    std::string meta = "From your draft";
+    if (citation.origin == CitationOrigin::Essay) {
+        meta = "From your essay";
+        if (citation.cite_key.has_value() && !citation.cite_key->empty()) {
+            meta += " \xC2\xB7 " + *citation.cite_key;
+        }
+    }
     if (citation.page.has_value()) {
-        pills_row.child(build_badge_pill(
-            "p. " + std::to_string(*citation.page),
-            palette.bg,
-            palette.border_soft,
-            palette.text_2));
+        meta += " \xC2\xB7 page " + std::to_string(*citation.page);
     }
-
-    if (citation.cite_key.has_value() && !citation.cite_key->empty()) {
-        pills_row.child(build_badge_pill(
-            *citation.cite_key,
-            palette.bg,
-            palette.border,
-            palette.text,
-            true));
-    }
-
     if (citation.bib_registered) {
-        const std::string bib_badge_label =
-            (citation.bib_file.has_value() && !citation.bib_file->empty())
-                ? ("In " + *citation.bib_file)
-                : std::string("In .bib");
-        pills_row.child(build_badge_pill(
-            bib_badge_label,
-            with_alpha(palette.status_completed, 14),
-            with_alpha(palette.status_completed, 40),
-            palette.status_completed));
+        meta += (citation.bib_file.has_value() && !citation.bib_file->empty())
+                    ? (" \xC2\xB7 in " + *citation.bib_file)
+                    : " \xC2\xB7 in .bib";
     }
 
-    footer_row.child(pills_row);
+    Element footer_row = div().flex().wrap().items_center().gap(8.0f).full_width();
+    footer_row.child(div()
+                         .grow(1.0f)
+                         .basis(px(0.0f))
+                         .child(ui_label(meta, 11.0f, to_bamboo_color(palette.text_3))));
 
     Element delete_controls = div().flex().items_center().gap(6.0f).shrink(0.0f);
     if (is_confirming_delete) {
         delete_controls.child(ui_label(
-            "Remove citation?", 11.5f, to_bamboo_color(palette.danger), FontWeight::Medium));
+            "Remove this citation?", 12.0f, to_bamboo_color(palette.danger)));
         Element keep_button = build_action_button(
             "Keep", palette, kCitationsLayoutConfig.compact_button_height, false, false, false);
         keep_button.on_click([&ui]() {
@@ -1234,7 +1177,7 @@ bamboo::Element CitationsView::render_citation_entry(
         delete_controls.child(keep_button);
 
         Element confirm_button = build_action_button(
-            "Delete", palette, kCitationsLayoutConfig.compact_button_height, false, true, false);
+            "Remove", palette, kCitationsLayoutConfig.compact_button_height, false, true, false);
         confirm_button.on_click(
             [&ui, controller, project_id = view_snapshot.project_id, citation_id]() {
                 ui.state().erase(kCitationsLayoutConfig.confirm_delete_state_key);
@@ -1244,21 +1187,21 @@ bamboo::Element CitationsView::render_citation_entry(
             });
         delete_controls.child(confirm_button);
     } else {
-        Element delete_button = build_action_button(
-            is_deleting ? "Deleting..." : "Delete",
+        Element remove_button = build_action_button(
+            "Remove",
             palette,
             kCitationsLayoutConfig.compact_button_height,
             false,
             false,
             is_deleting);
         if (!is_deleting) {
-            delete_button.on_click([&ui, citation_id_string]() {
+            remove_button.on_click([&ui, citation_id_string]() {
                 ui.state().set_string(
                     kCitationsLayoutConfig.confirm_delete_state_key, citation_id_string);
                 ui.request_repaint();
             });
         }
-        delete_controls.child(delete_button);
+        delete_controls.child(remove_button);
     }
 
     footer_row.child(delete_controls);
