@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "core/providers.hpp"
+#include "ui/latex_view.hpp"
 #include "ui/shell.hpp"
 
 namespace cowriter::ui {
@@ -901,6 +902,43 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     }
 
     Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
+
+    constexpr const char* kWorkEditorModeKey = "cowriter.work.editor_mode";
+    const std::string active_mode = ui.state().get_string(kWorkEditorModeKey, "draft");
+    const bool latex_mode_active = (active_mode == "latex");
+
+    // Compact Draft / LaTeX mode switcher inside the Work tab.
+    Element mode_bar = div()
+                           .flex()
+                           .items_center()
+                           .gap(8.0f)
+                           .full_width()
+                           .px(kWorkLayoutConfig.toolbar_padding_x)
+                           .py(6.0f)
+                           .shrink(0.0f)
+                           .bg(to_bamboo_color(palette.sidebar));
+    Element draft_mode_button =
+        build_toolbar_button("Draft", palette, false, !latex_mode_active, false, 26.0f);
+    draft_mode_button.on_click([&ui]() {
+        ui.state().set_string("cowriter.work.editor_mode", "draft");
+        ui.request_repaint();
+    });
+    Element latex_mode_button =
+        build_toolbar_button("LaTeX", palette, false, latex_mode_active, false, 26.0f);
+    latex_mode_button.on_click([&ui]() {
+        ui.state().set_string("cowriter.work.editor_mode", "latex");
+        ui.request_repaint();
+    });
+    mode_bar.child(draft_mode_button);
+    mode_bar.child(latex_mode_button);
+    root.child(mode_bar);
+    root.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+
+    if (latex_mode_active) {
+        LatexView latex_view(app_state_);
+        root.child(latex_view.render(ui));
+        return root;
+    }
 
     if (!active_project.has_value() || !work_controller) {
         Element empty_state = div()

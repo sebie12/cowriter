@@ -1,0 +1,60 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+#include <bamboo/bamboo.hpp>
+
+#include "controllers/latex_controller.hpp"
+#include "core/app_state.hpp"
+
+namespace cowriter::ui {
+
+class LatexView {
+public:
+    explicit LatexView(AppState& app_state);
+    bamboo::Element render(bamboo::Ui& ui);
+
+private:
+    bamboo::Element render_empty_state(
+        const std::string& heading,
+        const std::string& description,
+        const Palette& palette) const;
+
+    bamboo::Element render_toolbar(
+        bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
+        const LatexWorkspaceSnapshot& workspace_snapshot,
+        const std::filesystem::path& project_folder,
+        std::size_t line_count,
+        std::uint64_t source_revision,
+        const Palette& palette) const;
+
+    bamboo::Element render_sidebar_pane(
+        bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
+        const LatexWorkspaceSnapshot& workspace_snapshot,
+        const Palette& palette) const;
+
+    bamboo::Element render_editor_pane(
+        bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
+        const LatexWorkspaceSnapshot& workspace_snapshot,
+        std::size_t line_count,
+        std::uint64_t source_revision,
+        const Palette& palette) const;
+
+    bamboo::Element render_diagnostics_bar(
+        bamboo::Ui& ui,
+        const LatexWorkspaceSnapshot& workspace_snapshot,
+        std::size_t line_count,
+        std::uint64_t source_revision,
+        const Palette& palette) const;
+
+    AppState& app_state_;
+};
+
+}  // namespace cowriter::ui
