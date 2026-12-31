@@ -1,9 +1,7 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <string>
-#include <vector>
 
 #include <bamboo/bamboo.hpp>
 
@@ -23,8 +21,7 @@ private:
         bamboo::Ui& ui,
         const std::shared_ptr<CitationsController>& controller,
         const CitationsSnapshot& view_snapshot,
-        const Project& active_project,
-        const std::string& draft_text,
+        const std::string& project_id,
         const Palette& palette) const;
     bamboo::Element render_notifications(
         bamboo::Ui& ui,
@@ -34,14 +31,12 @@ private:
     bamboo::Element render_import_summary_banner(
         bamboo::Ui& ui,
         const std::shared_ptr<CitationsController>& controller,
-        const std::string& project_id,
-        const CitationImportResult& import_result,
+        const CitationsSnapshot& view_snapshot,
         const Palette& palette) const;
     bamboo::Element render_corroboration_section(
         bamboo::Ui& ui,
         const std::shared_ptr<CitationsController>& controller,
         const CitationsSnapshot& view_snapshot,
-        const std::vector<ProjectDocument>& project_documents,
         const Palette& palette) const;
     bamboo::Element render_source_group_card(
         bamboo::Ui& ui,

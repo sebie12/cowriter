@@ -442,3 +442,103 @@ TEST_CASE("CitationsController async launchers complete work and track saved fin
     REQUIRE(after_delete.citations.size() == 1);
     REQUIRE(after_delete.citations[0].id == 51);
 }
+
+TEST_CASE("CitationsController maintains cached source groups, labels, and previews incrementally",
+          "[citations][incremental]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    std::int64_t next_citation_id = 100;
+
+    fake_api->on_list_citations = [](const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::Citation>>::success({
+            make_citation(
+                10,
+                7,
+                2,
+                "  First   multiline\nclaim  ",
+                cowriter::CitationOrigin::Draft,
+                "  Passage\t\twith   extra spaces. "),
+        });
+    };
+    fake_api->on_create_citation =
+        [&next_citation_id](const std::string&, const cowriter::NewCitationInput& input) {
+            const std::int64_t ieee_number = (input.document_id == 9) ? 1 : 2;
+            return cowriter::ApiResult<cowriter::Citation>::success(make_citation(
+                next_citation_id++,
+                input.document_id,
+                ieee_number,
+                input.claim,
+                cowriter::CitationOrigin::Draft,
+                input.passage,
+                input.page));
+        };
+    fake_api->on_delete_citation = [](const std::string&, std::int64_t) {
+        return cowriter::EmptyResult::success();
+    };
+
+    cowriter::CitationsController controller(fake_api);
+    controller.refresh_citations("project-1");
+    REQUIRE(controller.full_group_rebuild_count() == 1);
+
+    const std::vector<cowriter::ProjectDocument> initial_documents = {
+        make_document(7, "sediment.pdf", "River Sediment", {"Jane Smith"}, 2022),
+        make_document(9, "hydrology.pdf", "Watershed Survey", {"Alan Doe"}, 2023),
+    };
+    controller.sync_document_labels("project-1", initial_documents, 4);
+    REQUIRE(controller.synced_documents_revision("project-1") == 4);
+
+    // Repeated snapshots reuse cached groups without triggering full rebuilds
+    const auto first_snapshot = controller.snapshot("project-1");
+    const auto second_snapshot = controller.snapshot("project-1", initial_documents);
+    REQUIRE(controller.full_group_rebuild_count() == 1);
+    REQUIRE(first_snapshot.source_groups.size() == 1);
+    REQUIRE(first_snapshot.source_groups[0].source_label ==
+            "River Sediment \xE2\x80\x94 Smith (2022)");
+    REQUIRE(second_snapshot.source_groups[0].source_label ==
+            "River Sediment \xE2\x80\x94 Smith (2022)");
+
+    // Display previews are normalized once at hydrate time
+    REQUIRE(first_snapshot.citation_previews.at(10).claim_preview == "First multiline claim");
+    REQUIRE(first_snapshot.citation_previews.at(10).passage_preview ==
+            "Passage with extra spaces.");
+
+    // Incremental create: adds to existing source group AND inserts new earlier IEEE group without full rebuild
+    cowriter::NewCitationInput same_source_input;
+    same_source_input.document_id = 7;
+    same_source_input.claim = "Second   claim for source 7";
+    REQUIRE(controller.create_citation("project-1", same_source_input));
+    REQUIRE(controller.full_group_rebuild_count() == 1);
+
+    cowriter::NewCitationInput earlier_source_input;
+    earlier_source_input.document_id = 9;
+    earlier_source_input.claim = "Claim for earlier IEEE source";
+    REQUIRE(controller.create_citation("project-1", earlier_source_input));
+    REQUIRE(controller.full_group_rebuild_count() == 1);
+
+    const auto after_creates = controller.snapshot("project-1");
+    REQUIRE(after_creates.source_groups.size() == 2);
+    REQUIRE(after_creates.source_groups[0].number == 1);
+    REQUIRE(after_creates.source_groups[0].document_id == 9);
+    REQUIRE(after_creates.source_groups[0].source_label ==
+            "Watershed Survey \xE2\x80\x94 Doe (2023)");
+    REQUIRE(after_creates.source_groups[1].number == 2);
+    REQUIRE(after_creates.source_groups[1].citations.size() == 2);
+    REQUIRE(after_creates.citation_previews.at(100).claim_preview == "Second claim for source 7");
+
+    // Updating document headings patches labels in-place without rebuilding groups
+    const std::vector<cowriter::ProjectDocument> renamed_documents = {
+        make_document(7, "sediment.pdf", "Updated Sediment Study", {"Jane Smith"}, 2024),
+        make_document(9, "hydrology.pdf", "Watershed Survey", {"Alan Doe"}, 2023),
+    };
+    controller.sync_document_labels("project-1", renamed_documents, 5);
+    REQUIRE(controller.full_group_rebuild_count() == 1);
+    REQUIRE(controller.snapshot("project-1").source_groups[1].source_label ==
+            "Updated Sediment Study \xE2\x80\x94 Smith (2024)");
+
+    // Incremental delete removes citation and drops emptied source group without rebuilding
+    REQUIRE(controller.delete_citation("project-1", 101));
+    REQUIRE(controller.full_group_rebuild_count() == 1);
+    const auto after_delete_group = controller.snapshot("project-1");
+    REQUIRE(after_delete_group.source_groups.size() == 1);
+    REQUIRE(after_delete_group.source_groups[0].document_id == 7);
+    REQUIRE(after_delete_group.citation_previews.count(101) == 0);
+}

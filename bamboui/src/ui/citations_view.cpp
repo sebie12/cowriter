@@ -2,21 +2,16 @@
 
 #include <bamboo/components/button/ButtonApi.hpp>
 
-#include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "core/providers.hpp"
-#include "core/sources.hpp"
 #include "ui/shell.hpp"
 
 namespace cowriter::ui {
@@ -37,9 +32,6 @@ struct CitationsLayoutConfig {
     float ieee_badge_min_width = 36.0f;
     float finding_accent_width = 3.0f;
     float background_poll_interval_seconds = 0.05f;
-    std::size_t max_claim_chars = 420;
-    std::size_t max_passage_chars = 340;
-    std::size_t max_unmatched_title_chars = 100;
     const char* scroll_state_key = "cowriter_citations_scroll";
     const char* poll_armed_state_key = "cowriter.citations.poll_armed";
     const char* confirm_delete_state_key = "cowriter.citations.confirm_delete_id";
@@ -61,53 +53,6 @@ std::string format_hex_color(RgbHex color_value) {
     char hex_buffer[16];
     std::snprintf(hex_buffer, sizeof(hex_buffer), "#%06x", color_value.rgb & 0xFFFFFFu);
     return std::string(hex_buffer);
-}
-
-std::string collapse_and_truncate_text(std::string_view raw_text, std::size_t max_codepoints) {
-    std::string single_line;
-    single_line.reserve(raw_text.size());
-    bool previous_was_whitespace = true;
-    for (unsigned char byte : raw_text) {
-        if (std::isspace(byte) != 0) {
-            if (!previous_was_whitespace) {
-                single_line.push_back(' ');
-                previous_was_whitespace = true;
-            }
-        } else {
-            single_line.push_back(static_cast<char>(byte));
-            previous_was_whitespace = false;
-        }
-    }
-    if (!single_line.empty() && single_line.back() == ' ') {
-        single_line.pop_back();
-    }
-
-    std::size_t codepoint_count = 0;
-    std::size_t cut_byte_offset = single_line.size();
-    for (std::size_t byte_index = 0; byte_index < single_line.size();) {
-        const unsigned char leading_byte = static_cast<unsigned char>(single_line[byte_index]);
-        std::size_t sequence_length = 1;
-        if ((leading_byte & 0x80u) == 0x00u) {
-            sequence_length = 1;
-        } else if ((leading_byte & 0xE0u) == 0xC0u) {
-            sequence_length = 2;
-        } else if ((leading_byte & 0xF0u) == 0xE0u) {
-            sequence_length = 3;
-        } else if ((leading_byte & 0xF8u) == 0xF0u) {
-            sequence_length = 4;
-        }
-        ++codepoint_count;
-        if (codepoint_count == max_codepoints && byte_index + sequence_length < single_line.size()) {
-            cut_byte_offset = byte_index;
-            break;
-        }
-        byte_index = std::min(single_line.size(), byte_index + sequence_length);
-    }
-
-    if (cut_byte_offset < single_line.size()) {
-        return single_line.substr(0, cut_byte_offset) + "...";
-    }
-    return single_line;
 }
 
 std::optional<SelectedCorroborationModel> resolve_selected_model_locked(const AppState& app_state) {
@@ -177,6 +122,31 @@ std::optional<SelectedCorroborationModel> resolve_selected_model_locked(const Ap
     }
 
     return std::nullopt;
+}
+
+std::string resolve_active_draft_text_on_demand(
+    AppState& app_state, const std::string& project_id) {
+    std::optional<Project> matching_project;
+    std::shared_ptr<WorkController> work_controller;
+    {
+        std::lock_guard<std::mutex> lock(app_state.mu);
+        work_controller = app_state.work_controller;
+        for (const auto& project : app_state.projects) {
+            if (project.id == project_id) {
+                matching_project = project;
+                break;
+            }
+        }
+    }
+
+    if (!matching_project.has_value()) {
+        return {};
+    }
+    if (work_controller) {
+        work_controller->load_project_draft_if_needed(*matching_project);
+        return work_controller->snapshot(*matching_project).plain_text;
+    }
+    return WorkController::extract_plain_text(matching_project->draft);
 }
 
 void arm_citations_background_poll(
@@ -332,22 +302,6 @@ std::string build_finding_tracking_key(const ProofreadIssue& finding, std::size_
     return "finding-" + std::to_string(finding_index) + "-" + std::to_string(source_document_id);
 }
 
-std::string resolve_finding_source_label(
-    const IssueSource& source_info,
-    const std::unordered_map<std::int64_t, const ProjectDocument*>& documents_by_id) {
-    const auto document_entry = documents_by_id.find(source_info.document_id);
-    if (document_entry != documents_by_id.end() && document_entry->second != nullptr) {
-        const std::string heading = sources::document_heading(*document_entry->second);
-        if (!heading.empty()) {
-            return heading;
-        }
-    }
-    if (!source_info.filename.empty()) {
-        return source_info.filename;
-    }
-    return "Source #" + std::to_string(source_info.document_id);
-}
-
 }  // namespace
 
 CitationsView::CitationsView(AppState& app_state) : app_state_(app_state) {}
@@ -356,54 +310,67 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
     using namespace bamboo;
 
     Palette palette;
-    std::optional<Project> active_project;
+    std::string project_id;
+    bool has_project_folder = false;
     std::shared_ptr<CitationsController> citations_controller;
     std::shared_ptr<DocumentController> document_controller;
-    std::shared_ptr<WorkController> work_controller;
-    std::vector<ProjectDocument> fallback_documents;
 
     {
         std::lock_guard<std::mutex> lock(app_state_.mu);
         palette = app_state_.palette();
         citations_controller = app_state_.citations_controller;
         document_controller = app_state_.document_controller;
-        work_controller = app_state_.work_controller;
         if (const Project* selected_project = app_state_.selected_project_locked()) {
-            active_project = *selected_project;
-            const auto documents_entry = app_state_.documents_by_project.find(selected_project->id);
+            project_id = selected_project->id;
+            has_project_folder =
+                selected_project->path.has_value() && !selected_project->path->empty();
+        }
+    }
+
+    if (project_id.empty() || !citations_controller) {
+        return render_empty_project_state(palette);
+    }
+
+    citations_controller->ensure_loaded_async(project_id);
+
+    // Sync document headings into CitationsController ONLY when DocumentController's revision
+    // advances (or once from AppState fallback), avoiding per-frame document copies and rescans.
+    if (document_controller) {
+        document_controller->ensure_loaded_async(project_id);
+        const std::uint64_t document_revision = document_controller->revision();
+        if (document_revision > 0 &&
+            citations_controller->synced_documents_revision(project_id) != document_revision) {
+            const DocumentWorkspaceSnapshot documents_snapshot =
+                document_controller->snapshot(project_id);
+            if (!documents_snapshot.documents.empty()) {
+                citations_controller->sync_document_labels(
+                    project_id, documents_snapshot.documents, document_revision);
+            } else {
+                std::vector<ProjectDocument> fallback_documents;
+                {
+                    std::lock_guard<std::mutex> lock(app_state_.mu);
+                    const auto documents_entry = app_state_.documents_by_project.find(project_id);
+                    if (documents_entry != app_state_.documents_by_project.end()) {
+                        fallback_documents = documents_entry->second;
+                    }
+                }
+                citations_controller->sync_document_labels(
+                    project_id, fallback_documents, document_revision);
+            }
+        }
+    } else {
+        std::vector<ProjectDocument> fallback_documents;
+        {
+            std::lock_guard<std::mutex> lock(app_state_.mu);
+            const auto documents_entry = app_state_.documents_by_project.find(project_id);
             if (documents_entry != app_state_.documents_by_project.end()) {
                 fallback_documents = documents_entry->second;
             }
         }
+        citations_controller->sync_document_labels(project_id, fallback_documents, 0);
     }
 
-    if (!active_project.has_value() || active_project->id.empty() || !citations_controller) {
-        return render_empty_project_state(palette);
-    }
-
-    const std::string& project_id = active_project->id;
-    citations_controller->ensure_loaded_async(project_id);
-
-    std::vector<ProjectDocument> project_documents = std::move(fallback_documents);
-    if (document_controller) {
-        document_controller->ensure_loaded_async(project_id);
-        const DocumentWorkspaceSnapshot documents_snapshot =
-            document_controller->snapshot(project_id);
-        if (!documents_snapshot.documents.empty()) {
-            project_documents = documents_snapshot.documents;
-        }
-    }
-
-    std::string draft_text;
-    if (work_controller) {
-        work_controller->load_project_draft_if_needed(*active_project);
-        draft_text = work_controller->snapshot(*active_project).plain_text;
-    } else {
-        draft_text = WorkController::extract_plain_text(active_project->draft);
-    }
-
-    const CitationsSnapshot view_snapshot =
-        citations_controller->snapshot(project_id, project_documents);
+    const CitationsSnapshot view_snapshot = citations_controller->snapshot(project_id);
 
     g_last_painted_citations_revision.store(
         citations_controller->revision(), std::memory_order_release);
@@ -414,8 +381,7 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
     arm_citations_background_poll(ui, citations_controller, document_controller);
 
     Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
-    root.child(render_header_bar(
-        ui, citations_controller, view_snapshot, *active_project, draft_text, palette));
+    root.child(render_header_bar(ui, citations_controller, view_snapshot, project_id, palette));
     root.child(
         div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
@@ -451,13 +417,13 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
                                  .shrink(0.0f);
 
     if (view_snapshot.last_import.has_value()) {
-        content_column.child(render_import_summary_banner(
-            ui, citations_controller, project_id, *view_snapshot.last_import, palette));
+        content_column.child(
+            render_import_summary_banner(ui, citations_controller, view_snapshot, palette));
     }
 
     if (view_snapshot.last_corroboration.has_value()) {
-        content_column.child(render_corroboration_section(
-            ui, citations_controller, view_snapshot, project_documents, palette));
+        content_column.child(
+            render_corroboration_section(ui, citations_controller, view_snapshot, palette));
     }
 
     if (view_snapshot.loading && view_snapshot.citations.empty()) {
@@ -471,8 +437,6 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
                 .child(ui_label(
                     "Loading citations...", 13.5f, to_bamboo_color(palette.text_3))));
     } else if (view_snapshot.source_groups.empty()) {
-        const bool has_project_folder =
-            active_project->path.has_value() && !active_project->path->empty();
         const std::string empty_guidance =
             has_project_folder
                 ? "Click Check Sources to find claims your uploaded sources back up, or click "
@@ -550,8 +514,7 @@ bamboo::Element CitationsView::render_header_bar(
     bamboo::Ui& ui,
     const std::shared_ptr<CitationsController>& controller,
     const CitationsSnapshot& view_snapshot,
-    const Project& active_project,
-    const std::string& draft_text,
+    const std::string& project_id,
     const Palette& palette) const {
     using namespace bamboo;
 
@@ -593,7 +556,7 @@ bamboo::Element CitationsView::render_header_bar(
         false,
         view_snapshot.importing);
     if (!view_snapshot.importing) {
-        import_button.on_click([&ui, controller, project_id = active_project.id]() {
+        import_button.on_click([&ui, controller, project_id]() {
             controller->import_from_essay_async(project_id);
             arm_citations_background_poll(ui, controller, nullptr);
             ui.request_repaint();
@@ -609,11 +572,7 @@ bamboo::Element CitationsView::render_header_bar(
         false,
         view_snapshot.checking_sources);
     if (!view_snapshot.checking_sources) {
-        check_sources_button.on_click([&ui,
-                                       &app_state = app_state_,
-                                       controller,
-                                       project_id = active_project.id,
-                                       draft_text]() {
+        check_sources_button.on_click([&ui, &app_state = app_state_, controller, project_id]() {
             std::optional<SelectedCorroborationModel> selected_model;
             {
                 std::lock_guard<std::mutex> lock(app_state.mu);
@@ -630,7 +589,7 @@ bamboo::Element CitationsView::render_header_bar(
             request.connection_id = selected_model->connection_id;
             request.provider = selected_model->provider_id;
             request.model = selected_model->model_id;
-            request.text = draft_text;
+            request.text = resolve_active_draft_text_on_demand(app_state, project_id);
             controller->corroborate_async(std::move(request));
             arm_citations_background_poll(ui, controller, nullptr);
             ui.request_repaint();
@@ -646,7 +605,7 @@ bamboo::Element CitationsView::render_header_bar(
         false,
         view_snapshot.loading);
     if (!view_snapshot.loading) {
-        refresh_button.on_click([&ui, controller, project_id = active_project.id]() {
+        refresh_button.on_click([&ui, controller, project_id]() {
             controller->refresh_async(project_id);
             arm_citations_background_poll(ui, controller, nullptr);
             ui.request_repaint();
@@ -747,11 +706,11 @@ bamboo::Element CitationsView::render_notifications(
 bamboo::Element CitationsView::render_import_summary_banner(
     bamboo::Ui& ui,
     const std::shared_ptr<CitationsController>& controller,
-    const std::string& project_id,
-    const CitationImportResult& import_result,
+    const CitationsSnapshot& view_snapshot,
     const Palette& palette) const {
     using namespace bamboo;
 
+    const CitationImportResult& import_result = *view_snapshot.last_import;
     Element banner = div()
                          .flex_col()
                          .gap(10.0f)
@@ -789,7 +748,7 @@ bamboo::Element CitationsView::render_import_summary_banner(
 
     Element dismiss_button = build_action_button(
         "Dismiss", palette, kCitationsLayoutConfig.compact_button_height, false, false, false);
-    dismiss_button.on_click([&ui, controller, project_id]() {
+    dismiss_button.on_click([&ui, controller, project_id = view_snapshot.project_id]() {
         controller->dismiss_last_import(project_id);
         ui.request_repaint();
     });
@@ -819,7 +778,9 @@ bamboo::Element CitationsView::render_import_summary_banner(
             to_bamboo_color(palette.text_2),
             FontWeight::Medium));
 
-        for (const auto& unmatched_cite : import_result.unmatched) {
+        for (std::size_t unmatched_index = 0; unmatched_index < import_result.unmatched.size();
+             ++unmatched_index) {
+            const auto& unmatched_cite = import_result.unmatched[unmatched_index];
             Element unmatched_row = div().flex().items_center().wrap().gap(8.0f).full_width();
             unmatched_row.child(build_badge_pill(
                 unmatched_cite.key,
@@ -827,10 +788,16 @@ bamboo::Element CitationsView::render_import_summary_banner(
                 palette.border,
                 palette.text,
                 true));
-            if (unmatched_cite.title.has_value() && !unmatched_cite.title->empty()) {
-                unmatched_row.child(text(collapse_and_truncate_text(
-                                             *unmatched_cite.title,
-                                             kCitationsLayoutConfig.max_unmatched_title_chars))
+            if (unmatched_index < view_snapshot.unmatched_title_previews.size() &&
+                view_snapshot.unmatched_title_previews[unmatched_index].has_value()) {
+                unmatched_row.child(
+                    text(*view_snapshot.unmatched_title_previews[unmatched_index])
+                        .text_size(12.0f)
+                        .text_color(to_bamboo_color(palette.text_2))
+                        .text_wrap(TextWrap::Wrap)
+                        .text_selectable(false));
+            } else if (unmatched_cite.title.has_value() && !unmatched_cite.title->empty()) {
+                unmatched_row.child(text(*unmatched_cite.title)
                                         .text_size(12.0f)
                                         .text_color(to_bamboo_color(palette.text_2))
                                         .text_wrap(TextWrap::Wrap)
@@ -856,29 +823,10 @@ bamboo::Element CitationsView::render_corroboration_section(
     bamboo::Ui& ui,
     const std::shared_ptr<CitationsController>& controller,
     const CitationsSnapshot& view_snapshot,
-    const std::vector<ProjectDocument>& project_documents,
     const Palette& palette) const {
     using namespace bamboo;
 
     const CorroborationResult& corroboration = *view_snapshot.last_corroboration;
-    std::unordered_map<std::int64_t, const ProjectDocument*> documents_by_id;
-    documents_by_id.reserve(project_documents.size());
-    for (const auto& document : project_documents) {
-        documents_by_id.emplace(document.id, &document);
-    }
-
-    std::size_t supported_count = 0;
-    std::size_t contradicted_count = 0;
-    for (const auto& finding : corroboration.issues) {
-        if (!finding.source.has_value()) {
-            continue;
-        }
-        if (finding.source->verdict == Verdict::Supports) {
-            ++supported_count;
-        } else {
-            ++contradicted_count;
-        }
-    }
 
     Element section = div()
                           .flex_col()
@@ -900,16 +848,16 @@ bamboo::Element CitationsView::render_corroboration_section(
         palette.bg,
         palette.border_soft,
         palette.text_2));
-    if (supported_count > 0) {
+    if (view_snapshot.supported_findings_count > 0) {
         header_left.child(build_badge_pill(
-            std::to_string(supported_count) + " supported",
+            std::to_string(view_snapshot.supported_findings_count) + " supported",
             palette.source.background,
             with_alpha(palette.source.ink, 40),
             palette.source.ink));
     }
-    if (contradicted_count > 0) {
+    if (view_snapshot.contradicted_findings_count > 0) {
         header_left.child(build_badge_pill(
-            std::to_string(contradicted_count) + " contradicted",
+            std::to_string(view_snapshot.contradicted_findings_count) + " contradicted",
             palette.danger_surface,
             palette.danger_border,
             palette.danger));
@@ -943,17 +891,22 @@ bamboo::Element CitationsView::render_corroboration_section(
     }
 
     if (corroboration.issues.empty()) {
-        section.child(text("No matching or contradicting passages were found in your ready sources.")
-                          .text_size(12.5f)
-                          .text_color(to_bamboo_color(palette.text_3))
-                          .text_wrap(TextWrap::Wrap)
-                          .text_selectable(false));
+        section.child(
+            text("No matching or contradicting passages were found in your ready sources.")
+                .text_size(12.5f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_wrap(TextWrap::Wrap)
+                .text_selectable(false));
         return section;
     }
 
     for (std::size_t finding_index = 0; finding_index < corroboration.issues.size();
          ++finding_index) {
         const ProofreadIssue& finding = corroboration.issues[finding_index];
+        const CorroborationFindingPreview* cached_preview =
+            (finding_index < view_snapshot.corroboration_finding_previews.size())
+                ? &view_snapshot.corroboration_finding_previews[finding_index]
+                : nullptr;
         const bool is_supported =
             finding.source.has_value() && finding.source->verdict == Verdict::Supports;
         const RgbHex accent_color = is_supported ? palette.source.ink : palette.danger;
@@ -979,16 +932,21 @@ bamboo::Element CitationsView::render_corroboration_section(
         Element card_body =
             div().flex_col().gap(8.0f).grow(1.0f).basis(px(0.0f)).px(12.0f).py(10.0f);
 
-        Element meta_row = div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
+        Element meta_row =
+            div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
         Element badges_row = div().flex().items_center().wrap().gap(6.0f);
         badges_row.child(build_badge_pill(
             is_supported ? "Supported" : "Contradicted", badge_bg, badge_border, accent_color));
 
         if (finding.source.has_value()) {
-            const std::string source_heading =
-                resolve_finding_source_label(*finding.source, documents_by_id);
-            badges_row.child(ui_label(
-                source_heading, 12.0f, to_bamboo_color(palette.text_2), FontWeight::Medium));
+            const std::string& source_heading =
+                (cached_preview != nullptr && !cached_preview->source_label.empty())
+                    ? cached_preview->source_label
+                    : finding.source->filename;
+            if (!source_heading.empty()) {
+                badges_row.child(ui_label(
+                    source_heading, 12.0f, to_bamboo_color(palette.text_2), FontWeight::Medium));
+            }
             if (finding.source->page.has_value()) {
                 badges_row.child(build_badge_pill(
                     "p. " + std::to_string(*finding.source->page),
@@ -1044,17 +1002,17 @@ bamboo::Element CitationsView::render_corroboration_section(
 
         card_body.child(meta_row);
 
-        if (!finding.quote.empty()) {
-            card_body.child(
-                text("\"" +
-                     collapse_and_truncate_text(
-                         finding.quote, kCitationsLayoutConfig.max_claim_chars) +
-                     "\"")
-                    .text_size(13.0f)
-                    .leading(1.45f)
-                    .text_color(to_bamboo_color(palette.text))
-                    .text_wrap(TextWrap::Wrap)
-                    .text_selectable(true));
+        const std::string& display_quote =
+            (cached_preview != nullptr && !cached_preview->quote_preview.empty())
+                ? cached_preview->quote_preview
+                : finding.quote;
+        if (!display_quote.empty()) {
+            card_body.child(text("\"" + display_quote + "\"")
+                                .text_size(13.0f)
+                                .leading(1.45f)
+                                .text_color(to_bamboo_color(palette.text))
+                                .text_wrap(TextWrap::Wrap)
+                                .text_selectable(true));
         }
 
         if (!finding.explanation.empty()) {
@@ -1066,7 +1024,11 @@ bamboo::Element CitationsView::render_corroboration_section(
                                 .text_selectable(false));
         }
 
-        if (finding.source.has_value() && !finding.source->passage.empty()) {
+        const std::string& display_passage =
+            (cached_preview != nullptr && !cached_preview->passage_preview.empty())
+                ? cached_preview->passage_preview
+                : (finding.source.has_value() ? finding.source->passage : std::string{});
+        if (!display_passage.empty()) {
             Element passage_box = div()
                                       .flex()
                                       .gap(8.0f)
@@ -1080,9 +1042,7 @@ bamboo::Element CitationsView::render_corroboration_section(
                                   .bg(to_bamboo_color(palette.border))
                                   .rounded_full()
                                   .shrink(0.0f));
-            passage_box.child(text(collapse_and_truncate_text(
-                                       finding.source->passage,
-                                       kCitationsLayoutConfig.max_passage_chars))
+            passage_box.child(text(display_passage)
                                   .text_size(12.0f)
                                   .leading(1.45f)
                                   .text_color(to_bamboo_color(palette.text_2))
@@ -1178,22 +1138,29 @@ bamboo::Element CitationsView::render_citation_entry(
         ui.state().get_string(kCitationsLayoutConfig.confirm_delete_state_key, "");
     const bool is_confirming_delete = !is_deleting && confirming_id == citation_id_string;
 
+    const auto preview_entry = view_snapshot.citation_previews.find(citation_id);
+    const std::string& display_claim =
+        (preview_entry != view_snapshot.citation_previews.end())
+            ? preview_entry->second.claim_preview
+            : citation.claim;
+
     Element entry = div().flex_col().gap(8.0f).full_width().pl(8.0f);
     if (is_deleting) {
         entry.opacity(0.55f);
     }
 
-    entry.child(
-        text("\"" +
-             collapse_and_truncate_text(citation.claim, kCitationsLayoutConfig.max_claim_chars) +
-             "\"")
-            .text_size(13.0f)
-            .leading(1.5f)
-            .text_color(to_bamboo_color(palette.text))
-            .text_wrap(TextWrap::Wrap)
-            .text_selectable(true));
+    entry.child(text("\"" + display_claim + "\"")
+                    .text_size(13.0f)
+                    .leading(1.5f)
+                    .text_color(to_bamboo_color(palette.text))
+                    .text_wrap(TextWrap::Wrap)
+                    .text_selectable(true));
 
-    if (citation.passage.has_value() && !citation.passage->empty()) {
+    const std::optional<std::string>& display_passage =
+        (preview_entry != view_snapshot.citation_previews.end())
+            ? preview_entry->second.passage_preview
+            : citation.passage;
+    if (display_passage.has_value() && !display_passage->empty()) {
         Element passage_box = div()
                                   .flex()
                                   .gap(8.0f)
@@ -1207,8 +1174,7 @@ bamboo::Element CitationsView::render_citation_entry(
                               .bg(to_bamboo_color(palette.border))
                               .rounded_full()
                               .shrink(0.0f));
-        passage_box.child(text(collapse_and_truncate_text(
-                                   *citation.passage, kCitationsLayoutConfig.max_passage_chars))
+        passage_box.child(text(*display_passage)
                               .text_size(12.0f)
                               .leading(1.45f)
                               .text_color(to_bamboo_color(palette.text_2))
@@ -1219,7 +1185,8 @@ bamboo::Element CitationsView::render_citation_entry(
         entry.child(passage_box);
     }
 
-    Element footer_row = div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
+    Element footer_row =
+        div().flex().items_center().justify_between().wrap().gap(8.0f).full_width();
     Element pills_row = div().flex().items_center().wrap().gap(6.0f);
 
     const bool from_essay = (citation.origin == CitationOrigin::Essay);
