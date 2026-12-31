@@ -488,3 +488,93 @@ TEST_CASE("DocumentController isolates selection across projects and prunes stal
     controller.refresh_documents("project-1");
     REQUIRE(!controller.snapshot("project-1").selected_document_id.has_value());
 }
+
+TEST_CASE("DocumentController formats queue status labels and ETA strings",
+          "[documents][controller]") {
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(1) == "Queued");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(2) == "Queued, 2nd in line");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(3) == "Queued, 3rd in line");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(4) == "Queued, 4th in line");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(11) == "Queued, 11th in line");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(12) == "Queued, 12th in line");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(13) == "Queued, 13th in line");
+    REQUIRE(cowriter::DocumentController::format_queue_status_label(21) == "Queued, 21st in line");
+
+    REQUIRE(!cowriter::DocumentController::format_time_left(0.0, 2.0).has_value());
+    REQUIRE(!cowriter::DocumentController::format_time_left(5.0, std::nullopt).has_value());
+    REQUIRE(!cowriter::DocumentController::format_time_left(5.0, 0.0).has_value());
+    REQUIRE(cowriter::DocumentController::format_time_left(10.0, 3.0) ==
+            "less than a minute left");
+    REQUIRE(cowriter::DocumentController::format_time_left(20.0, 9.0) == "about 3 min left");
+    REQUIRE(cowriter::DocumentController::format_time_left(100.0, 60.0) == "about 2 h left");
+}
+
+TEST_CASE("DocumentController computes status counts, queue positions, and indexing rates",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    std::vector<cowriter::ProjectDocument> current_documents;
+    fake_api->on_list_documents = [&current_documents](const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success(
+            current_documents);
+    };
+
+    auto flattened_document = make_document(
+        1, "flattened.pdf", cowriter::DocumentIndexStatus::Ready, "2026-12-01T10:00:00Z");
+    flattened_document.extraction = "text-layer";
+
+    auto extracting_document = make_document(
+        2, "reading.pdf", cowriter::DocumentIndexStatus::Extracting, "2026-12-02T10:00:00Z");
+    extracting_document.pages_done = 1;
+    extracting_document.page_count = 10;
+
+    auto first_queued = make_document(
+        3, "first-queued.pdf", cowriter::DocumentIndexStatus::Pending, "2026-12-03T10:00:00Z");
+    auto second_queued = make_document(
+        4, "second-queued.pdf", cowriter::DocumentIndexStatus::Pending, "2026-12-04T10:00:00Z");
+    auto failed_document = make_document(
+        5, "failed.pdf", cowriter::DocumentIndexStatus::Failed, "2026-12-05T10:00:00Z");
+
+    current_documents = {
+        flattened_document,
+        extracting_document,
+        second_queued,
+        first_queued,
+        failed_document,
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+
+    {
+        const auto first_snapshot = controller.snapshot("project-1");
+        REQUIRE(first_snapshot.status_counts.total == 5);
+        REQUIRE(first_snapshot.status_counts.ready == 1);
+        REQUIRE(first_snapshot.status_counts.flattened == 1);
+        REQUIRE(first_snapshot.status_counts.reading == 3);
+        REQUIRE(first_snapshot.status_counts.failed == 1);
+        REQUIRE(first_snapshot.queue_positions.at(3) == 1);
+        REQUIRE(first_snapshot.queue_positions.at(4) == 2);
+        REQUIRE(first_snapshot.indexing_seconds_per_page.find(2) ==
+                first_snapshot.indexing_seconds_per_page.end());
+    }
+
+    // Advancing pages_done by 2 records a rate estimate.
+    current_documents[1].pages_done = 3;
+    controller.refresh_documents("project-1");
+    {
+        const auto second_snapshot = controller.snapshot("project-1");
+        REQUIRE(second_snapshot.indexing_seconds_per_page.count(2) == 1);
+        REQUIRE(second_snapshot.indexing_seconds_per_page.at(2) > 0.0);
+    }
+
+    // Leaving Extracting clears the rate estimate.
+    current_documents[1].index_status = cowriter::DocumentIndexStatus::Ready;
+    controller.refresh_documents("project-1");
+    {
+        const auto third_snapshot = controller.snapshot("project-1");
+        REQUIRE(third_snapshot.indexing_seconds_per_page.find(2) ==
+                third_snapshot.indexing_seconds_per_page.end());
+        REQUIRE(third_snapshot.status_counts.ready == 2);
+        REQUIRE(third_snapshot.status_counts.reading == 2);
+    }
+}
