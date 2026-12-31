@@ -13,47 +13,6 @@ namespace cowriter {
 
 namespace {
 
-constexpr std::uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
-constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
-
-void hash_mix_bytes(std::uint64_t& hash_state, std::string_view bytes) {
-    for (unsigned char byte : bytes) {
-        hash_state ^= static_cast<std::uint64_t>(byte);
-        hash_state *= kFnvPrime;
-    }
-    hash_state ^= 0xFFULL;
-    hash_state *= kFnvPrime;
-}
-
-void hash_mix_int64(std::uint64_t& hash_state, std::int64_t value) {
-    std::uint64_t unsigned_value = static_cast<std::uint64_t>(value);
-    for (int byte_index = 0; byte_index < 8; ++byte_index) {
-        hash_state ^= (unsigned_value & 0xFFULL);
-        hash_state *= kFnvPrime;
-        unsigned_value >>= 8;
-    }
-}
-
-std::uint64_t compute_documents_fingerprint(const std::vector<ProjectDocument>& documents) {
-    std::uint64_t hash_state = kFnvOffsetBasis;
-    hash_mix_int64(hash_state, static_cast<std::int64_t>(documents.size()));
-    for (const auto& document : documents) {
-        hash_mix_int64(hash_state, document.id);
-        hash_mix_bytes(hash_state, document.filename);
-        if (document.title.has_value()) {
-            hash_mix_bytes(hash_state, *document.title);
-        }
-        hash_mix_int64(hash_state, static_cast<std::int64_t>(document.authors.size()));
-        for (const auto& author : document.authors) {
-            hash_mix_bytes(hash_state, author);
-        }
-        if (document.year.has_value()) {
-            hash_mix_int64(hash_state, *document.year);
-        }
-    }
-    return hash_state;
-}
-
 CitationDisplayPreview build_citation_preview(const Citation& citation) {
     CitationDisplayPreview preview;
     preview.claim_preview = TextUtils::collapse_and_truncate_utf8(
@@ -933,25 +892,22 @@ void CitationsController::sync_document_labels_locked(
         return;
     }
 
-    const std::uint64_t fingerprint = compute_documents_fingerprint(documents);
-    if (project_cache.has_documents_fingerprint &&
-        project_cache.documents_fingerprint == fingerprint) {
+    std::unordered_map<std::int64_t, std::string> next_labels;
+    next_labels.reserve(documents.size());
+    for (const auto& document : documents) {
+        const std::string heading = sources::document_heading(document);
+        if (!heading.empty()) {
+            next_labels.emplace(document.id, heading);
+        }
+    }
+    if (project_cache.document_labels == next_labels) {
         if (documents_revision > 0) {
             project_cache.synced_documents_revision = documents_revision;
         }
         return;
     }
 
-    project_cache.document_labels.clear();
-    project_cache.document_labels.reserve(documents.size());
-    for (const auto& document : documents) {
-        const std::string heading = sources::document_heading(document);
-        if (!heading.empty()) {
-            project_cache.document_labels.emplace(document.id, heading);
-        }
-    }
-    project_cache.documents_fingerprint = fingerprint;
-    project_cache.has_documents_fingerprint = true;
+    project_cache.document_labels = std::move(next_labels);
     if (documents_revision > 0) {
         project_cache.synced_documents_revision = documents_revision;
     }

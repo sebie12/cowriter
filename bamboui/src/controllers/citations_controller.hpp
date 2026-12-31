@@ -74,7 +74,7 @@ public:
         const std::vector<Citation>& citations,
         const std::vector<ProjectDocument>& documents);
 
-    // Syncs cached document headings for a project only when revision/fingerprint changes.
+    // Syncs cached document headings for a project only when revision or labels change.
     void sync_document_labels(
         const std::string& project_id,
         const std::vector<ProjectDocument>& documents,
@@ -122,8 +122,6 @@ private:
         std::unordered_map<std::int64_t, CitationDisplayPreview> citation_previews;
         std::unordered_map<std::int64_t, std::string> document_labels;
         std::uint64_t synced_documents_revision = 0;
-        std::uint64_t documents_fingerprint = 0;
-        bool has_documents_fingerprint = false;
         bool loaded = false;
         std::optional<CitationImportResult> last_import;
         std::vector<std::optional<std::string>> unmatched_title_previews;
