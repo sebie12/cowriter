@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <spawn.h>
 #include <string>
 #include <sys/wait.h>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "core/prefs.hpp"
+#include "core/project_fs.hpp"
 #include "core/providers.hpp"
 #include "core/text_utils.hpp"
 #include "ui/shell.hpp"
@@ -49,16 +51,153 @@ constexpr std::array<WorkspaceTabSpec, 6> kWorkspaceTabs = {{
 constexpr const char* kTrashIcon =
     R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
 
+struct ProjectTreeCacheKey {
+    std::string project_id;
+    std::optional<std::string> project_path;
+
+    bool operator==(const ProjectTreeCacheKey&) const = default;
+};
+
+constexpr const char* kLatexLoadedFolderStateKey = "cowriter.latex.loaded_folder";
+constexpr const char* kLatexEditorReloadEpochKey = "cowriter.latex.editor_reload_epoch";
+constexpr const char* kLatexDiagnosticsNoticeKey = "cowriter.latex.diagnostics_notice";
+constexpr const char* kLatexActiveFileStateKey = "cowriter.latex.active_file";
+
+std::set<project_fs::ManuscriptGroupKind> default_expanded_groups() {
+    return {
+        project_fs::ManuscriptGroupKind::Overview,
+        project_fs::ManuscriptGroupKind::Chapters,
+    };
+}
+
 struct SidebarUiState {
     bool switcher_open = false;
     bool help_open = false;
     bool workspace_open = true;
+    bool manuscript_open = true;
+    std::set<project_fs::ManuscriptGroupKind> expanded_groups = default_expanded_groups();
+    std::optional<ProjectTreeCacheKey> manuscript_cache_key;
+    bool is_latex_project = false;
+    project_fs::ManuscriptGroups manuscript_groups;
+    std::optional<std::string> file_tree_error;
+    std::optional<std::string> selected_relative_path;
     std::optional<std::string> pending_delete_project_id;
 };
 
 SidebarUiState& sidebar_ui_state() {
     static SidebarUiState instance;
     return instance;
+}
+
+void sync_project_manuscript(
+    SidebarUiState& local_ui, const std::optional<Project>& active_project) {
+    if (!active_project.has_value()) {
+        local_ui.manuscript_cache_key.reset();
+        local_ui.is_latex_project = false;
+        local_ui.manuscript_groups = project_fs::ManuscriptGroups{};
+        local_ui.file_tree_error.reset();
+        local_ui.selected_relative_path.reset();
+        return;
+    }
+
+    const ProjectTreeCacheKey current_key{active_project->id, active_project->path};
+    if (local_ui.manuscript_cache_key.has_value() &&
+        *local_ui.manuscript_cache_key == current_key) {
+        return;
+    }
+
+    local_ui.manuscript_cache_key = current_key;
+    local_ui.expanded_groups = default_expanded_groups();
+    local_ui.selected_relative_path.reset();
+
+    if (!active_project->path.has_value() ||
+        !TextUtils::has_non_whitespace(*active_project->path)) {
+        local_ui.is_latex_project = false;
+        local_ui.manuscript_groups = project_fs::ManuscriptGroups{};
+        local_ui.file_tree_error.reset();
+        return;
+    }
+
+    const std::string root_path = TextUtils::trim(*active_project->path);
+    const project_fs::FsResult<std::vector<project_fs::FileTreeNode>> tree_result =
+        project_fs::list_project_tree(root_path);
+    if (!tree_result.ok()) {
+        local_ui.is_latex_project = false;
+        local_ui.manuscript_groups = project_fs::ManuscriptGroups{};
+        local_ui.file_tree_error = tree_result.error;
+        return;
+    }
+
+    const bool latex_detected = project_fs::is_latex_project(root_path);
+    local_ui.is_latex_project = latex_detected;
+    local_ui.manuscript_groups =
+        latex_detected ? project_fs::group_manuscript_files(root_path, *tree_result.value)
+                       : project_fs::ManuscriptGroups{};
+    local_ui.file_tree_error.reset();
+}
+
+void open_manuscript_file(
+    AppState& state,
+    bamboo::Ui& ui,
+    const std::string& project_root,
+    const std::string& relative_path) {
+    SidebarUiState& local_ui = sidebar_ui_state();
+    local_ui.switcher_open = false;
+    local_ui.help_open = false;
+
+    std::shared_ptr<LatexController> latex_controller;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        latex_controller = state.latex_controller;
+    }
+
+    ui.state().set_string(kLatexActiveFileStateKey, relative_path);
+
+    if (latex_controller && TextUtils::has_non_whitespace(project_root)) {
+        const std::filesystem::path root_folder(project_root);
+        const std::string normalized_root = root_folder.string();
+        const LatexWorkspaceSnapshot before_snapshot = latex_controller->snapshot();
+        if (!before_snapshot.root_folder.has_value() ||
+            before_snapshot.root_folder->string() != normalized_root) {
+            latex_controller->load_project_folder(root_folder);
+            ui.state().set_string(kLatexLoadedFolderStateKey, normalized_root);
+        }
+
+        if (project_fs::is_text_editable(relative_path)) {
+            if (latex_controller->open_tex_file(relative_path)) {
+                local_ui.selected_relative_path.reset();
+                ui.state().set_string(
+                    kLatexEditorReloadEpochKey,
+                    std::to_string(latex_controller->source_revision()));
+                ui.state().set_string(kLatexDiagnosticsNoticeKey, "Opened " + relative_path);
+            } else {
+                const LatexWorkspaceSnapshot after_snapshot = latex_controller->snapshot();
+                ui.state().set_string(
+                    kLatexDiagnosticsNoticeKey,
+                    after_snapshot.error_message.value_or("Could not open " + relative_path));
+            }
+        } else if (project_fs::is_image_file(relative_path)) {
+            local_ui.selected_relative_path = relative_path;
+            const project_fs::FsResult<std::filesystem::path> image_result =
+                project_fs::resolve_project_image_path(project_root, relative_path);
+            if (image_result.ok()) {
+                ui.state().set_string(kLatexDiagnosticsNoticeKey, "Selected image " + relative_path);
+            } else {
+                ui.state().set_string(
+                    kLatexDiagnosticsNoticeKey,
+                    image_result.error.value_or("Could not resolve image " + relative_path));
+            }
+        } else {
+            local_ui.selected_relative_path = relative_path;
+            ui.state().set_string(
+                kLatexDiagnosticsNoticeKey,
+                "Cannot open binary/non-editable file: " + relative_path);
+        }
+    } else {
+        local_ui.selected_relative_path = relative_path;
+    }
+
+    select_workspace_tab(state, ui, WorkspaceTab::Work);
 }
 
 std::atomic<bool> g_delete_in_flight{false};
@@ -708,6 +847,205 @@ bamboo::Element build_tab_row(
     return row;
 }
 
+bamboo::Element build_manuscript_section(
+    bamboo::Ui& ui,
+    AppState& state,
+    const SidebarUiState& local_ui,
+    const Palette& palette,
+    const std::string& project_root,
+    WorkspaceTab active_tab,
+    bool settings_open,
+    const std::optional<std::string>& active_latex_file,
+    const std::optional<std::string>& dirty_latex_file) {
+    using namespace bamboo;
+
+    Element section = div().flex_col().full_width();
+
+    Element header = div()
+                         .flex()
+                         .items_center()
+                         .gap(5.0f)
+                         .px(10.0f)
+                         .pt(6.0f)
+                         .pb(4.0f)
+                         .cursor(Cursor::Hand);
+    header.style().margin.top = 12.0f;
+    header.child(ui_label(
+        "Manuscript", 11.5f, to_bamboo_color(palette.text_3), FontWeight::Medium));
+    header.child(ui_label(
+        local_ui.manuscript_open ? "▾" : "▸", 9.0f, to_bamboo_color(palette.text_3)));
+    header.on_click([&ui]() {
+        sidebar_ui_state().manuscript_open = !sidebar_ui_state().manuscript_open;
+        ui.request_repaint();
+    });
+    section.child(header);
+
+    if (!local_ui.manuscript_open) {
+        return section;
+    }
+
+    if (local_ui.file_tree_error.has_value()) {
+        section.child(div()
+                          .px(10.0f)
+                          .py(6.0f)
+                          .child(ui_label(
+                              *local_ui.file_tree_error,
+                              12.0f,
+                              to_bamboo_color(palette.danger))));
+        return section;
+    }
+
+    struct ManuscriptGroupSpec {
+        project_fs::ManuscriptGroupKind kind;
+        const char* label;
+        const char* icon_svg;
+        const std::vector<project_fs::ManuscriptFile>* files;
+    };
+
+    const project_fs::ManuscriptGroups& groups = local_ui.manuscript_groups;
+    const std::array<ManuscriptGroupSpec, 5> group_specs = {{
+        {project_fs::ManuscriptGroupKind::Overview, "Overview", icons::kFile, &groups.overview},
+        {project_fs::ManuscriptGroupKind::Chapters, "Chapters", icons::kNotebook, &groups.chapters},
+        {project_fs::ManuscriptGroupKind::IndicesAndAnnexes,
+         "Indices & Annexes",
+         icons::kBrief,
+         &groups.indices_and_annexes},
+        {project_fs::ManuscriptGroupKind::Images, "Images", icons::kAppearance, &groups.images},
+        {project_fs::ManuscriptGroupKind::Other, "Other", icons::kFolder, &groups.other},
+    }};
+
+    Element body = div().flex_col().gap(1.0f).full_width();
+    for (const ManuscriptGroupSpec& spec : group_specs) {
+        if (spec.files == nullptr || spec.files->empty()) {
+            continue;
+        }
+
+        const bool is_expanded = local_ui.expanded_groups.contains(spec.kind);
+        const project_fs::ManuscriptGroupKind target_kind = spec.kind;
+
+        Element group_row = div()
+                                .flex()
+                                .items_center()
+                                .gap(8.0f)
+                                .h(px(30.0f))
+                                .px(10.0f)
+                                .full_width()
+                                .rounded(metrics::kRadiusSm)
+                                .cursor(Cursor::Hand);
+        Style group_hover = group_row.style();
+        group_hover.bg = to_bamboo_color(palette.hover);
+        group_row.hover_style(group_hover);
+        group_row.child(svg_icon(spec.icon_svg, 14.5f, to_bamboo_color(palette.text_2)));
+
+        Element title_row = div()
+                                .flex()
+                                .items_center()
+                                .gap(5.0f)
+                                .grow(1.0f)
+                                .basis(px(0.0f));
+        title_row.child(
+            ui_label(spec.label, 13.0f, to_bamboo_color(palette.text), FontWeight::Medium)
+                .ellipsis());
+        title_row.child(ui_label(
+                            is_expanded ? "▾" : "▸",
+                            10.0f,
+                            to_bamboo_color(palette.text_3))
+                            .shrink(0.0f));
+        group_row.child(title_row);
+
+        Element count_badge = div()
+                                  .shrink(0.0f)
+                                  .px(5.0f)
+                                  .py(1.0f)
+                                  .rounded(4.0f)
+                                  .bg(to_bamboo_color(with_alpha(palette.hover, 90)));
+        count_badge.child(ui_label(
+            std::to_string(spec.files->size()), 11.0f, to_bamboo_color(palette.text_3)));
+        group_row.child(count_badge);
+
+        group_row.on_click([&ui, target_kind]() {
+            SidebarUiState& menu_state = sidebar_ui_state();
+            if (!menu_state.expanded_groups.erase(target_kind)) {
+                menu_state.expanded_groups.insert(target_kind);
+            }
+            ui.request_repaint();
+        });
+        body.child(group_row);
+
+        if (is_expanded) {
+            Element file_list_row = div().flex().full_width();
+            file_list_row.style().margin.left = 17.0f;
+            file_list_row.style().margin.top = 2.0f;
+            file_list_row.style().margin.bottom = 2.0f;
+
+            Element indent_guide = div()
+                                       .w(px(1.0f))
+                                       .shrink(0.0f)
+                                       .bg(to_bamboo_color(palette.border_soft));
+            file_list_row.child(indent_guide);
+
+            Element file_column = div()
+                                      .flex_col()
+                                      .gap(1.0f)
+                                      .pl(12.0f)
+                                      .grow(1.0f)
+                                      .basis(px(0.0f));
+            for (const project_fs::ManuscriptFile& file : *spec.files) {
+                const bool is_active =
+                    !settings_open && active_tab == WorkspaceTab::Work &&
+                    active_latex_file.has_value() && *active_latex_file == file.relative_path;
+                const bool is_dirty =
+                    dirty_latex_file.has_value() && *dirty_latex_file == file.relative_path;
+
+                Element file_row = div()
+                                       .flex()
+                                       .items_center()
+                                       .gap(6.0f)
+                                       .h(px(28.0f))
+                                       .px(8.0f)
+                                       .full_width()
+                                       .rounded(metrics::kRadiusSm)
+                                       .cursor(Cursor::Hand)
+                                       .bg(is_active ? to_bamboo_color(palette.accent_surface())
+                                                     : colors::transparent);
+                if (!is_active) {
+                    Style file_hover = file_row.style();
+                    file_hover.bg = to_bamboo_color(palette.hover);
+                    file_row.hover_style(file_hover);
+                }
+
+                file_row.child(ui_label(
+                                   file.display_name,
+                                   12.5f,
+                                   to_bamboo_color(is_active ? palette.text : palette.text_2),
+                                   is_active ? FontWeight::Medium : FontWeight::Regular)
+                                   .grow(1.0f)
+                                   .basis(px(0.0f))
+                                   .ellipsis());
+                if (is_dirty) {
+                    file_row.child(div()
+                                       .size(px(7.0f), px(7.0f))
+                                       .shrink(0.0f)
+                                       .rounded_full()
+                                       .bg(to_bamboo_color(palette.status_warning)));
+                }
+
+                const std::string target_relative_path = file.relative_path;
+                file_row.on_click([&state, &ui, project_root, target_relative_path]() {
+                    open_manuscript_file(state, ui, project_root, target_relative_path);
+                });
+                file_column.child(file_row);
+            }
+
+            file_list_row.child(file_column);
+            body.child(file_list_row);
+        }
+    }
+
+    section.child(body);
+    return section;
+}
+
 }  // namespace
 
 SidebarView::SidebarView(AppState& state) : state_(state) {}
@@ -790,8 +1128,34 @@ bamboo::Element SidebarView::render(bamboo::Ui& ui) {
 
     collapsed = is_sidebar_effectively_collapsed(state, ui.width());
 
+    SidebarUiState& local_ui = sidebar_ui_state();
+    sync_project_manuscript(local_ui, selected_project_copy);
+
+    std::optional<std::string> active_latex_file;
+    std::optional<std::string> dirty_latex_file;
+    std::string active_project_root;
+    if (selected_project_copy.has_value() && selected_project_copy->path.has_value()) {
+        active_project_root = TextUtils::trim(*selected_project_copy->path);
+    }
+
+    if (local_ui.is_latex_project && state.latex_controller) {
+        const LatexWorkspaceSnapshot latex_snapshot = state.latex_controller->snapshot();
+        if (local_ui.selected_relative_path.has_value()) {
+            active_latex_file = local_ui.selected_relative_path;
+        } else if (latex_snapshot.active_tex_file.has_value() &&
+                   !latex_snapshot.active_tex_file->empty()) {
+            active_latex_file = latex_snapshot.active_tex_file;
+        }
+        if (latex_snapshot.is_dirty && latex_snapshot.active_tex_file.has_value() &&
+            !latex_snapshot.active_tex_file->empty()) {
+            dirty_latex_file = latex_snapshot.active_tex_file;
+            work_dirty = true;
+        }
+    }
+
     if (state.work_controller && selected_project_copy.has_value()) {
-        work_dirty = state.work_controller->snapshot(*selected_project_copy).dirty;
+        work_dirty =
+            work_dirty || state.work_controller->snapshot(*selected_project_copy).dirty;
     }
 
     if (!active_project.has_value()) {
@@ -800,7 +1164,6 @@ bamboo::Element SidebarView::render(bamboo::Ui& ui) {
 
     const float sidebar_width = collapsed ? metrics::kSidebarRailWidth : metrics::kSidebarWidth;
     const float icon_size = collapsed ? 18.0f : 16.0f;
-    SidebarUiState& local_ui = sidebar_ui_state();
 
     Element sidebar = div()
                           .flex_col()
@@ -925,6 +1288,18 @@ bamboo::Element SidebarView::render(bamboo::Ui& ui) {
                 expanded_list.child(build_tab_row(
                     ui, state_, spec, is_active, false, icon_size, show_running, show_unsaved, palette));
             }
+        }
+        if (local_ui.is_latex_project) {
+            expanded_list.child(build_manuscript_section(
+                ui,
+                state_,
+                local_ui,
+                palette,
+                active_project_root,
+                active_tab,
+                settings_open,
+                active_latex_file,
+                dirty_latex_file));
         }
         main_area.child(expanded_list);
     }
