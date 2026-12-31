@@ -7,9 +7,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -53,6 +53,12 @@ struct DocumentsLayoutConfig {
     const char* pending_delete_token_state_key = "cowriter.documents.pending_delete_token";
     const char* sort_menu_open_state_key = "cowriter.documents.sort_menu_open";
     const char* embedding_open_state_key = "cowriter.documents.embedding_open";
+    const char* editing_details_doc_state_key = "cowriter.documents.editing_details_doc_id";
+    const char* edit_title_state_key = "cowriter.documents.edit_title";
+    const char* edit_authors_state_key = "cowriter.documents.edit_authors";
+    const char* edit_year_state_key = "cowriter.documents.edit_year";
+    const char* edit_language_state_key = "cowriter.documents.edit_language";
+    const char* edit_error_state_key = "cowriter.documents.edit_validation_error";
     const char* background_poll_state_key = "cowriter.documents.background_poll_armed";
     const char* indexing_poll_state_key = "cowriter.documents.indexing_poll_armed";
 };
@@ -630,61 +636,93 @@ void trigger_file_upload_picker(
     ui.request_repaint();
 }
 
-bool is_safe_launcher_target(std::string_view target) {
-    if (target.empty()) {
+std::string join_authors_for_display(const std::vector<std::string>& authors) {
+    std::string joined_authors;
+    for (std::size_t author_index = 0; author_index < authors.size(); ++author_index) {
+        if (author_index > 0) {
+            joined_authors += "; ";
+        }
+        joined_authors += authors[author_index];
+    }
+    return joined_authors;
+}
+
+std::vector<std::string> parse_authors_input(std::string_view raw_authors) {
+    std::vector<std::string> parsed_authors;
+    std::size_t segment_start = 0;
+    while (segment_start <= raw_authors.size()) {
+        const std::size_t separator_pos = raw_authors.find(';', segment_start);
+        const std::size_t segment_length =
+            separator_pos == std::string_view::npos ? (raw_authors.size() - segment_start)
+                                                    : (separator_pos - segment_start);
+        const std::string trimmed_author =
+            TextUtils::trim(raw_authors.substr(segment_start, segment_length));
+        if (!trimmed_author.empty()) {
+            parsed_authors.push_back(trimmed_author);
+        }
+        if (separator_pos == std::string_view::npos) {
+            break;
+        }
+        segment_start = separator_pos + 1;
+    }
+    return parsed_authors;
+}
+
+bool parse_optional_year(
+    std::string_view raw_year,
+    std::optional<std::int64_t>& parsed_year_out,
+    std::string& error_message_out) {
+    const std::string trimmed_year = TextUtils::trim(raw_year);
+    if (trimmed_year.empty()) {
+        parsed_year_out.reset();
+        return true;
+    }
+    char* parse_end = nullptr;
+    errno = 0;
+    const long long parsed_value = std::strtoll(trimmed_year.c_str(), &parse_end, 10);
+    if (errno != 0 || parse_end != trimmed_year.c_str() + trimmed_year.size()) {
+        error_message_out = "Year must be a valid whole number (or left blank).";
         return false;
     }
-    for (const char character : target) {
-        const unsigned char byte_value = static_cast<unsigned char>(character);
-        if (byte_value < 0x20 || character == '\'' || character == '\"' || character == '\\' ||
-            character == '`' || character == '$') {
-            return false;
-        }
-    }
+    parsed_year_out = static_cast<std::int64_t>(parsed_value);
     return true;
 }
 
-std::optional<std::string> resolve_verified_open_target(
-    const std::optional<std::string>& project_directory, const ProjectDocument& document) {
-    const std::string trimmed_filename = TextUtils::trim(document.filename);
-    if (trimmed_filename.empty() || !project_directory.has_value() ||
-        !TextUtils::has_non_whitespace(*project_directory)) {
-        return std::nullopt;
-    }
-
-    std::error_code filesystem_error;
-    const std::filesystem::path base_path =
-        std::filesystem::weakly_canonical(*project_directory, filesystem_error);
-    if (filesystem_error || !std::filesystem::is_directory(base_path, filesystem_error)) {
-        return std::nullopt;
-    }
-
-    const std::filesystem::path candidate_path =
-        std::filesystem::weakly_canonical(base_path / trimmed_filename, filesystem_error);
-    if (filesystem_error || !std::filesystem::is_regular_file(candidate_path, filesystem_error)) {
-        return std::nullopt;
-    }
-
-    const auto mismatch_pair = std::mismatch(
-        base_path.begin(), base_path.end(), candidate_path.begin(), candidate_path.end());
-    if (mismatch_pair.first != base_path.end()) {
-        return std::nullopt;
-    }
-
-    const std::string verified_path = candidate_path.string();
-    if (!is_safe_launcher_target(verified_path)) {
-        return std::nullopt;
-    }
-    return verified_path;
+void clear_details_edit_state(bamboo::Ui& ui) {
+    ui.state().erase(kDocumentsLayoutConfig.editing_details_doc_state_key);
+    ui.state().erase(kDocumentsLayoutConfig.edit_title_state_key);
+    ui.state().erase(kDocumentsLayoutConfig.edit_authors_state_key);
+    ui.state().erase(kDocumentsLayoutConfig.edit_year_state_key);
+    ui.state().erase(kDocumentsLayoutConfig.edit_language_state_key);
+    ui.state().erase(kDocumentsLayoutConfig.edit_error_state_key);
 }
 
-void open_in_system_viewer(const std::string& verified_target) {
-    if (!is_safe_launcher_target(verified_target)) {
-        return;
-    }
-    const std::string command = "xdg-open '" + verified_target + "' >/dev/null 2>&1 &";
-    const int exit_code = std::system(command.c_str());
-    (void)exit_code;
+bamboo::Element build_form_text_input(
+    const std::string& field_name,
+    const std::string& field_value,
+    const std::string& placeholder,
+    const Palette& palette,
+    bool disabled,
+    bamboo::Element& out_input_element) {
+    using namespace bamboo;
+    field::InputProps input_props;
+    input_props.name = field_name;
+    input_props.value = field_value;
+    input_props.placeholder = placeholder;
+    input_props.size = 12.5f;
+    input_props.height = kDocumentsLayoutConfig.filter_input_height;
+    input_props.padding_x = 9.0f;
+    input_props.radius = metrics::kRadiusControl;
+    input_props.border_width = 1.0f;
+    input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    input_props.border_color = TextUtils::format_hex_rgb(palette.field_border.rgb);
+    input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+    input_props.disabled = disabled;
+
+    out_input_element = field::build(input_props);
+    out_input_element.full_width();
+    return out_input_element;
 }
 
 void arm_pending_delete_timer(
@@ -787,7 +825,7 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
 
     if (!view_snapshot.documents.empty()) {
         root.child(render_embedding_bar(
-            ui, view_snapshot, connections, models_by_connection, palette));
+            ui, controller, view_snapshot, connections, models_by_connection, palette));
     }
 
     if ((view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) ||
@@ -1111,6 +1149,7 @@ bamboo::Element DocumentsView::render_toolbar(
 
 bamboo::Element DocumentsView::render_embedding_bar(
     bamboo::Ui& ui,
+    const std::shared_ptr<DocumentController>& controller,
     const DocumentWorkspaceSnapshot& view_snapshot,
     const std::vector<ProviderConnection>& connections,
     const std::map<std::int64_t, std::vector<ProviderModel>>& models_by_connection,
@@ -1289,13 +1328,16 @@ bamboo::Element DocumentsView::render_embedding_bar(
                 FontWeight::Medium));
 
             if (!embedding_model_ids.empty()) {
+                const std::string project_id = view_snapshot.project_id;
+                const std::int64_t connection_id = connection.id;
+                const bool selection_disabled = view_snapshot.updating_embedding;
                 for (const auto& model_id : embedding_model_ids) {
                     const bool is_active_model =
                         is_active_connection && view_snapshot.embedding_status.model == model_id;
-                    connection_row.child(
+                    Element model_chip =
                         div()
-                            .px(7.0f)
-                            .py(2.0f)
+                            .px(8.0f)
+                            .py(3.0f)
                             .rounded(5.0f)
                             .bg(to_bamboo_color(is_active_model
                                                     ? with_alpha(palette.accent, 18)
@@ -1307,8 +1349,24 @@ bamboo::Element DocumentsView::render_embedding_bar(
                                 model_id,
                                 11.0f,
                                 to_bamboo_color(is_active_model ? palette.accent
-                                                                : palette.text_3))
-                                       .font_family("monospace")));
+                                                                : palette.text_2))
+                                       .font_family("monospace"));
+                    if (!selection_disabled) {
+                        model_chip.cursor(Cursor::Hand);
+                        Style chip_hover = model_chip.style();
+                        chip_hover.border_color = to_bamboo_color(palette.accent);
+                        model_chip.hover_style(chip_hover);
+                        model_chip.on_click(
+                            [&ui, controller, project_id, connection_id, model_id]() {
+                                controller->set_embedding_model_async(
+                                    project_id, connection_id, model_id);
+                                arm_background_poll(ui, controller);
+                                ui.request_repaint();
+                            });
+                    } else {
+                        model_chip.opacity(0.6f);
+                    }
+                    connection_row.child(model_chip);
                 }
             } else {
                 connection_row.child(ui_label(
@@ -1319,15 +1377,38 @@ bamboo::Element DocumentsView::render_embedding_bar(
         details_col.child(providers_col);
 
         Element footer_row = div().flex().items_center().justify_between().gap(10.0f).full_width();
-        footer_row.child(
-            text("Changing the project\xE2\x80\x99s embedding model requires the embedding update "
-                 "endpoint on the client.")
-                .text_size(11.5f)
-                .text_color(to_bamboo_color(palette.text_3))
-                .text_wrap(TextWrap::Wrap)
-                .grow(1.0f)
-                .basis(px(0.0f))
-                .text_selectable(false));
+        const std::string footer_hint =
+            view_snapshot.updating_embedding
+                ? "Updating embedding model\xE2\x80\xA6"
+                : "Select a model above to enable or switch search by meaning.";
+        footer_row.child(text(footer_hint)
+                             .text_size(11.5f)
+                             .text_color(to_bamboo_color(palette.text_3))
+                             .text_wrap(TextWrap::Wrap)
+                             .grow(1.0f)
+                             .basis(px(0.0f))
+                             .text_selectable(false));
+
+        Element footer_actions = div().flex().items_center().gap(8.0f).shrink(0.0f);
+        if (is_on) {
+            const std::string project_id = view_snapshot.project_id;
+            Element turn_off_button = build_styled_button(
+                "Turn off",
+                palette,
+                kDocumentsLayoutConfig.compact_button_height,
+                false,
+                true,
+                view_snapshot.updating_embedding);
+            if (!view_snapshot.updating_embedding) {
+                turn_off_button.on_click([&ui, controller, project_id]() {
+                    controller->set_embedding_model_async(
+                        project_id, std::nullopt, std::nullopt);
+                    arm_background_poll(ui, controller);
+                    ui.request_repaint();
+                });
+            }
+            footer_actions.child(turn_off_button);
+        }
         Element open_settings_button = build_styled_button(
             "Open Settings",
             palette,
@@ -1342,7 +1423,8 @@ bamboo::Element DocumentsView::render_embedding_bar(
             }
             ui.request_repaint();
         });
-        footer_row.child(open_settings_button);
+        footer_actions.child(open_settings_button);
+        footer_row.child(footer_actions);
         details_col.child(footer_row);
 
         bar.child(details_col);
@@ -1612,6 +1694,7 @@ bamboo::Element DocumentsView::render_source_row(
 
     row.on_click([&ui, controller, project_id, document_id, is_selected, is_ready]() {
         ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
+        clear_details_edit_state(ui);
         if (is_selected) {
             controller->select_document(project_id, std::nullopt);
         } else {
@@ -1761,37 +1844,31 @@ bamboo::Element DocumentsView::render_preview_pane(
     close_button.hover_style(close_hover);
     close_button.on_click([&ui, controller, project_id]() {
         ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
+        clear_details_edit_state(ui);
         controller->select_document(project_id, std::nullopt);
         ui.request_repaint();
     });
     header_row.child(close_button);
     pane.child(header_row);
 
-    // Actions row: Open (if verified local file exists), Read again (if failed/flattened),
+    // Actions row: Open (via backend endpoint), Read again (if failed/flattened),
     // Delete with 8s undo window.
     Element actions_row = div().flex().wrap().items_center().gap(8.0f).full_width().shrink(0.0f);
-    std::optional<std::string> selected_project_path;
-    {
-        std::lock_guard<std::mutex> lock(app_state_.mu);
-        if (const Project* project_pointer = app_state_.selected_project_locked()) {
-            selected_project_path = project_pointer->path;
-        }
-    }
-    if (const std::optional<std::string> verified_target =
-            resolve_verified_open_target(selected_project_path, selected_document);
-        verified_target.has_value()) {
-        Element open_button = build_styled_button(
-            "Open",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            false,
-            false);
-        open_button.on_click([target = *verified_target]() {
-            open_in_system_viewer(target);
+    Element open_button = build_styled_button(
+        "Open",
+        palette,
+        kDocumentsLayoutConfig.compact_button_height,
+        false,
+        false,
+        is_busy);
+    if (!is_busy) {
+        open_button.on_click([&ui, controller, project_id, document_id]() {
+            controller->open_document_async(project_id, document_id);
+            arm_background_poll(ui, controller);
+            ui.request_repaint();
         });
-        actions_row.child(open_button);
     }
+    actions_row.child(open_button);
     if (can_read_again) {
         Element reread_button = build_styled_button(
             "Read again",
@@ -1877,7 +1954,7 @@ bamboo::Element DocumentsView::render_preview_pane(
     } else if (active_tab == "search" && is_ready) {
         pane.child(render_search_tab(ui, controller, view_snapshot, selected_document, palette));
     } else {
-        pane.child(render_details_tab(view_snapshot, selected_document, palette));
+        pane.child(render_details_tab(ui, controller, view_snapshot, selected_document, palette));
     }
 
     return pane;
@@ -2134,10 +2211,20 @@ bamboo::Element DocumentsView::render_search_tab(
 }
 
 bamboo::Element DocumentsView::render_details_tab(
+    bamboo::Ui& ui,
+    const std::shared_ptr<DocumentController>& controller,
     const DocumentWorkspaceSnapshot& view_snapshot,
     const ProjectDocument& selected_document,
     const Palette& palette) const {
     using namespace bamboo;
+
+    const std::string project_id = view_snapshot.project_id;
+    const std::int64_t document_id = selected_document.id;
+    const std::string document_id_str = std::to_string(document_id);
+    const bool is_busy = view_snapshot.busy_document_ids.count(document_id) > 0;
+    const bool is_editing =
+        ui.state().get_string(kDocumentsLayoutConfig.editing_details_doc_state_key, "") ==
+        document_id_str;
 
     ScrollOptions details_scroll_options;
     details_scroll_options.enabled = true;
@@ -2190,13 +2277,188 @@ bamboo::Element DocumentsView::render_details_tab(
             palette));
     }
 
-    if (selected_document.details_source == DetailsSource::File) {
-        content.child(text("Read from the file. Editing metadata requires the document details "
-                           "endpoint on the client.")
-                          .text_size(12.5f)
-                          .text_color(to_bamboo_color(palette.text_3))
-                          .text_wrap(TextWrap::Wrap)
-                          .text_selectable(false));
+    if (is_editing) {
+        const std::string draft_title =
+            ui.state().get_string(kDocumentsLayoutConfig.edit_title_state_key, "");
+        const std::string draft_authors =
+            ui.state().get_string(kDocumentsLayoutConfig.edit_authors_state_key, "");
+        const std::string draft_year =
+            ui.state().get_string(kDocumentsLayoutConfig.edit_year_state_key, "");
+        const std::string draft_language =
+            ui.state().get_string(kDocumentsLayoutConfig.edit_language_state_key, "");
+        const std::string validation_error =
+            ui.state().get_string(kDocumentsLayoutConfig.edit_error_state_key, "");
+
+        Element form_col = div()
+                               .flex_col()
+                               .gap(10.0f)
+                               .full_width()
+                               .p(12.0f)
+                               .rounded(metrics::kRadiusMd)
+                               .bg(to_bamboo_color(palette.bg))
+                               .border(1.0f, to_bamboo_color(palette.border_soft));
+
+        auto add_input_row = [&](const std::string& label,
+                                 const std::string& field_name,
+                                 const std::string& value,
+                                 const std::string& placeholder,
+                                 const char* state_key) {
+            Element field_group = div().flex_col().gap(4.0f).full_width();
+            field_group.child(ui_label(
+                label, 12.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
+            Element input_element;
+            field_group.child(build_form_text_input(
+                field_name, value, placeholder, palette, is_busy, input_element));
+            input_element.on_text_change([&ui, state_key](const std::string& next_value) {
+                ui.state().set_string(state_key, next_value);
+                ui.state().erase(kDocumentsLayoutConfig.edit_error_state_key);
+                ui.request_repaint();
+            });
+            form_col.child(field_group);
+        };
+
+        add_input_row(
+            "Title",
+            "cowriter_doc_edit_title_" + document_id_str,
+            draft_title,
+            "Document title",
+            kDocumentsLayoutConfig.edit_title_state_key);
+        add_input_row(
+            "Authors (separated by semicolons)",
+            "cowriter_doc_edit_authors_" + document_id_str,
+            draft_authors,
+            "Ada Lovelace; Alan Turing",
+            kDocumentsLayoutConfig.edit_authors_state_key);
+        add_input_row(
+            "Year",
+            "cowriter_doc_edit_year_" + document_id_str,
+            draft_year,
+            "2024",
+            kDocumentsLayoutConfig.edit_year_state_key);
+        add_input_row(
+            "Language",
+            "cowriter_doc_edit_language_" + document_id_str,
+            draft_language,
+            "en, pt, es",
+            kDocumentsLayoutConfig.edit_language_state_key);
+
+        if (!validation_error.empty()) {
+            form_col.child(text(validation_error)
+                               .text_size(12.0f)
+                               .text_color(to_bamboo_color(palette.danger))
+                               .text_wrap(TextWrap::Wrap));
+        }
+
+        Element form_actions = div().flex().items_center().gap(8.0f).full_width();
+        Element save_button = build_styled_button(
+            "Save",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            true,
+            false,
+            is_busy);
+        if (!is_busy) {
+            save_button.on_click([&ui, controller, project_id, document_id]() {
+                const std::string raw_title =
+                    ui.state().get_string(kDocumentsLayoutConfig.edit_title_state_key, "");
+                const std::string raw_authors =
+                    ui.state().get_string(kDocumentsLayoutConfig.edit_authors_state_key, "");
+                const std::string raw_year =
+                    ui.state().get_string(kDocumentsLayoutConfig.edit_year_state_key, "");
+                const std::string raw_language =
+                    ui.state().get_string(kDocumentsLayoutConfig.edit_language_state_key, "");
+
+                std::optional<std::int64_t> parsed_year;
+                std::string year_error;
+                if (!parse_optional_year(raw_year, parsed_year, year_error)) {
+                    ui.state().set_string(kDocumentsLayoutConfig.edit_error_state_key, year_error);
+                    ui.request_repaint();
+                    return;
+                }
+
+                DocumentDetailsInput details_input;
+                details_input.title = TextUtils::trim(raw_title);
+                details_input.authors = parse_authors_input(raw_authors);
+                details_input.year = parsed_year;
+                const std::string trimmed_language = TextUtils::trim(raw_language);
+                details_input.language = trimmed_language.empty()
+                                             ? std::optional<std::string>(std::nullopt)
+                                             : std::optional<std::string>(trimmed_language);
+
+                clear_details_edit_state(ui);
+                controller->update_document_details_async(
+                    project_id, document_id, std::move(details_input));
+                arm_background_poll(ui, controller);
+                ui.request_repaint();
+            });
+        }
+        form_actions.child(save_button);
+
+        Element cancel_button = build_styled_button(
+            "Cancel",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            is_busy);
+        if (!is_busy) {
+            cancel_button.on_click([&ui]() {
+                clear_details_edit_state(ui);
+                ui.request_repaint();
+            });
+        }
+        form_actions.child(cancel_button);
+        form_col.child(form_actions);
+        content.child(form_col);
+    } else {
+        Element details_header_row =
+            div().flex().items_center().justify_between().gap(10.0f).full_width();
+        if (selected_document.details_source == DetailsSource::File) {
+            details_header_row.child(
+                text("Read from the file.")
+                    .text_size(12.5f)
+                    .text_color(to_bamboo_color(palette.text_3))
+                    .text_wrap(TextWrap::Wrap)
+                    .grow(1.0f)
+                    .basis(px(0.0f))
+                    .text_selectable(false));
+        } else {
+            details_header_row.child(div().grow(1.0f).basis(px(0.0f)));
+        }
+        Element edit_details_button = build_styled_button(
+            "Edit details",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            is_busy);
+        if (!is_busy) {
+            const std::string initial_title = selected_document.title.value_or("");
+            const std::string initial_authors = join_authors_for_display(selected_document.authors);
+            const std::string initial_year = selected_document.year.has_value()
+                                                 ? std::to_string(*selected_document.year)
+                                                 : "";
+            const std::string initial_language = selected_document.language.value_or("");
+            edit_details_button.on_click([&ui,
+                                          document_id_str,
+                                          initial_title,
+                                          initial_authors,
+                                          initial_year,
+                                          initial_language]() {
+                ui.state().set_string(
+                    kDocumentsLayoutConfig.editing_details_doc_state_key, document_id_str);
+                ui.state().set_string(kDocumentsLayoutConfig.edit_title_state_key, initial_title);
+                ui.state().set_string(
+                    kDocumentsLayoutConfig.edit_authors_state_key, initial_authors);
+                ui.state().set_string(kDocumentsLayoutConfig.edit_year_state_key, initial_year);
+                ui.state().set_string(
+                    kDocumentsLayoutConfig.edit_language_state_key, initial_language);
+                ui.state().erase(kDocumentsLayoutConfig.edit_error_state_key);
+                ui.request_repaint();
+            });
+        }
+        details_header_row.child(edit_details_button);
+        content.child(details_header_row);
     }
 
     auto add_fact = [&](const std::string& label, const std::string& value) {
@@ -2219,26 +2481,22 @@ bamboo::Element DocumentsView::render_details_tab(
         content.child(fact_row);
     };
 
-    if (selected_document.title.has_value() && TextUtils::has_non_whitespace(*selected_document.title)) {
-        add_fact("Title", TextUtils::trim(*selected_document.title));
-    }
-    if (!selected_document.authors.empty()) {
-        std::string joined_authors;
-        for (std::size_t author_index = 0; author_index < selected_document.authors.size();
-             ++author_index) {
-            if (author_index > 0) {
-                joined_authors += "; ";
-            }
-            joined_authors += selected_document.authors[author_index];
+    if (!is_editing) {
+        if (selected_document.title.has_value() &&
+            TextUtils::has_non_whitespace(*selected_document.title)) {
+            add_fact("Title", TextUtils::trim(*selected_document.title));
         }
-        add_fact("Authors", joined_authors);
-    }
-    if (selected_document.year.has_value()) {
-        add_fact("Year", std::to_string(*selected_document.year));
-    }
-    if (selected_document.language.has_value() &&
-        TextUtils::has_non_whitespace(*selected_document.language)) {
-        add_fact("Language", format_language_name(TextUtils::trim_view(*selected_document.language)));
+        if (!selected_document.authors.empty()) {
+            add_fact("Authors", join_authors_for_display(selected_document.authors));
+        }
+        if (selected_document.year.has_value()) {
+            add_fact("Year", std::to_string(*selected_document.year));
+        }
+        if (selected_document.language.has_value() &&
+            TextUtils::has_non_whitespace(*selected_document.language)) {
+            add_fact("Language",
+                     format_language_name(TextUtils::trim_view(*selected_document.language)));
+        }
     }
 
     std::string size_text = sources::format_file_size(selected_document.size_bytes);

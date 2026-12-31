@@ -578,3 +578,164 @@ TEST_CASE("DocumentController computes status counts, queue positions, and index
         REQUIRE(third_snapshot.status_counts.reading == 2);
     }
 }
+
+TEST_CASE("DocumentController updates document details and handles errors",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    fake_api->on_list_documents = [](const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+            make_document(11, "paper.pdf", cowriter::DocumentIndexStatus::Ready,
+                          "2026-12-01T10:00:00Z", "Original Title", {"Author One"}, 2020),
+        });
+    };
+    fake_api->on_update_document_details = [](const std::string& project_id,
+                                              std::int64_t document_id,
+                                              const cowriter::DocumentDetailsInput& details) {
+        REQUIRE(project_id == "project-1");
+        if (document_id == 99) {
+            return cowriter::ApiResult<cowriter::ProjectDocument>::failure(
+                404, "Document not found");
+        }
+        auto updated_document = make_document(
+            document_id,
+            "paper.pdf",
+            cowriter::DocumentIndexStatus::Ready,
+            "2026-12-01T10:00:00Z",
+            details.title,
+            details.authors.value_or(std::vector<std::string>{}),
+            details.year.has_value() ? *details.year : std::nullopt);
+        if (details.language.has_value()) {
+            updated_document.language = *details.language;
+        }
+        updated_document.details_source = cowriter::DetailsSource::User;
+        return cowriter::ApiResult<cowriter::ProjectDocument>::success(updated_document);
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+
+    cowriter::DocumentDetailsInput input;
+    input.title = "Edited Title";
+    input.authors = std::vector<std::string>{"Ada Lovelace", "Grace Hopper"};
+    input.year = std::optional<std::int64_t>(2025);
+    input.language = std::optional<std::string>("en");
+
+    REQUIRE(controller.update_document_details("project-1", 11, input));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 1);
+        const auto& document = view_snapshot.documents.front();
+        REQUIRE(document.title == "Edited Title");
+        REQUIRE(document.authors.size() == 2);
+        REQUIRE(document.authors[0] == "Ada Lovelace");
+        REQUIRE(document.year == 2025);
+        REQUIRE(document.language == "en");
+        REQUIRE(document.details_source == cowriter::DetailsSource::User);
+        REQUIRE(view_snapshot.status_message.has_value());
+        REQUIRE(!view_snapshot.error_message.has_value());
+        REQUIRE(view_snapshot.busy_document_ids.empty());
+    }
+
+    REQUIRE(!controller.update_document_details("project-1", 99, input));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.error_message == "Document not found");
+        REQUIRE(!view_snapshot.status_message.has_value());
+        REQUIRE(view_snapshot.busy_document_ids.empty());
+    }
+
+    // Blank project ID fails without calling the API.
+    REQUIRE(!controller.update_document_details("", 11, input));
+}
+
+TEST_CASE("DocumentController sets and disables embedding model", "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    fake_api->on_set_embedding_model = [](const std::string& project_id,
+                                          std::optional<std::int64_t> connection_id,
+                                          const std::optional<std::string>& model_id) {
+        REQUIRE(project_id == "project-1");
+        if (connection_id == 99) {
+            return cowriter::ApiResult<cowriter::DocumentEmbeddingStatus>::failure(
+                400, "Model does not support embeddings");
+        }
+        cowriter::DocumentEmbeddingStatus status;
+        if (!connection_id.has_value()) {
+            status.state = cowriter::EmbeddingState::Off;
+        } else {
+            status.state = cowriter::EmbeddingState::Embedding;
+            status.connection_id = connection_id;
+            status.model = model_id;
+            status.embedded = 0;
+            status.total = 42;
+        }
+        return cowriter::ApiResult<cowriter::DocumentEmbeddingStatus>::success(status);
+    };
+
+    cowriter::DocumentController controller(fake_api);
+
+    REQUIRE(controller.set_embedding_model("project-1", 4, "nomic-embed-text"));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.has_embedding_status);
+        REQUIRE(view_snapshot.embedding_status.state == cowriter::EmbeddingState::Embedding);
+        REQUIRE(view_snapshot.embedding_status.connection_id == 4);
+        REQUIRE(view_snapshot.embedding_status.model == "nomic-embed-text");
+        REQUIRE(view_snapshot.embedding_status.total == 42);
+        REQUIRE(!view_snapshot.updating_embedding);
+        REQUIRE(view_snapshot.status_message.has_value());
+        REQUIRE(!view_snapshot.error_message.has_value());
+    }
+
+    REQUIRE(controller.set_embedding_model("project-1", std::nullopt, std::nullopt));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.has_embedding_status);
+        REQUIRE(view_snapshot.embedding_status.state == cowriter::EmbeddingState::Off);
+        REQUIRE(!view_snapshot.embedding_status.connection_id.has_value());
+        REQUIRE(view_snapshot.status_message == "Search by meaning turned off.");
+        REQUIRE(!view_snapshot.updating_embedding);
+    }
+
+    REQUIRE(!controller.set_embedding_model("project-1", 99, "bad-model"));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.error_message == "Model does not support embeddings");
+        REQUIRE(!view_snapshot.status_message.has_value());
+        REQUIRE(!view_snapshot.updating_embedding);
+    }
+
+    REQUIRE(!controller.set_embedding_model("", 4, "nomic-embed-text"));
+}
+
+TEST_CASE("DocumentController opens document and reports API errors", "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    std::int64_t opened_document_id = -1;
+    fake_api->on_open_document = [&opened_document_id](const std::string& project_id,
+                                                       std::int64_t document_id) {
+        REQUIRE(project_id == "project-1");
+        if (document_id == 404) {
+            return cowriter::EmptyResult::failure(404, "File missing on disk");
+        }
+        opened_document_id = document_id;
+        return cowriter::EmptyResult::success();
+    };
+
+    cowriter::DocumentController controller(fake_api);
+
+    REQUIRE(controller.open_document("project-1", 12));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(opened_document_id == 12);
+        REQUIRE(!view_snapshot.error_message.has_value());
+        REQUIRE(view_snapshot.busy_document_ids.empty());
+    }
+
+    REQUIRE(!controller.open_document("project-1", 404));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.error_message == "File missing on disk");
+        REQUIRE(view_snapshot.busy_document_ids.empty());
+    }
+
+    REQUIRE(!controller.open_document("", 12));
+}

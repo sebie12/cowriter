@@ -55,6 +55,7 @@ struct DocumentWorkspaceSnapshot {
     bool loading = false;
     bool uploading = false;
     bool searching_document = false;
+    bool updating_embedding = false;
     bool has_active_indexing = false;
     std::set<std::int64_t> busy_document_ids;
     std::optional<PendingDocumentDelete> pending_delete;
@@ -89,7 +90,16 @@ public:
     void refresh_documents(const std::string& project_id);
     bool upload_document(const std::string& project_id, const std::string& file_path);
     bool delete_document(const std::string& project_id, std::int64_t document_id);
+    bool update_document_details(
+        const std::string& project_id,
+        std::int64_t document_id,
+        const DocumentDetailsInput& details);
+    bool open_document(const std::string& project_id, std::int64_t document_id);
     bool reindex_document(const std::string& project_id, std::int64_t document_id);
+    bool set_embedding_model(
+        const std::string& project_id,
+        std::optional<std::int64_t> connection_id,
+        const std::optional<std::string>& model_id = std::nullopt);
     void load_document_pages(const std::string& project_id, std::int64_t document_id);
     void search_selected_document(const std::string& project_id, const std::string& query);
 
@@ -98,7 +108,16 @@ public:
     void refresh_documents_async(const std::string& project_id);
     void upload_document_async(const std::string& project_id, const std::string& file_path);
     void delete_document_async(const std::string& project_id, std::int64_t document_id);
+    void update_document_details_async(
+        const std::string& project_id,
+        std::int64_t document_id,
+        DocumentDetailsInput details);
+    void open_document_async(const std::string& project_id, std::int64_t document_id);
     void reindex_document_async(const std::string& project_id, std::int64_t document_id);
+    void set_embedding_model_async(
+        const std::string& project_id,
+        std::optional<std::int64_t> connection_id,
+        std::optional<std::string> model_id = std::nullopt);
     void load_document_pages_async(const std::string& project_id, std::int64_t document_id);
     void search_selected_document_async(const std::string& project_id, const std::string& query);
 
@@ -142,6 +161,7 @@ private:
     bool loading_ = false;
     bool uploading_ = false;
     bool searching_document_ = false;
+    bool updating_embedding_ = false;
     std::set<std::int64_t> busy_document_ids_;
     std::optional<PendingDocumentDelete> pending_delete_;
     std::uint64_t next_delete_token_ = 1;

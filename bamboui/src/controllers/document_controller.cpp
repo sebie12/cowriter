@@ -197,6 +197,7 @@ DocumentWorkspaceSnapshot DocumentController::snapshot(const std::string& projec
     view_snapshot.loading = loading_;
     view_snapshot.uploading = uploading_;
     view_snapshot.searching_document = searching_document_;
+    view_snapshot.updating_embedding = updating_embedding_;
     view_snapshot.busy_document_ids = busy_document_ids_;
     view_snapshot.status_message = status_message_;
     view_snapshot.error_message = error_message_;
@@ -511,6 +512,93 @@ bool DocumentController::delete_document(
     return succeeded;
 }
 
+bool DocumentController::update_document_details(
+    const std::string& project_id,
+    std::int64_t document_id,
+    const DocumentDetailsInput& details) {
+    if (project_id.empty()) {
+        return false;
+    }
+
+    std::shared_ptr<IApiClient> client;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!api_client_) {
+            status_message_.reset();
+            error_message_ = "API client is not configured.";
+            return false;
+        }
+        client = api_client_;
+        busy_document_ids_.insert(document_id);
+        error_message_.reset();
+        status_message_.reset();
+    }
+    bump_revision();
+
+    const auto update_result = client->update_document_details(project_id, document_id, details);
+
+    bool succeeded = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        busy_document_ids_.erase(document_id);
+        if (update_result.ok()) {
+            const std::string updated_name = document_display_name(*update_result.value);
+            upsert_document(documents_by_project_[project_id], *update_result.value);
+            error_message_.reset();
+            status_message_ = updated_name.empty()
+                                  ? "Document details saved."
+                                  : ("Saved details for " + updated_name + ".");
+            succeeded = true;
+        } else {
+            status_message_.reset();
+            error_message_ = resolve_error_message(
+                update_result.error, "Could not update document details.");
+        }
+    }
+    bump_revision();
+    return succeeded;
+}
+
+bool DocumentController::open_document(
+    const std::string& project_id, std::int64_t document_id) {
+    if (project_id.empty()) {
+        return false;
+    }
+
+    std::shared_ptr<IApiClient> client;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!api_client_) {
+            status_message_.reset();
+            error_message_ = "API client is not configured.";
+            return false;
+        }
+        client = api_client_;
+        busy_document_ids_.insert(document_id);
+        error_message_.reset();
+        status_message_.reset();
+    }
+    bump_revision();
+
+    const EmptyResult open_result = client->open_document(project_id, document_id);
+
+    bool succeeded = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        busy_document_ids_.erase(document_id);
+        if (open_result.ok()) {
+            error_message_.reset();
+            succeeded = true;
+        } else {
+            status_message_.reset();
+            error_message_ =
+                resolve_error_message(open_result.error, "Could not open document.");
+        }
+    }
+    bump_revision();
+    return succeeded;
+}
+
 bool DocumentController::reindex_document(
     const std::string& project_id, std::int64_t document_id) {
     if (project_id.empty()) {
@@ -557,6 +645,58 @@ bool DocumentController::reindex_document(
             status_message_.reset();
             error_message_ =
                 resolve_error_message(reindex_result.error, "Could not restart document indexing.");
+        }
+    }
+    bump_revision();
+    return succeeded;
+}
+
+bool DocumentController::set_embedding_model(
+    const std::string& project_id,
+    std::optional<std::int64_t> connection_id,
+    const std::optional<std::string>& model_id) {
+    if (project_id.empty()) {
+        return false;
+    }
+
+    std::shared_ptr<IApiClient> client;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!api_client_) {
+            status_message_.reset();
+            error_message_ = "API client is not configured.";
+            return false;
+        }
+        client = api_client_;
+        updating_embedding_ = true;
+        error_message_.reset();
+        status_message_.reset();
+    }
+    bump_revision();
+
+    const auto embedding_result =
+        client->set_embedding_model(project_id, connection_id, model_id);
+
+    bool succeeded = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        updating_embedding_ = false;
+        if (embedding_result.ok()) {
+            embedding_by_project_[project_id] = *embedding_result.value;
+            error_message_.reset();
+            if (!connection_id.has_value()) {
+                status_message_ = "Search by meaning turned off.";
+            } else if (model_id.has_value() && TextUtils::has_non_whitespace(*model_id)) {
+                status_message_ =
+                    "Search by meaning updated to " + TextUtils::trim(*model_id) + ".";
+            } else {
+                status_message_ = "Search by meaning updated.";
+            }
+            succeeded = true;
+        } else {
+            status_message_.reset();
+            error_message_ = resolve_error_message(
+                embedding_result.error, "Could not update embedding model.");
         }
     }
     bump_revision();
@@ -749,6 +889,43 @@ void DocumentController::delete_document_async(
     }).detach();
 }
 
+void DocumentController::update_document_details_async(
+    const std::string& project_id,
+    std::int64_t document_id,
+    DocumentDetailsInput details) {
+    auto self = weak_from_this().lock();
+    if (!self) {
+        (void)update_document_details(project_id, document_id, details);
+        return;
+    }
+
+    inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
+    std::thread([self = std::move(self),
+                 project_id,
+                 document_id,
+                 details = std::move(details)]() {
+        (void)self->update_document_details(project_id, document_id, details);
+        self->inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        self->bump_revision();
+    }).detach();
+}
+
+void DocumentController::open_document_async(
+    const std::string& project_id, std::int64_t document_id) {
+    auto self = weak_from_this().lock();
+    if (!self) {
+        (void)open_document(project_id, document_id);
+        return;
+    }
+
+    inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
+    std::thread([self = std::move(self), project_id, document_id]() {
+        (void)self->open_document(project_id, document_id);
+        self->inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        self->bump_revision();
+    }).detach();
+}
+
 void DocumentController::reindex_document_async(
     const std::string& project_id, std::int64_t document_id) {
     auto self = weak_from_this().lock();
@@ -760,6 +937,27 @@ void DocumentController::reindex_document_async(
     inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
     std::thread([self = std::move(self), project_id, document_id]() {
         (void)self->reindex_document(project_id, document_id);
+        self->inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        self->bump_revision();
+    }).detach();
+}
+
+void DocumentController::set_embedding_model_async(
+    const std::string& project_id,
+    std::optional<std::int64_t> connection_id,
+    std::optional<std::string> model_id) {
+    auto self = weak_from_this().lock();
+    if (!self) {
+        (void)set_embedding_model(project_id, connection_id, model_id);
+        return;
+    }
+
+    inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
+    std::thread([self = std::move(self),
+                 project_id,
+                 connection_id,
+                 model_id = std::move(model_id)]() {
+        (void)self->set_embedding_model(project_id, connection_id, model_id);
         self->inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
         self->bump_revision();
     }).detach();
