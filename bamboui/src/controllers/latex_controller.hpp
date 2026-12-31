@@ -10,8 +10,19 @@
 
 namespace cowriter {
 
+struct LatexWorkspaceConfig {
+    std::size_t max_file_bytes = 2U * 1024U * 1024U;
+    std::size_t max_scan_depth = 16;
+    std::size_t year_digit_count = 4;
+    int section_level = 1;
+    int subsection_level = 2;
+    int subsubsection_level = 3;
+};
+
+inline constexpr LatexWorkspaceConfig kLatexWorkspaceConfig{};
+
 struct LatexSectionEntry {
-    int level = 1;  // 1=section, 2=subsection, 3=subsubsection
+    int level = kLatexWorkspaceConfig.section_level;  // 1=section, 2=subsection, 3=subsubsection
     std::string title;
     std::optional<std::string> label;
     std::size_t line_number = 1;
@@ -58,6 +69,14 @@ struct LatexWorkspaceSnapshot {
 
 class LatexController {
 public:
+    LatexController() = default;
+    ~LatexController() = default;
+
+    LatexController(const LatexController&) = delete;
+    LatexController& operator=(const LatexController&) = delete;
+    LatexController(LatexController&&) = delete;
+    LatexController& operator=(LatexController&&) = delete;
+
     static std::vector<LatexSectionEntry> parse_sections(std::string_view latex_source);
     static std::vector<BibEntry> parse_bibtex(std::string_view bib_source);
     static std::vector<LatexSyntaxToken> tokenize_line(std::string_view line_text);
