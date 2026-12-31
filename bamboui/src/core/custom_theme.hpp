@@ -38,6 +38,9 @@ struct ThemeFileEntry {
     PaletteBuildResult result;
 };
 
+float relative_luminance(RgbHex color);
+float contrast_ratio(RgbHex first_color, RgbHex second_color);
+
 std::filesystem::path default_themes_dir();
 ThemeParseResult parse_ghostty_theme(std::string_view text);
 PaletteBuildResult derive_palette(const TerminalTheme& terminal_theme);
