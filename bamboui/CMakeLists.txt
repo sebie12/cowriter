@@ -27,6 +27,7 @@ add_library(cowriter_core STATIC
     src/core/theme.cpp
     src/core/custom_theme.cpp
     src/core/prepare_math.cpp
+    src/core/latex_prose.cpp
     src/core/project_fs.cpp
     src/controllers/chat_controller.cpp
     src/controllers/provider_controller.cpp
@@ -149,6 +150,7 @@ if(COWRITER_BUILD_TESTS)
         tests/test_chat_provider_controllers.cpp
         tests/test_custom_theme_math.cpp
         tests/test_latex_controller.cpp
+        tests/test_latex_prose.cpp
         tests/test_project_fs.cpp
     )
 
