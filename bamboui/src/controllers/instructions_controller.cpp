@@ -507,6 +507,82 @@ bool InstructionsController::create_memory(const std::string& project_id) {
     return true;
 }
 
+bool InstructionsController::update_memory(
+    const std::string& project_id,
+    std::int64_t memory_id,
+    std::string topic,
+    std::string content) {
+    const std::string trimmed_topic = TextUtils::trim(topic);
+    const std::string trimmed_content = TextUtils::trim(content);
+    std::shared_ptr<IApiClient> api_client;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (trimmed_topic.empty()) {
+            status_message_.reset();
+            error_message_ = "Memory topic is required.";
+            return false;
+        }
+        if (TextUtils::utf8_codepoint_count(trimmed_topic) > kInstructionsLimits.max_topic_length) {
+            status_message_.reset();
+            error_message_ = "Memory topic must be " +
+                             std::to_string(kInstructionsLimits.max_topic_length) +
+                             " characters or fewer.";
+            return false;
+        }
+        if (trimmed_content.empty()) {
+            status_message_.reset();
+            error_message_ = "Memory content is required.";
+            return false;
+        }
+        if (TextUtils::utf8_codepoint_count(trimmed_content) >
+            kInstructionsLimits.max_memory_length) {
+            status_message_.reset();
+            error_message_ = "Memory content must be " +
+                             std::to_string(kInstructionsLimits.max_memory_length) +
+                             " characters or fewer.";
+            return false;
+        }
+        if (!api_client_) {
+            status_message_.reset();
+            error_message_ = "API client is not configured.";
+            return false;
+        }
+        saving_ = true;
+        status_message_.reset();
+        error_message_.reset();
+        api_client = api_client_;
+    }
+
+    MemoryChanges memory_changes;
+    memory_changes.topic = trimmed_topic;
+    memory_changes.content = trimmed_content;
+    auto update_result = api_client->update_memory(project_id, memory_id, memory_changes);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    saving_ = false;
+    if (!update_result.ok()) {
+        status_message_.reset();
+        error_message_ = update_result.error.has_value() && !update_result.error->message.empty()
+                             ? update_result.error->message
+                             : "Failed to update memory.";
+        return false;
+    }
+
+    auto& project_memories = memories_by_project_[project_id];
+    const auto existing_entry = std::find_if(
+        project_memories.begin(),
+        project_memories.end(),
+        [&](const Memory& candidate) { return candidate.id == update_result.value->id; });
+    if (existing_entry != project_memories.end()) {
+        *existing_entry = *update_result.value;
+    } else {
+        project_memories.push_back(*update_result.value);
+    }
+    status_message_ = "Memory updated.";
+    error_message_.reset();
+    return true;
+}
+
 bool InstructionsController::toggle_memory_hidden(
     const std::string& project_id, std::int64_t memory_id) {
     std::shared_ptr<IApiClient> api_client;
@@ -664,6 +740,21 @@ void InstructionsController::create_memory_async(std::string project_id) {
         [project_id = std::move(project_id)](std::shared_ptr<InstructionsController> controller) {
             (void)controller->create_memory(project_id);
         });
+}
+
+void InstructionsController::update_memory_async(
+    std::string project_id,
+    std::int64_t memory_id,
+    std::string topic,
+    std::string content) {
+    launch_background_task([project_id = std::move(project_id),
+                            memory_id,
+                            topic = std::move(topic),
+                            content = std::move(content)](
+                               std::shared_ptr<InstructionsController> controller) mutable {
+        (void)controller->update_memory(
+            project_id, memory_id, std::move(topic), std::move(content));
+    });
 }
 
 void InstructionsController::toggle_memory_hidden_async(

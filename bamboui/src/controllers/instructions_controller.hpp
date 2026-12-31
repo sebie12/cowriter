@@ -141,6 +141,11 @@ public:
     void refresh_memories(const std::string& project_id);
     ApiResult<Project> save_instructions(const Project& project);
     bool create_memory(const std::string& project_id);
+    bool update_memory(
+        const std::string& project_id,
+        std::int64_t memory_id,
+        std::string topic,
+        std::string content);
     bool toggle_memory_hidden(const std::string& project_id, std::int64_t memory_id);
     bool delete_memory(const std::string& project_id, std::int64_t memory_id);
 
@@ -150,6 +155,11 @@ public:
     void save_instructions_async(
         Project project, std::function<void(const ApiResult<Project>&)> on_complete = nullptr);
     void create_memory_async(std::string project_id);
+    void update_memory_async(
+        std::string project_id,
+        std::int64_t memory_id,
+        std::string topic,
+        std::string content);
     void toggle_memory_hidden_async(std::string project_id, std::int64_t memory_id);
     void delete_memory_async(std::string project_id, std::int64_t memory_id);
 

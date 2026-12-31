@@ -65,6 +65,18 @@ DocumentWorkspaceSnapshot DocumentController::snapshot(const std::string& projec
         view_snapshot.documents = documents_entry->second;
         view_snapshot.visible_documents =
             sources::filter_and_sort(documents_entry->second, filter_query_, sort_order_);
+        if (pending_delete_.has_value() && pending_delete_->project_id == project_id) {
+            const std::int64_t pending_document_id = pending_delete_->document.id;
+            view_snapshot.visible_documents.erase(
+                std::remove_if(
+                    view_snapshot.visible_documents.begin(),
+                    view_snapshot.visible_documents.end(),
+                    [pending_document_id](const ProjectDocument& candidate_document) {
+                        return candidate_document.id == pending_document_id;
+                    }),
+                view_snapshot.visible_documents.end());
+            view_snapshot.pending_delete = pending_delete_;
+        }
         view_snapshot.has_active_indexing = contains_active_indexing(documents_entry->second);
     }
 
@@ -143,6 +155,92 @@ void DocumentController::clear_notifications() {
         error_message_.reset();
     }
     bump_revision();
+}
+
+std::uint64_t DocumentController::schedule_delete(
+    const std::string& project_id, std::int64_t document_id) {
+    if (project_id.empty()) {
+        return 0;
+    }
+
+    std::optional<PendingDocumentDelete> previous_pending;
+    std::uint64_t assigned_token = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto project_entry = documents_by_project_.find(project_id);
+        if (project_entry == documents_by_project_.end()) {
+            return 0;
+        }
+        const auto document_entry = std::find_if(
+            project_entry->second.begin(),
+            project_entry->second.end(),
+            [document_id](const ProjectDocument& candidate_document) {
+                return candidate_document.id == document_id;
+            });
+        if (document_entry == project_entry->second.end()) {
+            return 0;
+        }
+
+        if (pending_delete_.has_value()) {
+            previous_pending = std::move(pending_delete_);
+            pending_delete_.reset();
+        }
+
+        assigned_token = next_delete_token_++;
+        PendingDocumentDelete scheduled_delete;
+        scheduled_delete.project_id = project_id;
+        scheduled_delete.document = *document_entry;
+        scheduled_delete.deadline = std::chrono::steady_clock::now() + kUndoDeleteDelay;
+        scheduled_delete.token = assigned_token;
+        pending_delete_ = std::move(scheduled_delete);
+
+        if (selected_project_id_ == project_id && selected_document_id_ == document_id) {
+            selected_document_id_.reset();
+            clear_selection_details_locked();
+        }
+        error_message_.reset();
+        status_message_.reset();
+    }
+
+    bump_revision();
+
+    if (previous_pending.has_value()) {
+        delete_document_async(previous_pending->project_id, previous_pending->document.id);
+    }
+
+    return assigned_token;
+}
+
+bool DocumentController::cancel_pending_delete() {
+    bool cancelled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (pending_delete_.has_value()) {
+            pending_delete_.reset();
+            cancelled = true;
+        }
+    }
+    if (cancelled) {
+        bump_revision();
+    }
+    return cancelled;
+}
+
+void DocumentController::commit_pending_delete_async(std::uint64_t expected_token) {
+    std::optional<PendingDocumentDelete> delete_to_commit;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pending_delete_.has_value()) {
+            return;
+        }
+        if (expected_token != 0 && pending_delete_->token != expected_token) {
+            return;
+        }
+        delete_to_commit = std::move(pending_delete_);
+        pending_delete_.reset();
+    }
+    bump_revision();
+    delete_document_async(delete_to_commit->project_id, delete_to_commit->document.id);
 }
 
 void DocumentController::refresh_documents(const std::string& project_id) {
