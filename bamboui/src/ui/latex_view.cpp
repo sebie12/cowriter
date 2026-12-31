@@ -21,17 +21,17 @@ namespace {
 
 struct LatexLayoutConfig {
     float default_window_height = 800.0f;
-    float toolbar_min_height = 48.0f;
-    float toolbar_padding_x = 16.0f;
-    float toolbar_padding_y = 8.0f;
+    float toolbar_min_height = 44.0f;
+    float toolbar_padding_x = 12.0f;
+    float toolbar_padding_y = 6.0f;
     float sidebar_padding = 12.0f;
-    float editor_padding = 14.0f;
+    float editor_padding = 10.0f;
     float editor_font_size = 13.5f;
     float editor_min_width = 240.0f;
     float editor_min_height = 240.0f;
-    float chrome_vertical_overhead = 230.0f;
-    float status_bar_min_height = 34.0f;
-    float button_height = 28.0f;
+    float chrome_vertical_overhead = 220.0f;
+    float status_bar_min_height = 30.0f;
+    float button_height = 26.0f;
     float compact_button_height = 24.0f;
     std::size_t max_bib_title_chars = 64;
     const char* sidebar_split_key = "cowriter_latex_sidebar_split";
@@ -41,7 +41,7 @@ struct LatexLayoutConfig {
     const char* diagnostics_notice_key = "cowriter.latex.diagnostics_notice";
     const char* show_bib_state_key = "cowriter.latex.show_bibliography";
     const char* show_outline_state_key = "cowriter.latex.show_outline";
-    float default_sidebar_ratio = 0.27f;
+    float default_sidebar_ratio = 0.25f;
     float min_sidebar_width = 210.0f;
     float min_editor_pane_width = 320.0f;
     float split_handle_thickness = 6.0f;
@@ -289,17 +289,50 @@ bamboo::Element LatexView::render_toolbar(
                           .px(kLatexLayoutConfig.toolbar_padding_x)
                           .py(kLatexLayoutConfig.toolbar_padding_y)
                           .shrink(0.0f)
-                          .bg(to_bamboo_color(palette.elevated));
+                          .bg(to_bamboo_color(palette.sidebar));
 
     Element left_cluster = div().flex().items_center().wrap().gap(8.0f);
-    left_cluster.child(svg_icon(icons::kFile, 14.0f, to_bamboo_color(palette.accent)));
+
+    // Compact Source | Visual pill matching desktop/src/views/work/mod.rs render_latex_toolbar.
+    Element mode_pill = div()
+                            .flex()
+                            .items_center()
+                            .gap(2.0f)
+                            .p(2.0f)
+                            .rounded(metrics::kRadiusMd)
+                            .border(1.0f, to_bamboo_color(palette.border_soft))
+                            .bg(to_bamboo_color(palette.sidebar))
+                            .shrink(0.0f);
+    Element source_tab = div()
+                             .flex()
+                             .items_center()
+                             .h(px(22.0f))
+                             .px(9.0f)
+                             .rounded(metrics::kRadiusSm)
+                             .bg(to_bamboo_color(palette.elevated))
+                             .border(1.0f, to_bamboo_color(palette.border_soft));
+    source_tab.child(
+        ui_label("Source", 11.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+    Element visual_tab = div()
+                             .flex()
+                             .items_center()
+                             .h(px(22.0f))
+                             .px(9.0f)
+                             .rounded(metrics::kRadiusSm);
+    visual_tab.child(
+        ui_label("Visual", 11.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
+    mode_pill.child(source_tab);
+    mode_pill.child(visual_tab);
+    left_cluster.child(mode_pill);
+
+    left_cluster.child(svg_icon(icons::kFile, 13.5f, to_bamboo_color(palette.accent)));
 
     const std::string active_file_label =
         workspace_snapshot.active_tex_file.has_value()
             ? *workspace_snapshot.active_tex_file
             : "No .tex file open";
     Element file_title = ui_label(
-        active_file_label, 12.5f, to_bamboo_color(palette.text), FontWeight::SemiBold);
+        active_file_label, 12.0f, to_bamboo_color(palette.text), FontWeight::SemiBold);
     file_title.font_family("monospace");
     left_cluster.child(file_title);
 
@@ -650,7 +683,7 @@ bamboo::Element LatexView::render_editor_pane(
                               .h(pct(100.0f))
                               .p(kLatexLayoutConfig.editor_padding)
                               .gap(8.0f)
-                              .bg(to_bamboo_color(palette.bg));
+                              .bg(to_bamboo_color(palette.sidebar));
 
     if (!workspace_snapshot.active_tex_file.has_value()) {
         editor_pane.child(render_empty_state(
@@ -666,6 +699,16 @@ bamboo::Element LatexView::render_editor_pane(
         kLatexLayoutConfig.editor_min_height,
         window_height - kLatexLayoutConfig.chrome_vertical_overhead);
 
+    // Rounded bordered editor card matching desktop/src/views/work/mod.rs (RADIUS_PANE).
+    Element editor_card = div()
+                              .flex_col()
+                              .grow(1.0f)
+                              .basis(px(0.0f))
+                              .full_width()
+                              .rounded(metrics::kRadiusPane)
+                              .border(1.0f, to_bamboo_color(palette.border_soft))
+                              .bg(to_bamboo_color(palette.bg));
+
     // Key the editor widget only on active file + explicit reload/open epoch so typing
     // does not recreate the multiline input and lose focus or caret position.
     const std::string reload_epoch =
@@ -680,16 +723,22 @@ bamboo::Element LatexView::render_editor_pane(
     source_props.height = computed_height;
     source_props.min_width = kLatexLayoutConfig.editor_min_width;
     source_props.min_height = kLatexLayoutConfig.editor_min_height;
-    source_props.padding_x = 12.0f;
-    source_props.radius = metrics::kRadiusMd;
-    source_props.border_width = 1.0f;
-    source_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
-    source_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    source_props.padding_x = 14.0f;
+    source_props.radius = 0.0f;
+    source_props.border_width = 0.0f;
+    source_props.border_color = TextUtils::format_hex_rgb(palette.bg.rgb);
+    source_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
     source_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     source_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
 
-    Element editor_header =
-        div().flex().items_center().justify_between().full_width().shrink(0.0f);
+    Element editor_header = div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .full_width()
+                                .px(14.0f)
+                                .py(8.0f)
+                                .shrink(0.0f);
     Element source_label = ui_label(
         *workspace_snapshot.active_tex_file,
         11.5f,
@@ -698,11 +747,13 @@ bamboo::Element LatexView::render_editor_pane(
     source_label.font_family("monospace");
     editor_header.child(source_label);
     editor_header.child(ui_label(
-        "Lines: " + std::to_string(line_count) + "  •  rev " +
+        std::to_string(line_count) + (line_count == 1 ? " line" : " lines") + "  \xE2\x80\xA2  rev " +
             std::to_string(source_revision),
         11.0f,
         to_bamboo_color(palette.text_3)));
-    editor_pane.child(editor_header);
+    editor_card.child(editor_header);
+    editor_card.child(
+        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
     Element source_input = multilineinput::build(source_props);
     source_input.full_width().grow(1.0f);
@@ -711,7 +762,8 @@ bamboo::Element LatexView::render_editor_pane(
             latex_controller->set_source_text(updated_source);
             ui.request_repaint();
         });
-    editor_pane.child(source_input);
+    editor_card.child(source_input);
+    editor_pane.child(editor_card);
 
     return editor_pane;
 }
