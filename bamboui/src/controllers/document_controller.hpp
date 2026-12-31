@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -15,6 +16,13 @@
 #include "core/types.hpp"
 
 namespace cowriter {
+
+struct PendingDocumentDelete {
+    std::string project_id;
+    ProjectDocument document;
+    std::chrono::steady_clock::time_point deadline;
+    std::uint64_t token = 0;
+};
 
 struct DocumentWorkspaceSnapshot {
     std::string project_id;
@@ -38,12 +46,15 @@ struct DocumentWorkspaceSnapshot {
     bool searching_document = false;
     bool has_active_indexing = false;
     std::set<std::int64_t> busy_document_ids;
+    std::optional<PendingDocumentDelete> pending_delete;
     std::optional<std::string> status_message;
     std::optional<std::string> error_message;
 };
 
 class DocumentController : public std::enable_shared_from_this<DocumentController> {
 public:
+    static constexpr std::chrono::seconds kUndoDeleteDelay{8};
+
     explicit DocumentController(std::shared_ptr<IApiClient> api_client);
 
     DocumentWorkspaceSnapshot snapshot(const std::string& project_id) const;
@@ -53,6 +64,11 @@ public:
     void set_document_search_query(std::string query);
     void select_document(const std::string& project_id, std::optional<std::int64_t> document_id);
     void clear_notifications();
+
+    // Deferred delete with undo window (default 8 seconds)
+    std::uint64_t schedule_delete(const std::string& project_id, std::int64_t document_id);
+    bool cancel_pending_delete();
+    void commit_pending_delete_async(std::uint64_t expected_token = 0);
 
     // Synchronous operations (callable from background worker threads or unit tests)
     void refresh_documents(const std::string& project_id);
@@ -104,6 +120,8 @@ private:
     bool uploading_ = false;
     bool searching_document_ = false;
     std::set<std::int64_t> busy_document_ids_;
+    std::optional<PendingDocumentDelete> pending_delete_;
+    std::uint64_t next_delete_token_ = 1;
     std::optional<std::string> status_message_;
     std::optional<std::string> error_message_;
     std::atomic<std::uint64_t> revision_{0};

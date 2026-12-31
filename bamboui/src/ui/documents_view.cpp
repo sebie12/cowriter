@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,6 +50,7 @@ struct DocumentsLayoutConfig {
     const char* detail_tab_state_key = "cowriter.documents.detail_tab";
     const char* status_filter_state_key = "cowriter.documents.status_filter";
     const char* confirm_delete_state_key = "cowriter.documents.confirm_delete_id";
+    const char* pending_delete_token_state_key = "cowriter.documents.pending_delete_token";
     const char* sort_menu_open_state_key = "cowriter.documents.sort_menu_open";
     const char* background_poll_state_key = "cowriter.documents.background_poll_armed";
     const char* indexing_poll_state_key = "cowriter.documents.indexing_poll_armed";
@@ -547,6 +550,89 @@ void trigger_file_upload_picker(
     ui.request_repaint();
 }
 
+bool is_safe_launcher_target(std::string_view target) {
+    if (target.empty()) {
+        return false;
+    }
+    for (const char character : target) {
+        const unsigned char byte_value = static_cast<unsigned char>(character);
+        if (byte_value < 0x20 || character == '\'' || character == '\"' || character == '\\' ||
+            character == '`' || character == '$') {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::string> resolve_verified_open_target(
+    const std::optional<std::string>& project_directory, const ProjectDocument& document) {
+    const std::string trimmed_filename = TextUtils::trim(document.filename);
+    if (trimmed_filename.empty() || !project_directory.has_value() ||
+        !TextUtils::has_non_whitespace(*project_directory)) {
+        return std::nullopt;
+    }
+
+    std::error_code filesystem_error;
+    const std::filesystem::path base_path =
+        std::filesystem::weakly_canonical(*project_directory, filesystem_error);
+    if (filesystem_error || !std::filesystem::is_directory(base_path, filesystem_error)) {
+        return std::nullopt;
+    }
+
+    const std::filesystem::path candidate_path =
+        std::filesystem::weakly_canonical(base_path / trimmed_filename, filesystem_error);
+    if (filesystem_error || !std::filesystem::is_regular_file(candidate_path, filesystem_error)) {
+        return std::nullopt;
+    }
+
+    const auto mismatch_pair = std::mismatch(
+        base_path.begin(), base_path.end(), candidate_path.begin(), candidate_path.end());
+    if (mismatch_pair.first != base_path.end()) {
+        return std::nullopt;
+    }
+
+    const std::string verified_path = candidate_path.string();
+    if (!is_safe_launcher_target(verified_path)) {
+        return std::nullopt;
+    }
+    return verified_path;
+}
+
+void open_in_system_viewer(const std::string& verified_target) {
+    if (!is_safe_launcher_target(verified_target)) {
+        return;
+    }
+    const std::string command = "xdg-open '" + verified_target + "' >/dev/null 2>&1 &";
+    const int exit_code = std::system(command.c_str());
+    (void)exit_code;
+}
+
+void arm_pending_delete_timer(
+    bamboo::Ui& ui,
+    const std::shared_ptr<DocumentController>& controller,
+    std::uint64_t delete_token) {
+    if (!controller || delete_token == 0) {
+        return;
+    }
+    const int current_armed_token =
+        ui.state().get_int(kDocumentsLayoutConfig.pending_delete_token_state_key, 0);
+    const int next_token = static_cast<int>(delete_token & 0x7FFFFFFFu);
+    if (current_armed_token == next_token) {
+        return;
+    }
+    ui.state().set_int(kDocumentsLayoutConfig.pending_delete_token_state_key, next_token);
+    const float delay_seconds = static_cast<float>(DocumentController::kUndoDeleteDelay.count());
+    const std::uint64_t timer_id =
+        ui.schedule_after(delay_seconds, [&ui, controller, delete_token]() {
+            controller->commit_pending_delete_async(delete_token);
+            arm_background_poll(ui, controller);
+            ui.request_repaint();
+        });
+    if (timer_id == 0) {
+        ui.state().set_int(kDocumentsLayoutConfig.pending_delete_token_state_key, 0);
+    }
+}
+
 }  // namespace
 
 DocumentsView::DocumentsView(AppState& app_state) : app_state_(app_state) {}
@@ -607,7 +693,8 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
     }
 
     if ((view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) ||
-        (view_snapshot.status_message.has_value() && !view_snapshot.status_message->empty())) {
+        (view_snapshot.status_message.has_value() && !view_snapshot.status_message->empty()) ||
+        view_snapshot.pending_delete.has_value()) {
         root.child(render_banners(ui, controller, view_snapshot, palette));
     }
 
@@ -960,6 +1047,46 @@ bamboo::Element DocumentsView::render_banners(
     using namespace bamboo;
 
     Element banner_column = div().flex_col().full_width().gap(6.0f).shrink(0.0f);
+
+    if (view_snapshot.pending_delete.has_value()) {
+        const std::string removed_name =
+            sources::document_heading(view_snapshot.pending_delete->document);
+        const std::string display_name =
+            removed_name.empty() ? view_snapshot.pending_delete->document.filename : removed_name;
+        Element undo_row = div()
+                               .flex()
+                               .items_center()
+                               .justify_between()
+                               .gap(10.0f)
+                               .full_width()
+                               .px(12.0f)
+                               .py(8.0f)
+                               .rounded(metrics::kRadiusMd)
+                               .bg(to_bamboo_color(palette.elevated))
+                               .border(1.0f, to_bamboo_color(palette.border));
+        undo_row.child(text("Removed \xE2\x80\x9C" + display_name + "\xE2\x80\x9D")
+                           .text_size(12.5f)
+                           .text_color(to_bamboo_color(palette.text_2))
+                           .text_wrap(TextWrap::Wrap)
+                           .grow(1.0f)
+                           .basis(px(0.0f))
+                           .text_selectable(false));
+
+        Element undo_button = build_styled_button(
+            "Undo",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            true,
+            false,
+            false);
+        undo_button.on_click([&ui, controller]() {
+            controller->cancel_pending_delete();
+            ui.state().set_int(kDocumentsLayoutConfig.pending_delete_token_state_key, 0);
+            ui.request_repaint();
+        });
+        undo_row.child(undo_button);
+        banner_column.child(undo_row);
+    }
 
     if (view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) {
         Element error_row =
@@ -1323,8 +1450,31 @@ bamboo::Element DocumentsView::render_preview_pane(
     header_row.child(close_button);
     pane.child(header_row);
 
-    // Actions row: Read again (if failed/flattened), Delete with inline confirmation
+    // Actions row: Open (if verified local file exists), Read again (if failed/flattened),
+    // Delete with 8s undo window.
     Element actions_row = div().flex().wrap().items_center().gap(8.0f).full_width().shrink(0.0f);
+    std::optional<std::string> selected_project_path;
+    {
+        std::lock_guard<std::mutex> lock(app_state_.mu);
+        if (const Project* project_pointer = app_state_.selected_project_locked()) {
+            selected_project_path = project_pointer->path;
+        }
+    }
+    if (const std::optional<std::string> verified_target =
+            resolve_verified_open_target(selected_project_path, selected_document);
+        verified_target.has_value()) {
+        Element open_button = build_styled_button(
+            "Open",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            false);
+        open_button.on_click([target = *verified_target]() {
+            open_in_system_viewer(target);
+        });
+        actions_row.child(open_button);
+    }
     if (can_read_again) {
         Element reread_button = build_styled_button(
             "Read again",
@@ -1343,58 +1493,24 @@ bamboo::Element DocumentsView::render_preview_pane(
         actions_row.child(reread_button);
     }
 
-    if (confirming_delete) {
-        actions_row.child(ui_label(
-            "Delete this source?",
-            12.5f,
-            to_bamboo_color(palette.text_2),
-            FontWeight::Regular));
-        Element keep_button = build_styled_button(
-            "Keep",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            false,
-            false);
-        keep_button.on_click([&ui]() {
+    (void)confirming_delete;
+    Element delete_button = build_styled_button(
+        "Delete",
+        palette,
+        kDocumentsLayoutConfig.compact_button_height,
+        false,
+        true,
+        is_busy);
+    if (!is_busy) {
+        delete_button.on_click([&ui, controller, project_id, document_id]() {
             ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
+            const std::uint64_t delete_token =
+                controller->schedule_delete(project_id, document_id);
+            arm_pending_delete_timer(ui, controller, delete_token);
             ui.request_repaint();
         });
-        actions_row.child(keep_button);
-
-        Element confirm_delete_button = build_styled_button(
-            "Delete",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            true,
-            is_busy);
-        if (!is_busy) {
-            confirm_delete_button.on_click([&ui, controller, project_id, document_id]() {
-                ui.state().erase(kDocumentsLayoutConfig.confirm_delete_state_key);
-                controller->delete_document_async(project_id, document_id);
-                arm_background_poll(ui, controller);
-                ui.request_repaint();
-            });
-        }
-        actions_row.child(confirm_delete_button);
-    } else {
-        Element delete_button = build_styled_button(
-            "Delete",
-            palette,
-            kDocumentsLayoutConfig.compact_button_height,
-            false,
-            true,
-            is_busy);
-        if (!is_busy) {
-            delete_button.on_click([&ui, document_id_str]() {
-                ui.state().set_string(
-                    kDocumentsLayoutConfig.confirm_delete_state_key, document_id_str);
-                ui.request_repaint();
-            });
-        }
-        actions_row.child(delete_button);
     }
+    actions_row.child(delete_button);
     pane.child(actions_row);
 
     // Underline tab bar: Pages | Search | Details

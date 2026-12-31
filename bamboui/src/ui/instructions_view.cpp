@@ -1076,6 +1076,9 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
     const std::string filter_state_key = "cowriter.memories.filter." + project.id;
     const std::string creating_state_key = "cowriter.memories.creating." + project.id;
     const std::string confirm_delete_key = "cowriter.memories.confirm_delete." + project.id;
+    const std::string editing_id_key = "cowriter.memories.editing_id." + project.id;
+    const std::string edit_topic_key = "cowriter.memories.edit_topic." + project.id;
+    const std::string edit_content_key = "cowriter.memories.edit_content." + project.id;
 
     if (!controller->has_attempted_memories(project.id)) {
         controller->refresh_memories_async(project.id);
@@ -1088,6 +1091,7 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
     const std::string filter_query = ui.state().get_string(filter_state_key, "");
     const bool is_creating = ui.state().get_bool(creating_state_key, false);
     const std::int64_t confirming_delete_id = ui.state().get_int(confirm_delete_key, -1);
+    const std::int64_t editing_memory_id = ui.state().get_int(editing_id_key, -1);
 
     Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
 
@@ -1356,6 +1360,7 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
             const bool is_hidden = memory.hidden;
             const std::int64_t memory_id = memory.id;
             const bool is_confirming_delete = (confirming_delete_id == memory_id);
+            const bool is_editing = (editing_memory_id == memory_id);
 
             Element memory_card =
                 div()
@@ -1366,6 +1371,132 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
                     .rounded(metrics::kRadiusLg)
                     .bg(to_bamboo_color(is_hidden ? palette.bg : palette.elevated))
                     .border(1.0f, to_bamboo_color(palette.border_soft));
+
+            if (is_editing) {
+                const std::string draft_topic = ui.state().get_string(edit_topic_key, memory.topic);
+                const std::string draft_content =
+                    ui.state().get_string(edit_content_key, memory.content);
+                const std::string trimmed_topic = TextUtils::trim(draft_topic);
+                const std::string trimmed_content = TextUtils::trim(draft_content);
+                const std::size_t content_length = TextUtils::utf8_codepoint_count(draft_content);
+                const bool topic_over_limit =
+                    TextUtils::utf8_codepoint_count(draft_topic) >
+                    kInstructionsLimits.max_topic_length;
+                const bool content_over_limit =
+                    content_length > kInstructionsLimits.max_memory_length;
+                const bool can_save_edit = !view_snapshot.saving && !trimmed_topic.empty() &&
+                                           !trimmed_content.empty() && !topic_over_limit &&
+                                           !content_over_limit;
+
+                memory_card.gap(8.0f);
+
+                field::InputProps edit_topic_props;
+                edit_topic_props.name =
+                    "cowriter_memory_edit_topic_" + project.id + "_" + std::to_string(memory_id);
+                edit_topic_props.value = draft_topic;
+                edit_topic_props.placeholder = "Topic";
+                edit_topic_props.size = kTypography.input;
+                edit_topic_props.height = kLayout.input_height;
+                edit_topic_props.padding_x = 12.0f;
+                edit_topic_props.radius = metrics::kRadiusControl;
+                edit_topic_props.border_width = 1.0f;
+                edit_topic_props.border_color = TextUtils::format_hex_rgb(
+                    (topic_over_limit ? palette.status_failed : palette.field_border).rgb);
+                edit_topic_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+                edit_topic_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+                edit_topic_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+                edit_topic_props.disabled = view_snapshot.saving;
+
+                Element edit_topic_input = field::build(edit_topic_props);
+                edit_topic_input.full_width();
+                edit_topic_input.on_text_change([&ui, edit_topic_key](const std::string& next_topic) {
+                    ui.state().set_string(edit_topic_key, next_topic);
+                    ui.request_repaint();
+                });
+                memory_card.child(edit_topic_input);
+
+                if (auto topic_counter = build_near_limit_counter(
+                        draft_topic, kInstructionsLimits.max_topic_length, palette);
+                    topic_counter.has_value()) {
+                    memory_card.child(std::move(*topic_counter));
+                }
+
+                multilineinput::MultilineInputProps edit_content_props;
+                edit_content_props.name =
+                    "cowriter_memory_edit_content_" + project.id + "_" + std::to_string(memory_id);
+                edit_content_props.value = draft_content;
+                edit_content_props.placeholder = "What the model should remember";
+                edit_content_props.size = kTypography.input;
+                edit_content_props.height = kLayout.memory_content_height;
+                edit_content_props.min_height = kLayout.min_multiline_height;
+                edit_content_props.padding_x = 12.0f;
+                edit_content_props.radius = metrics::kRadiusControl;
+                edit_content_props.border_width = 1.0f;
+                edit_content_props.border_color = TextUtils::format_hex_rgb(
+                    (content_over_limit ? palette.status_failed : palette.field_border).rgb);
+                edit_content_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+                edit_content_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+                edit_content_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+                edit_content_props.disabled = view_snapshot.saving;
+
+                Element edit_content_input = multilineinput::build(edit_content_props);
+                edit_content_input.full_width();
+                edit_content_input.on_text_change(
+                    [&ui, edit_content_key](const std::string& next_content) {
+                        ui.state().set_string(edit_content_key, next_content);
+                        ui.request_repaint();
+                    });
+                memory_card.child(edit_content_input);
+
+                Element edit_footer =
+                    div().flex().wrap().items_center().justify_end().full_width().gap(8.0f);
+                edit_footer.child(ui_label(
+                    std::to_string(content_length) + "/" +
+                        std::to_string(kInstructionsLimits.max_memory_length),
+                    11.0f,
+                    to_bamboo_color(content_over_limit ? palette.status_failed : palette.text_3),
+                    content_over_limit ? FontWeight::SemiBold : FontWeight::Regular));
+                edit_footer.child(spacer());
+
+                Element cancel_edit_button =
+                    build_styled_button("Cancel", palette, ActionButtonKind::Secondary, false);
+                cancel_edit_button.on_click([&ui, editing_id_key, edit_topic_key, edit_content_key]() {
+                    ui.state().set_int(editing_id_key, -1);
+                    ui.state().erase(edit_topic_key);
+                    ui.state().erase(edit_content_key);
+                    ui.request_repaint();
+                });
+                edit_footer.child(cancel_edit_button);
+
+                Element save_edit_button = build_styled_button(
+                    view_snapshot.saving ? "Saving\xE2\x80\xA6" : "Save",
+                    palette,
+                    ActionButtonKind::Primary,
+                    !can_save_edit);
+                if (can_save_edit) {
+                    save_edit_button.on_click([controller,
+                                               project_id = project.id,
+                                               memory_id,
+                                               draft_topic,
+                                               draft_content,
+                                               editing_id_key,
+                                               edit_topic_key,
+                                               edit_content_key,
+                                               &ui]() {
+                        controller->update_memory_async(
+                            project_id, memory_id, draft_topic, draft_content);
+                        ui.state().set_int(editing_id_key, -1);
+                        ui.state().erase(edit_topic_key);
+                        ui.state().erase(edit_content_key);
+                        arm_controller_poll(ui, kMemoriesPollKey);
+                        ui.request_repaint();
+                    });
+                }
+                edit_footer.child(save_edit_button);
+                memory_card.child(edit_footer);
+                content.child(memory_card);
+                continue;
+            }
 
             // Top row: topic + optional hidden badge + timestamp
             Element top_row = div().flex().items_center().full_width().gap(8.0f);
@@ -1460,6 +1591,26 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
                 }
                 actions_row.child(confirm_delete_button);
             } else {
+                Element edit_button = build_styled_button(
+                    "Edit", palette, ActionButtonKind::Secondary, view_snapshot.saving);
+                if (!view_snapshot.saving) {
+                    edit_button.on_click([&ui,
+                                          editing_id_key,
+                                          edit_topic_key,
+                                          edit_content_key,
+                                          confirm_delete_key,
+                                          memory_id,
+                                          initial_topic = memory.topic,
+                                          initial_content = memory.content]() {
+                        ui.state().set_int(confirm_delete_key, -1);
+                        ui.state().set_int(editing_id_key, static_cast<int>(memory_id));
+                        ui.state().set_string(edit_topic_key, initial_topic);
+                        ui.state().set_string(edit_content_key, initial_content);
+                        ui.request_repaint();
+                    });
+                }
+                actions_row.child(edit_button);
+
                 Element delete_button = build_styled_button(
                     "Delete", palette, ActionButtonKind::Danger, view_snapshot.saving);
                 if (!view_snapshot.saving) {

@@ -1,6 +1,7 @@
 #include "ui/citations_view.hpp"
 
 #include <bamboo/components/button/ButtonApi.hpp>
+#include <bamboo/components/input/InputApi.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -30,6 +31,7 @@ struct CitationsLayoutConfig {
     float card_padding_y = 12.0f;
     float action_button_height = 28.0f;
     float compact_button_height = 26.0f;
+    float filter_input_width = 240.0f;
     float ieee_badge_min_width = 30.0f;
     float entry_indent_left = 40.0f;
     float finding_accent_width = 3.0f;
@@ -37,6 +39,7 @@ struct CitationsLayoutConfig {
     const char* scroll_state_key = "cowriter_citations_scroll";
     const char* poll_armed_state_key = "cowriter.citations.poll_armed";
     const char* confirm_delete_state_key = "cowriter.citations.confirm_delete_id";
+    const char* filter_state_key = "cowriter.citations.filter_query";
 };
 
 constexpr CitationsLayoutConfig kCitationsLayoutConfig{};
@@ -252,9 +255,16 @@ bamboo::Element build_badge_pill(
     return pill;
 }
 
-std::string build_citations_summary(const CitationsSnapshot& view_snapshot) {
+std::string build_citations_summary(
+    const CitationsSnapshot& view_snapshot,
+    bool has_active_filter,
+    std::size_t matching_citation_count) {
     const std::size_t total_citations = view_snapshot.citations.size();
     const std::size_t total_sources = view_snapshot.source_groups.size();
+    if (has_active_filter && total_citations > 0) {
+        return std::to_string(matching_citation_count) + " of " +
+               std::to_string(total_citations) + " citations";
+    }
     if (total_citations == 0) {
         return "No citations";
     }
@@ -266,6 +276,22 @@ std::string build_citations_summary(const CitationsSnapshot& view_snapshot) {
     }
     return std::to_string(total_citations) + " citations of " +
            std::to_string(total_sources) + " sources";
+}
+
+bool citation_matches_filter(
+    const Citation& citation, const std::string& normalized_query) {
+    if (TextUtils::contains_ignore_case_ascii(citation.claim, normalized_query)) {
+        return true;
+    }
+    if (citation.passage.has_value() &&
+        TextUtils::contains_ignore_case_ascii(*citation.passage, normalized_query)) {
+        return true;
+    }
+    if (citation.cite_key.has_value() &&
+        TextUtils::contains_ignore_case_ascii(*citation.cite_key, normalized_query)) {
+        return true;
+    }
+    return false;
 }
 
 std::string format_import_headline(const CitationImportResult& import_result) {
@@ -295,6 +321,71 @@ std::string build_finding_tracking_key(const ProofreadIssue& finding, std::size_
 }  // namespace
 
 CitationsView::CitationsView(AppState& app_state) : app_state_(app_state) {}
+
+void CitationsView::sync_filtered_groups(
+    const CitationsSnapshot& view_snapshot,
+    std::uint64_t source_revision,
+    const std::string& raw_filter_query) {
+    const std::string normalized_query =
+        TextUtils::to_lower_ascii(TextUtils::trim_view(raw_filter_query));
+
+    if (has_filter_cache_ && cached_project_id_ == view_snapshot.project_id &&
+        cached_source_revision_ == source_revision &&
+        cached_normalized_filter_ == normalized_query) {
+        return;
+    }
+
+    const bool can_narrow_existing =
+        has_filter_cache_ && cached_project_id_ == view_snapshot.project_id &&
+        cached_source_revision_ == source_revision && !cached_normalized_filter_.empty() &&
+        normalized_query.size() > cached_normalized_filter_.size() &&
+        normalized_query.starts_with(cached_normalized_filter_);
+
+    const std::vector<CitationSourceGroup>& source_groups =
+        can_narrow_existing ? cached_filtered_groups_ : view_snapshot.source_groups;
+
+    std::vector<CitationSourceGroup> next_groups;
+    std::size_t next_matching_count = 0;
+
+    if (normalized_query.empty()) {
+        next_groups = view_snapshot.source_groups;
+        next_matching_count = view_snapshot.citations.size();
+    } else {
+        next_groups.reserve(source_groups.size());
+        for (const auto& source_group : source_groups) {
+            const bool source_label_matches =
+                TextUtils::contains_ignore_case_ascii(source_group.source_label, normalized_query);
+            if (source_label_matches) {
+                next_matching_count += source_group.citations.size();
+                next_groups.push_back(source_group);
+                continue;
+            }
+            std::vector<Citation> matching_citations;
+            matching_citations.reserve(source_group.citations.size());
+            for (const auto& citation : source_group.citations) {
+                if (citation_matches_filter(citation, normalized_query)) {
+                    matching_citations.push_back(citation);
+                }
+            }
+            if (!matching_citations.empty()) {
+                next_matching_count += matching_citations.size();
+                CitationSourceGroup filtered_group;
+                filtered_group.document_id = source_group.document_id;
+                filtered_group.number = source_group.number;
+                filtered_group.source_label = source_group.source_label;
+                filtered_group.citations = std::move(matching_citations);
+                next_groups.push_back(std::move(filtered_group));
+            }
+        }
+    }
+
+    cached_project_id_ = view_snapshot.project_id;
+    cached_source_revision_ = source_revision;
+    cached_normalized_filter_ = normalized_query;
+    cached_filtered_groups_ = std::move(next_groups);
+    cached_matching_citation_count_ = next_matching_count;
+    has_filter_cache_ = true;
+}
 
 bamboo::Element CitationsView::render(bamboo::Ui& ui) {
     using namespace bamboo;
@@ -361,6 +452,10 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
     }
 
     const CitationsSnapshot view_snapshot = citations_controller->snapshot(project_id);
+    const std::string filter_query =
+        ui.state().get_string(kCitationsLayoutConfig.filter_state_key, "");
+    const bool has_active_filter = TextUtils::has_non_whitespace(filter_query);
+    sync_filtered_groups(view_snapshot, citations_controller->revision(), filter_query);
 
     g_last_painted_citations_revision.store(
         citations_controller->revision(), std::memory_order_release);
@@ -372,7 +467,14 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
 
     Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
     root.child(render_toolbar(
-        ui, citations_controller, view_snapshot, project_id, has_project_folder, palette));
+        ui,
+        citations_controller,
+        view_snapshot,
+        project_id,
+        has_project_folder,
+        filter_query,
+        cached_matching_citation_count_,
+        palette));
     root.child(
         div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
@@ -453,8 +555,27 @@ bamboo::Element CitationsView::render(bamboo::Ui& ui) {
         Element center_wrap = div().flex().justify_center().full_width();
         center_wrap.child(empty_state);
         content_column.child(center_wrap);
+    } else if (has_active_filter && cached_filtered_groups_.empty()) {
+        const std::string trimmed_filter = TextUtils::trim(filter_query);
+        Element empty_filter_row =
+            div().flex().items_center().wrap().gap(6.0f).p(12.0f).full_width();
+        empty_filter_row.child(ui_label(
+            "No citations match \xE2\x80\x9C" + trimmed_filter + "\xE2\x80\x9D.",
+            13.0f,
+            to_bamboo_color(palette.text_3)));
+        Element show_all_link =
+            div()
+                .cursor(Cursor::Hand)
+                .child(ui_label(
+                    "Show all", 13.0f, to_bamboo_color(palette.accent), FontWeight::Medium));
+        show_all_link.on_click([&ui]() {
+            ui.state().set_string(kCitationsLayoutConfig.filter_state_key, "");
+            ui.request_repaint();
+        });
+        empty_filter_row.child(show_all_link);
+        content_column.child(empty_filter_row);
     } else {
-        for (const auto& source_group : view_snapshot.source_groups) {
+        for (const auto& source_group : cached_filtered_groups_) {
             content_column.child(render_source_group_card(
                 ui, citations_controller, view_snapshot, source_group, palette));
         }
@@ -505,9 +626,12 @@ bamboo::Element CitationsView::render_toolbar(
     const CitationsSnapshot& view_snapshot,
     const std::string& project_id,
     bool has_project_folder,
+    const std::string& filter_query,
+    std::size_t matching_citation_count,
     const Palette& palette) const {
     using namespace bamboo;
 
+    const bool has_active_filter = TextUtils::has_non_whitespace(filter_query);
     Element toolbar = div()
                           .flex()
                           .wrap()
@@ -519,9 +643,48 @@ bamboo::Element CitationsView::render_toolbar(
                           .shrink(0.0f);
 
     toolbar.child(ui_label(
-        build_citations_summary(view_snapshot),
+        build_citations_summary(view_snapshot, has_active_filter, matching_citation_count),
         12.0f,
         to_bamboo_color(palette.text_3)));
+
+    if (!view_snapshot.source_groups.empty()) {
+        field::InputProps filter_input_props;
+        filter_input_props.name = "cowriter_citations_filter_" + project_id;
+        filter_input_props.value = filter_query;
+        filter_input_props.placeholder = "Filter by source, claim or key";
+        filter_input_props.size = 12.5f;
+        filter_input_props.height = std::max(22.0f, kCitationsLayoutConfig.action_button_height - 2.0f);
+        filter_input_props.padding_x = 0.0f;
+        filter_input_props.radius = 0.0f;
+        filter_input_props.border_width = 0.0f;
+        filter_input_props.background = "transparent";
+        filter_input_props.border_color = "transparent";
+        filter_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        filter_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+
+        Element filter_input = field::build(filter_input_props);
+        filter_input.grow(1.0f).basis(px(0.0f));
+        filter_input.on_text_change([&ui](const std::string& next_query) {
+            ui.state().set_string(kCitationsLayoutConfig.filter_state_key, next_query);
+            ui.request_repaint();
+        });
+
+        Element filter_box = div()
+                                 .flex()
+                                 .items_center()
+                                 .gap(7.0f)
+                                 .w(px(kCitationsLayoutConfig.filter_input_width))
+                                 .h(px(kCitationsLayoutConfig.action_button_height))
+                                 .px(9.0f)
+                                 .rounded(metrics::kRadiusControl)
+                                 .bg(to_bamboo_color(palette.field_bg))
+                                 .border(1.0f, to_bamboo_color(palette.field_border))
+                                 .shrink(0.0f)
+                                 .child(svg_icon(
+                                     icons::kSearch, 13.5f, to_bamboo_color(palette.text_3)))
+                                 .child(filter_input);
+        toolbar.child(filter_box);
+    }
 
     toolbar.child(div().grow(1.0f).basis(px(0.0f)));
 

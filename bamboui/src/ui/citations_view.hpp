@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <bamboo/bamboo.hpp>
 
@@ -23,6 +26,8 @@ private:
         const CitationsSnapshot& view_snapshot,
         const std::string& project_id,
         bool has_project_folder,
+        const std::string& filter_query,
+        std::size_t matching_citation_count,
         const Palette& palette) const;
     bamboo::Element render_notifications(
         bamboo::Ui& ui,
@@ -52,7 +57,18 @@ private:
         const Citation& citation,
         const Palette& palette) const;
 
+    void sync_filtered_groups(
+        const CitationsSnapshot& view_snapshot,
+        std::uint64_t source_revision,
+        const std::string& raw_filter_query);
+
     AppState& app_state_;
+    std::string cached_project_id_;
+    std::uint64_t cached_source_revision_ = 0;
+    std::string cached_normalized_filter_;
+    std::vector<CitationSourceGroup> cached_filtered_groups_;
+    std::size_t cached_matching_citation_count_ = 0;
+    bool has_filter_cache_ = false;
 };
 
 }  // namespace cowriter::ui
