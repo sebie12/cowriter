@@ -5,19 +5,17 @@
 #include <bamboo/components/button/ButtonApi.hpp>
 #include <bamboo/components/input/InputApi.hpp>
 #include <bamboo/components/multilineinput/MultiLineInputApi.hpp>
+#include <bamboo/components/select/SelectApi.hpp>
 
 #include <array>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,41 +27,48 @@ namespace cowriter::ui {
 
 namespace {
 
-struct ModalLayoutConfig {
+struct ModalLayoutMetrics {
     float backdrop_padding = 24.0f;
     float max_width = 650.0f;
     float height_percent = 90.0f;
     float max_height = 760.0f;
     float horizontal_padding = 24.0f;
-    float header_top_padding = 20.0f;
-    float header_bottom_padding = 16.0f;
-    float body_vertical_padding = 20.0f;
-    float body_section_gap = 20.0f;
+    float header_top_padding = 24.0f;
+    float header_bottom_padding = 18.0f;
+    float body_vertical_padding = 22.0f;
+    float body_section_gap = 22.0f;
     float field_gap = 7.0f;
-    float footer_top_padding = 14.0f;
-    float footer_bottom_padding = 18.0f;
+    float card_padding = 16.0f;
+    float card_radius = 9.0f;
+    float card_gap = 13.0f;
+    float group_gap = 10.0f;
+    float row_gap = 12.0f;
+    float footer_top_padding = 16.0f;
+    float footer_bottom_padding = 20.0f;
+    float footer_gap = 14.0f;
     float close_button_size = 30.0f;
     float action_button_height = 36.0f;
-    float secondary_button_height = 32.0f;
-    float option_chip_height = 30.0f;
+    float secondary_button_height = 34.0f;
+    float dropdown_height = 38.0f;
     float backdrop_alpha = 158.0f;
     float poll_interval_seconds = 0.05f;
 };
 
-struct ModalTypographyConfig {
-    float modal_title = 19.0f;
-    float section_heading = 13.5f;
-    float field_label = 12.5f;
-    float helper_text = 11.5f;
-    float input_text = 13.5f;
+struct ModalTypographyMetrics {
+    float modal_title = 21.0f;
+    float section_heading = 12.5f;
+    float group_heading = 12.0f;
+    float field_label = 12.0f;
+    float helper_text = 11.0f;
+    float hint_text = 12.0f;
+    float input_text = 13.0f;
     float button_text = 13.0f;
-    float compact_button_text = 12.0f;
-    float option_chip_text = 12.0f;
-    float error_text = 12.0f;
-    float close_icon_size = 15.0f;
+    float compact_button_text = 11.5f;
+    float error_text = 11.5f;
+    float close_icon_size = 16.0f;
 };
 
-struct ModalInputConfig {
+struct ModalInputMetrics {
     float single_line_height = 38.0f;
     float brief_height = 74.0f;
     float brief_min_height = 56.0f;
@@ -72,12 +77,14 @@ struct ModalInputConfig {
     float padding_x = 12.0f;
 };
 
-inline constexpr ModalLayoutConfig kModalLayout{};
-inline constexpr ModalTypographyConfig kModalTypography{};
-inline constexpr ModalInputConfig kModalInput{};
+inline constexpr ModalLayoutMetrics kModalLayout{};
+inline constexpr ModalTypographyMetrics kModalTypography{};
+inline constexpr ModalInputMetrics kModalInput{};
 
 inline constexpr const char* kCloseIconSvg =
     R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kChevronUpDownSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m5.5 6.5 2.5-2.5 2.5 2.5M5.5 9.5 8 12l2.5-2.5" stroke="#fff" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
 
 struct SelectedModelTarget {
     std::int64_t connection_id = 0;
@@ -173,6 +180,7 @@ bamboo::Element build_modal_button(
     const std::string& label,
     const Palette& palette,
     bool primary,
+    bool muted_secondary,
     bool disabled,
     float height,
     float font_size,
@@ -199,7 +207,8 @@ bamboo::Element build_modal_button(
         button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
         button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else {
-        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.background = TextUtils::format_hex_rgb(
+            (muted_secondary ? palette.hover : palette.elevated).rgb);
         button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
         button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
         button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
@@ -228,18 +237,20 @@ bamboo::Element build_field_header(
         FontWeight::SemiBold));
     if (count_display.has_value()) {
         const Color count_color = to_bamboo_color(
-            count_display->over_limit ? palette.danger : palette.text_3);
+            count_display->over_limit ? palette.status_failed : palette.text_3);
         header_row.child(ui_label(
             count_display->label,
-            kModalTypography.helper_text,
+            12.0f,
             count_color,
-            count_display->over_limit ? FontWeight::Medium : FontWeight::Regular));
+            count_display->over_limit ? FontWeight::SemiBold : FontWeight::Regular));
     }
     return header_row;
 }
 
 template <std::size_t ChoiceCount>
-bamboo::Element build_setting_picker(
+bamboo::Element build_setting_dropdown(
+    bamboo::Ui& ui,
+    const std::string& select_name,
     const std::string& field_label,
     const std::array<WritingSettingChoice, ChoiceCount>& choices,
     const std::string& selected_value,
@@ -248,71 +259,90 @@ bamboo::Element build_setting_picker(
     const std::function<void(const std::string&)>& on_select) {
     using namespace bamboo;
 
-    Element picker_group = div().flex_col().full_width().gap(7.0f);
-    picker_group.child(ui_label(
+    std::string displayed_label = selected_value;
+    std::string selected_hint;
+    std::vector<menu::MenuItem> menu_items;
+    menu_items.reserve(choices.size());
+
+    for (const auto& choice : choices) {
+        const bool is_selected = (selected_value == choice.value);
+        if (is_selected) {
+            displayed_label = choice.label;
+            selected_hint = choice.hint;
+        }
+        menu::MenuItem item;
+        item.label = choice.label;
+        item.value = choice.value;
+        item.enabled = !disabled;
+        item.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        item.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        if (is_selected) {
+            item.background = TextUtils::format_hex_rgb(palette.active.rgb);
+        }
+        menu_items.push_back(std::move(item));
+    }
+
+    Element field_column = div().flex_col().gap(kModalLayout.field_gap).grow(1.0f).basis(px(0.0f));
+    field_column.child(ui_label(
         field_label,
         kModalTypography.field_label,
         to_bamboo_color(palette.text_2),
         FontWeight::SemiBold));
 
-    Element chip_row = div().flex().wrap().full_width().gap(6.0f);
-    const char* active_hint = nullptr;
-
-    for (const auto& choice : choices) {
-        const bool is_selected = (selected_value == choice.value);
-        if (is_selected) {
-            active_hint = choice.hint;
-        }
-
-        const Color chip_background = to_bamboo_color(
-            is_selected ? palette.accent_surface() : palette.field_bg);
-        const Color chip_border = to_bamboo_color(
-            is_selected ? palette.accent : palette.border_soft);
-        const Color chip_text = to_bamboo_color(
-            disabled ? palette.text_3 : (is_selected ? palette.text : palette.text_2));
-
-        Element choice_chip = div()
-                                  .flex()
-                                  .items_center()
-                                  .justify_center()
-                                  .h(px(kModalLayout.option_chip_height))
-                                  .px(11.0f)
-                                  .rounded(metrics::kRadiusControl)
-                                  .bg(chip_background)
-                                  .border(1.0f, chip_border)
-                                  .shrink(0.0f);
-
-        choice_chip.child(ui_label(
-            choice.label,
-            kModalTypography.option_chip_text,
-            chip_text,
-            is_selected ? FontWeight::SemiBold : FontWeight::Medium));
-
-        if (!disabled) {
-            choice_chip.cursor(Cursor::Hand);
-            Style hover_style = choice_chip.style();
-            hover_style.bg = to_bamboo_color(is_selected ? palette.active : palette.hover);
-            hover_style.border_color = to_bamboo_color(is_selected ? palette.accent : palette.border);
-            choice_chip.hover_style(hover_style);
-            const std::string chosen_value(choice.value);
-            choice_chip.on_click([on_select, chosen_value]() { on_select(chosen_value); });
-        }
-
-        chip_row.child(choice_chip);
+    select::SelectProps select_props;
+    select_props.name = select_name;
+    select_props.value = displayed_label;
+    select_props.placeholder = displayed_label;
+    select_props.width = 240.0f;
+    select_props.height = kModalLayout.dropdown_height;
+    select_props.radius = metrics::kRadiusControl;
+    select_props.border_width = 1.0f;
+    select_props.border_color = TextUtils::format_hex_rgb(palette.field_border.rgb);
+    select_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    select_props.text_color = TextUtils::format_hex_rgb(
+        (disabled ? palette.text_3 : palette.text).rgb);
+    select_props.text_size = 13.0f;
+    select_props.padding_x = 10.0f;
+    select_props.chevron = kChevronUpDownSvg;
+    select_props.chevron_size = 13.0f;
+    select_props.chevron_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+    select_props.chevron_padding = 10.0f;
+    select_props.menu_offset = 4.0f;
+    select_props.selected_background = TextUtils::format_hex_rgb(palette.active.rgb);
+    select_props.menu.items = std::move(menu_items);
+    select_props.menu.min_width = 224.0f;
+    select_props.menu.padding = 4.0f;
+    select_props.menu.gap = 2.0f;
+    select_props.menu.background = TextUtils::format_hex_rgb(palette.dialog.rgb);
+    select_props.menu.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+    select_props.menu.radius = metrics::kRadiusMd;
+    select_props.menu.item_height = 32.0f;
+    select_props.menu.item_text_size = 13.0f;
+    if (!disabled) {
+        select_props.on_change = [on_select](std::string chosen_value) {
+            on_select(chosen_value);
+        };
     }
 
-    picker_group.child(chip_row);
+    Element select_element = select::build(ui, select_props);
+    select_element.full_width();
+    if (disabled) {
+        select_element.opacity(0.55f);
+    } else {
+        select_element.cursor(Cursor::Hand);
+    }
+    field_column.child(select_element);
 
-    if (active_hint != nullptr && active_hint[0] != '\0') {
-        picker_group.child(text(active_hint)
-                               .text_size(kModalTypography.helper_text)
-                               .leading(1.4f)
+    if (!selected_hint.empty()) {
+        field_column.child(text(selected_hint)
+                               .text_size(kModalTypography.hint_text)
+                               .leading(1.42f)
                                .text_color(to_bamboo_color(palette.text_3))
                                .text_wrap(TextWrap::Wrap)
                                .text_selectable(false));
     }
 
-    return picker_group;
+    return field_column;
 }
 
 void launch_submit(
@@ -456,28 +486,23 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     modal_card.on_click_outside(close_modal_if_allowed);
     modal_card.on_escape(close_modal_if_allowed);
 
-    // ── Fixed header ────────────────────────────────────────────────────────
+    // ── Fixed header (matches project_modal.rs) ─────────────────────────────
     Element header = div()
                          .flex()
-                         .items_center()
+                         .items_start()
                          .justify_between()
                          .full_width()
+                         .gap(20.0f)
                          .px(kModalLayout.horizontal_padding)
                          .pt(kModalLayout.header_top_padding)
                          .pb(kModalLayout.header_bottom_padding)
                          .shrink(0.0f);
 
-    Element header_title_group = div().flex_col().gap(3.0f);
-    header_title_group.child(ui_label(
-        "New Project",
+    header.child(ui_label(
+        "New project",
         kModalTypography.modal_title,
         to_bamboo_color(palette.text),
         FontWeight::SemiBold));
-    header_title_group.child(ui_label(
-        "Configure your workspace title, folder, and writing context.",
-        kModalTypography.helper_text,
-        to_bamboo_color(palette.text_3)));
-    header.child(header_title_group);
 
     Element close_button = div()
                                .size(px(kModalLayout.close_button_size),
@@ -542,7 +567,8 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     title_input_props.padding_x = kModalInput.padding_x;
     title_input_props.radius = metrics::kRadiusMd;
     title_input_props.border_width = show_title_error_border ? 1.5f : 1.0f;
-    title_input_props.border_color = TextUtils::format_hex_rgb((show_title_error_border ? palette.status_failed : palette.field_border).rgb);
+    title_input_props.border_color = TextUtils::format_hex_rgb(
+        (show_title_error_border ? palette.status_failed : palette.field_border).rgb);
     title_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
     title_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     title_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
@@ -560,18 +586,20 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     title_section.child(title_input);
     body_content.child(title_section);
 
-    // 2. Optional Project Folder path input
-    Element folder_section = div().flex_col().full_width().gap(kModalLayout.field_gap);
-    folder_section.child(ui_label(
-        "Project folder (optional)",
-        kModalTypography.field_label,
-        to_bamboo_color(palette.text_2),
+    // 2. Optional Project directory input
+    Element folder_section = div().flex_col().full_width().gap(10.0f);
+    Element folder_heading_group = div().flex_col().gap(4.0f);
+    folder_heading_group.child(ui_label(
+        "Project directory",
+        kModalTypography.section_heading,
+        to_bamboo_color(palette.text),
         FontWeight::SemiBold));
-    folder_section.child(text("Files in this folder will appear in the project sidebar.")
-                             .text_size(kModalTypography.helper_text)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_wrap(TextWrap::Wrap)
-                             .text_selectable(false));
+    folder_heading_group.child(text("Files in this folder will appear in the project sidebar.")
+                                   .text_size(kModalTypography.helper_text)
+                                   .text_color(to_bamboo_color(palette.text_3))
+                                   .text_wrap(TextWrap::Wrap)
+                                   .text_selectable(false));
+    folder_section.child(folder_heading_group);
 
     field::InputProps folder_input_props;
     folder_input_props.name = folder_field_name;
@@ -601,23 +629,23 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     Element autofill_card = div()
                                 .flex_col()
                                 .full_width()
-                                .p(16.0f)
-                                .gap(12.0f)
-                                .rounded(metrics::kRadiusMd)
+                                .p(kModalLayout.card_padding)
+                                .gap(kModalLayout.card_gap)
+                                .rounded(kModalLayout.card_radius)
                                 .border(1.0f, to_bamboo_color(palette.border))
                                 .bg(to_bamboo_color(palette.elevated));
 
-    Element autofill_intro = div().flex_col().gap(4.0f);
+    Element autofill_intro = div().flex_col().gap(3.0f);
     autofill_intro.child(ui_label(
         "Fill with AI",
         kModalTypography.section_heading,
         to_bamboo_color(palette.text),
         FontWeight::SemiBold));
     autofill_intro.child(
-        text("The selected model suggests the title and writing context from the folder's essay "
+        text("The selected model suggests the title and writing context from the folder’s essay "
              "and/or your description. Additional instructions are left to you.")
             .text_size(kModalTypography.helper_text)
-            .leading(1.42f)
+            .leading(1.4f)
             .text_color(to_bamboo_color(palette.text_3))
             .text_wrap(TextWrap::Wrap)
             .text_selectable(false));
@@ -640,7 +668,8 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     brief_input_props.padding_x = kModalInput.padding_x;
     brief_input_props.radius = metrics::kRadiusMd;
     brief_input_props.border_width = brief_over_limit ? 1.5f : 1.0f;
-    brief_input_props.border_color = TextUtils::format_hex_rgb((brief_over_limit ? palette.status_failed : palette.field_border).rgb);
+    brief_input_props.border_color = TextUtils::format_hex_rgb(
+        (brief_over_limit ? palette.status_failed : palette.field_border).rgb);
     brief_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
     brief_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     brief_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
@@ -661,6 +690,7 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
         modal_state.suggesting ? "Filling..." : "Fill with AI",
         palette,
         false,
+        true,
         !can_fill_with_ai,
         kModalLayout.secondary_button_height,
         kModalTypography.compact_button_text,
@@ -676,12 +706,12 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     const std::optional<std::string> status_note =
         fill_hint.has_value() ? fill_hint : modal_state.note_message;
     if (status_note.has_value() && !status_note->empty()) {
-        const Color note_color = to_bamboo_color(
-            fill_hint.has_value() ? palette.text_3 : palette.status_completed);
         autofill_action_row.child(text(*status_note)
                                       .text_size(kModalTypography.helper_text)
                                       .leading(1.4f)
-                                      .text_color(note_color)
+                                      .text_color(to_bamboo_color(
+                                          fill_hint.has_value() ? palette.text_3
+                                                                : palette.status_completed))
                                       .text_wrap(TextWrap::Wrap)
                                       .grow(1.0f)
                                       .basis(px(180.0f))
@@ -690,8 +720,16 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     autofill_card.child(autofill_action_row);
     body_content.child(autofill_card);
 
-    // 4. Writing Context section
-    Element context_section = div().flex_col().full_width().gap(14.0f);
+    // 4. Writing context card (matches InstructionsView & ProjectContextFields.tsx)
+    Element context_card = div()
+                               .flex_col()
+                               .full_width()
+                               .p(kModalLayout.card_padding)
+                               .gap(kModalLayout.card_gap)
+                               .rounded(kModalLayout.card_radius)
+                               .border(1.0f, to_bamboo_color(palette.border))
+                               .bg(to_bamboo_color(palette.elevated));
+
     Element context_header = div().flex_col().gap(3.0f);
     context_header.child(ui_label(
         "Writing context",
@@ -704,9 +742,19 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             .text_color(to_bamboo_color(palette.text_3))
             .text_wrap(TextWrap::Wrap)
             .text_selectable(false));
-    context_section.child(context_header);
+    context_card.child(context_header);
 
-    context_section.child(build_setting_picker(
+    // Voice group
+    Element voice_group = div().flex_col().full_width().gap(kModalLayout.group_gap);
+    voice_group.child(ui_label(
+        "Voice",
+        kModalTypography.group_heading,
+        to_bamboo_color(palette.text_2),
+        FontWeight::SemiBold));
+    Element voice_row = div().flex().items_start().full_width().gap(kModalLayout.row_gap);
+    voice_row.child(build_setting_dropdown(
+        ui,
+        "cowriter.project_modal.tone",
         "Tone",
         kToneChoices,
         modal_state.settings.tone,
@@ -716,8 +764,9 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             controller->set_tone(chosen_tone);
             ui.request_repaint();
         }));
-
-    context_section.child(build_setting_picker(
+    voice_row.child(build_setting_dropdown(
+        ui,
+        "cowriter.project_modal.writing_style",
         "Writing style",
         kWritingStyleChoices,
         modal_state.settings.writing_style,
@@ -727,8 +776,20 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             controller->set_writing_style(chosen_style);
             ui.request_repaint();
         }));
+    voice_group.child(voice_row);
+    context_card.child(voice_group);
 
-    context_section.child(build_setting_picker(
+    // The essay group
+    Element essay_group = div().flex_col().full_width().gap(kModalLayout.group_gap);
+    essay_group.child(ui_label(
+        "The essay",
+        kModalTypography.group_heading,
+        to_bamboo_color(palette.text_2),
+        FontWeight::SemiBold));
+    Element essay_row_one = div().flex().items_start().full_width().gap(kModalLayout.row_gap);
+    essay_row_one.child(build_setting_dropdown(
+        ui,
+        "cowriter.project_modal.academic_level",
         "Academic level",
         kAcademicLevelChoices,
         modal_state.settings.academic_level,
@@ -738,8 +799,9 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             controller->set_academic_level(chosen_level);
             ui.request_repaint();
         }));
-
-    context_section.child(build_setting_picker(
+    essay_row_one.child(build_setting_dropdown(
+        ui,
+        "cowriter.project_modal.language",
         "Language",
         kLanguageChoices,
         modal_state.settings.language,
@@ -749,8 +811,12 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             controller->set_language(chosen_language);
             ui.request_repaint();
         }));
+    essay_group.child(essay_row_one);
 
-    context_section.child(build_setting_picker(
+    Element essay_row_two = div().flex().items_start().full_width().gap(kModalLayout.row_gap);
+    essay_row_two.child(build_setting_dropdown(
+        ui,
+        "cowriter.project_modal.essay_type",
         "Essay type",
         kEssayTypeChoices,
         modal_state.settings.essay_type,
@@ -760,14 +826,17 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             controller->set_essay_type(chosen_essay_type);
             ui.request_repaint();
         }));
+    essay_row_two.child(div().grow(1.0f).basis(px(0.0f)));
+    essay_group.child(essay_row_two);
+    context_card.child(essay_group);
 
-    // 5. Additional Instructions textarea
+    // Additional instructions textarea
     const bool instructions_over_limit =
         TextUtils::utf8_codepoint_count(modal_state.settings.additional_instructions) >
         kProjectModalLimits.max_additional_instructions_length;
     Element instructions_group = div().flex_col().full_width().gap(kModalLayout.field_gap);
     instructions_group.child(build_field_header(
-        "Additional instructions (optional)",
+        "Additional instructions",
         format_character_count(
             modal_state.settings.additional_instructions,
             kProjectModalLimits.max_additional_instructions_length),
@@ -784,7 +853,8 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     instructions_input_props.padding_x = kModalInput.padding_x;
     instructions_input_props.radius = metrics::kRadiusMd;
     instructions_input_props.border_width = instructions_over_limit ? 1.5f : 1.0f;
-    instructions_input_props.border_color = TextUtils::format_hex_rgb((instructions_over_limit ? palette.status_failed : palette.field_border).rgb);
+    instructions_input_props.border_color = TextUtils::format_hex_rgb(
+        (instructions_over_limit ? palette.status_failed : palette.field_border).rgb);
     instructions_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
     instructions_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     instructions_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
@@ -798,9 +868,9 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
             ui.request_repaint();
         });
     instructions_group.child(instructions_input);
-    context_section.child(instructions_group);
+    context_card.child(instructions_group);
 
-    body_content.child(context_section);
+    body_content.child(context_card);
     body_viewport.child(body_content);
     modal_card.child(body_viewport);
 
@@ -814,13 +884,13 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
                          .px(kModalLayout.horizontal_padding)
                          .pt(kModalLayout.footer_top_padding)
                          .pb(kModalLayout.footer_bottom_padding)
-                         .gap(12.0f)
+                         .gap(kModalLayout.footer_gap)
                          .shrink(0.0f);
 
     if (modal_state.error_message.has_value() && !modal_state.error_message->empty()) {
         Element error_box = div()
                                 .full_width()
-                                .px(12.0f)
+                                .px(11.0f)
                                 .py(9.0f)
                                 .rounded(metrics::kRadiusControl)
                                 .bg(to_bamboo_color(palette.danger_surface))
@@ -840,6 +910,7 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
         "Cancel",
         palette,
         false,
+        false,
         modal_state.submitting,
         kModalLayout.action_button_height,
         kModalTypography.button_text,
@@ -849,20 +920,21 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     }
     action_row.child(cancel_button);
 
-    Element create_button = build_modal_button(
-        modal_state.submitting ? "Creating..." : "Create Project",
+    Element continue_button = build_modal_button(
+        modal_state.submitting ? "Creating..." : "Continue",
         palette,
         true,
+        false,
         !can_create_project,
         kModalLayout.action_button_height,
         kModalTypography.button_text,
-        16.0f);
+        14.0f);
     if (can_create_project) {
-        create_button.on_click([&app_state = app_state_, &ui, controller]() {
+        continue_button.on_click([&app_state = app_state_, &ui, controller]() {
             launch_submit(app_state, ui, controller);
         });
     }
-    action_row.child(create_button);
+    action_row.child(continue_button);
 
     footer.child(action_row);
     modal_card.child(footer);
