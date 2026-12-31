@@ -18,12 +18,6 @@ namespace {
 
 std::atomic<std::uint64_t> g_local_message_sequence{0};
 
-bool has_non_whitespace(std::string_view text) { return TextUtils::has_non_whitespace(text); }
-
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
-std::string current_iso_utc_timestamp() { return TextUtils::current_iso_utc_timestamp(); }
-
 Message* find_mutable_message(
     std::vector<ConversationItem>& conversation_items, const std::string& message_id) {
     for (auto& conversation_item : conversation_items) {
@@ -138,11 +132,11 @@ void ChatController::apply_stream_event(
             assistant_message.role = Role::Assistant;
             assistant_message.content.clear();
             assistant_message.created_at = start_event->created_at.empty()
-                                               ? current_iso_utc_timestamp()
+                                               ? TextUtils::current_iso_utc_timestamp()
                                                : start_event->created_at;
             assistant_message.status = MessageStatus::Streaming;
             project.conversation_items.push_back(std::move(assistant_message));
-            project.updated_at = current_iso_utc_timestamp();
+            project.updated_at = TextUtils::current_iso_utc_timestamp();
         }
     } else if (const auto* delta_event = std::get_if<AssistantDeltaEvent>(&stream_event)) {
         if (active_tool_phrase_out) {
@@ -155,19 +149,19 @@ void ChatController::apply_stream_event(
             assistant_message.id = delta_event->message_id;
             assistant_message.role = Role::Assistant;
             assistant_message.content = delta_event->content;
-            assistant_message.created_at = current_iso_utc_timestamp();
+            assistant_message.created_at = TextUtils::current_iso_utc_timestamp();
             assistant_message.status = MessageStatus::Streaming;
             project.conversation_items.push_back(std::move(assistant_message));
         } else {
             existing_message->content += delta_event->content;
         }
-        project.updated_at = current_iso_utc_timestamp();
+        project.updated_at = TextUtils::current_iso_utc_timestamp();
     } else if (const auto* end_event = std::get_if<AssistantEndEvent>(&stream_event)) {
         if (Message* existing_message =
                 find_mutable_message(project.conversation_items, end_event->message_id)) {
             existing_message->status = MessageStatus::Complete;
         }
-        project.updated_at = current_iso_utc_timestamp();
+        project.updated_at = TextUtils::current_iso_utc_timestamp();
     } else if (const auto* tool_event = std::get_if<ToolCallEvent>(&stream_event)) {
         const ToolCall& tool_call = tool_event->tool_call;
         if (active_tool_phrase_out &&
@@ -199,7 +193,7 @@ void ChatController::apply_stream_event(
                 project.writing_context = tool_call.output["description"].get<std::string>();
             }
         }
-        project.updated_at = current_iso_utc_timestamp();
+        project.updated_at = TextUtils::current_iso_utc_timestamp();
     } else if (const auto* usage_event = std::get_if<UsageEvent>(&stream_event)) {
         apply_usage(project_stats, usage_event->usage);
     } else if (const auto* error_event = std::get_if<StreamErrorEvent>(&stream_event)) {
@@ -225,7 +219,7 @@ Message ChatController::make_local_user_message(std::string content) {
     user_message.id = "message-local-" + std::to_string(message_sequence);
     user_message.role = Role::User;
     user_message.content = std::move(content);
-    user_message.created_at = current_iso_utc_timestamp();
+    user_message.created_at = TextUtils::current_iso_utc_timestamp();
     user_message.status = MessageStatus::Complete;
     return user_message;
 }
@@ -255,7 +249,7 @@ void ChatController::hydrate_project_cache_locked(
     for (const auto& conversation_item : project.conversation_items) {
         if (std::holds_alternative<Message>(conversation_item)) {
             const auto& message = std::get<Message>(conversation_item);
-            if (has_non_whitespace(message.content)) {
+            if (TextUtils::has_non_whitespace(message.content)) {
                 cache.history.push_back(HistoryMessage{
                     .role = message.role,
                     .content = message.content,
@@ -309,7 +303,7 @@ void ChatController::apply_stream_event_to_grouped_replies_locked(
         assistant_message.id = start_event->message_id;
         assistant_message.role = Role::Assistant;
         assistant_message.created_at = start_event->created_at.empty()
-                                           ? current_iso_utc_timestamp()
+                                           ? TextUtils::current_iso_utc_timestamp()
                                            : start_event->created_at;
         assistant_message.status = MessageStatus::Streaming;
 
@@ -339,7 +333,7 @@ void ChatController::apply_stream_event_to_grouped_replies_locked(
         assistant_message.id = delta_event->message_id;
         assistant_message.role = Role::Assistant;
         assistant_message.content = delta_event->content;
-        assistant_message.created_at = current_iso_utc_timestamp();
+        assistant_message.created_at = TextUtils::current_iso_utc_timestamp();
         assistant_message.status = MessageStatus::Streaming;
 
         if (cache.has_synthetic_pending_reply && !cache.grouped_replies.empty()) {
@@ -441,7 +435,7 @@ void ChatController::sync_conversation_signature(
 
 bool ChatController::append_history_message(
     const std::string& project_id, Role role, const std::string& content) {
-    if (project_id.empty() || !has_non_whitespace(content)) {
+    if (project_id.empty() || !TextUtils::has_non_whitespace(content)) {
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -488,7 +482,7 @@ ChatRequest ChatController::build_chat_request(
     chat_request.connection_id = connection_id;
     chat_request.provider = provider_id;
     chat_request.model = model_id;
-    chat_request.message = trim_whitespace(raw_message);
+    chat_request.message = TextUtils::trim(raw_message);
     chat_request.project_title = project.title;
     chat_request.project_description = project.writing_context;
 
@@ -621,7 +615,7 @@ EmptyResult ChatController::send_message_impl(
         return EmptyResult::failure(0, "API client is not configured.");
     }
 
-    const std::string trimmed_message = trim_whitespace(request.message);
+    const std::string trimmed_message = TextUtils::trim(request.message);
     if (trimmed_message.empty()) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -668,7 +662,7 @@ EmptyResult ChatController::send_message_impl(
         if (active_assistant_committed || request.project_id.empty()) {
             return;
         }
-        if (has_non_whitespace(accumulated_assistant_content)) {
+        if (TextUtils::has_non_whitespace(accumulated_assistant_content)) {
             auto& cache = history_by_project_[request.project_id];
             cache.history.push_back(HistoryMessage{
                 .role = Role::Assistant,
@@ -937,7 +931,7 @@ bool ChatController::send_message_async(
         return false;
     }
 
-    const std::string trimmed_message = trim_whitespace(request.message);
+    const std::string trimmed_message = TextUtils::trim(request.message);
     if (trimmed_message.empty()) {
         return false;
     }

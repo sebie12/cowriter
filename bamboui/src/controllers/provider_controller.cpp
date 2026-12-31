@@ -8,12 +8,6 @@
 
 namespace cowriter {
 
-namespace {
-
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
-}  // namespace
-
 ProviderController::ProviderController(std::shared_ptr<IApiClient> api_client)
     : api_client_(std::move(api_client)) {}
 
@@ -302,7 +296,7 @@ ApiResult<ConnectResult> ProviderController::connect_api_key_impl(
 
 ApiResult<ConnectResult> ProviderController::connect_api_key(
     const std::string& provider_id, const std::string& api_key) {
-    return connect_api_key_impl(provider_id, trim_whitespace(api_key), false);
+    return connect_api_key_impl(provider_id, TextUtils::trim(api_key), false);
 }
 
 ApiResult<ConnectResult> ProviderController::connect_ollama_impl(
@@ -375,7 +369,7 @@ ApiResult<ConnectResult> ProviderController::connect_ollama_impl(
 }
 
 ApiResult<ConnectResult> ProviderController::connect_ollama(const std::string& raw_server_url) {
-    const std::string trimmed_url = trim_whitespace(raw_server_url);
+    const std::string trimmed_url = TextUtils::trim(raw_server_url);
     if (trimmed_url.empty()) {
         const std::string missing_url_message =
             "Enter an Ollama server URL (e.g. http://127.0.0.1:11434).";
@@ -560,7 +554,7 @@ bool ProviderController::connect_api_key_async(
     std::string api_key,
     ConnectCompleteCallback on_complete) {
     const std::string display_name = providers::provider_display_name(provider_id);
-    const std::string trimmed_api_key = trim_whitespace(api_key);
+    const std::string trimmed_api_key = TextUtils::trim(api_key);
 
     if (trimmed_api_key.empty()) {
         {
@@ -615,7 +609,7 @@ bool ProviderController::connect_api_key_async(
 
 bool ProviderController::connect_ollama_async(
     std::string raw_server_url, OllamaConnectCompleteCallback on_complete) {
-    const std::string trimmed_url = trim_whitespace(raw_server_url);
+    const std::string trimmed_url = TextUtils::trim(raw_server_url);
     if (trimmed_url.empty()) {
         {
             std::lock_guard<std::mutex> lock(mutex_);

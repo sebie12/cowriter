@@ -14,22 +14,18 @@ namespace cowriter::sources {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
-std::string to_lower_ascii(std::string_view text) { return TextUtils::to_lower_ascii(text); }
-
 bool contains_case_insensitive(std::string_view text, std::string_view lowercase_query) {
     return TextUtils::contains_ignore_case_ascii(text, lowercase_query);
 }
 
 std::string sort_name_key(const ProjectDocument& document) {
     if (document.title.has_value()) {
-        const std::string trimmed_title = trim_whitespace(*document.title);
+        const std::string trimmed_title = TextUtils::trim(*document.title);
         if (!trimmed_title.empty()) {
-            return to_lower_ascii(trimmed_title);
+            return TextUtils::to_lower_ascii(trimmed_title);
         }
     }
-    return to_lower_ascii(document.filename);
+    return TextUtils::to_lower_ascii(document.filename);
 }
 
 int status_sort_rank(DocumentIndexStatus status) {
@@ -46,12 +42,12 @@ int status_sort_rank(DocumentIndexStatus status) {
 }  // namespace
 
 std::string surname(const std::string& author) {
-    const std::string trimmed_author = trim_whitespace(author);
+    const std::string trimmed_author = TextUtils::trim(author);
     if (trimmed_author.empty()) {
         return {};
     }
     if (const auto comma_index = trimmed_author.find(','); comma_index != std::string::npos) {
-        return trim_whitespace(std::string_view(trimmed_author).substr(0, comma_index));
+        return TextUtils::trim(std::string_view(trimmed_author).substr(0, comma_index));
     }
     std::size_t surname_start_index = trimmed_author.size();
     while (surname_start_index > 0 &&
@@ -96,7 +92,7 @@ bool is_indexing(const ProjectDocument& document) {
 bool has_accepted_extension(const std::string& filename) {
     constexpr std::array<std::string_view, 5> kAcceptedExtensions = {
         ".pdf", ".docx", ".tex", ".txt", ".md"};
-    const std::string lowercase_filename = to_lower_ascii(filename);
+    const std::string lowercase_filename = TextUtils::to_lower_ascii(filename);
     for (const auto accepted_extension : kAcceptedExtensions) {
         if (lowercase_filename.size() >= accepted_extension.size() &&
             lowercase_filename.compare(lowercase_filename.size() - accepted_extension.size(),
@@ -109,7 +105,7 @@ bool has_accepted_extension(const std::string& filename) {
 
 std::string document_heading(const ProjectDocument& document) {
     const std::string title =
-        document.title.has_value() ? trim_whitespace(*document.title) : std::string{};
+        document.title.has_value() ? TextUtils::trim(*document.title) : std::string{};
     const auto formatted_authors = authors_short(document.authors);
 
     if (!title.empty()) {
@@ -190,7 +186,7 @@ std::vector<ProjectDocument> filter_and_sort(
     const std::vector<ProjectDocument>& documents,
     const std::string& query,
     SortOrder sort_order) {
-    const std::string lowercase_query = to_lower_ascii(trim_whitespace(query));
+    const std::string lowercase_query = TextUtils::to_lower_ascii(TextUtils::trim(query));
     std::vector<ProjectDocument> matching_documents;
     matching_documents.reserve(documents.size());
 

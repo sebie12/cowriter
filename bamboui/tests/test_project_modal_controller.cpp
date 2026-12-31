@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "controllers/project_modal_controller.hpp"
+#include "core/text_utils.hpp"
 #include "fake_api_client.hpp"
 
 namespace {
@@ -202,7 +203,7 @@ TEST_CASE("ProjectModalController fill_with_ai merges suggestions and preserves 
         REQUIRE_FALSE(captured_request.path.has_value());
 
         const auto modal_state = controller.snapshot();
-        REQUIRE(cowriter::utf8_codepoint_count(modal_state.title) == 200);
+        REQUIRE(cowriter::TextUtils::utf8_codepoint_count(modal_state.title) == 200);
         REQUIRE(modal_state.title_revision == revision_before + 1);
         REQUIRE(modal_state.settings.tone == "Neutral");
         REQUIRE(modal_state.settings.language == "Spanish");

@@ -73,7 +73,6 @@ struct CharacterCountDisplay {
 };
 
 ProjectSettings default_project_settings();
-std::size_t utf8_codepoint_count(std::string_view text);
 std::string truncate_utf8_codepoints(std::string_view text, std::size_t max_codepoints);
 std::optional<CharacterCountDisplay> format_character_count(
     std::string_view text, std::size_t max_length);

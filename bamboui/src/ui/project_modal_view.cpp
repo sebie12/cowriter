@@ -85,12 +85,6 @@ struct SelectedModelTarget {
     std::string model_id;
 };
 
-std::string format_hex_color(RgbHex color_value) {
-    return TextUtils::format_hex_rgb(color_value.rgb);
-}
-
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
 void arm_modal_poll(bamboo::Ui& ui) {
     constexpr const char* kPollArmedKey = "cowriter.project_modal.poll_armed";
     if (ui.state().get_bool(kPollArmedKey, false)) {
@@ -139,7 +133,7 @@ std::optional<SelectedModelTarget> resolve_selected_model_locked(const AppState&
                 continue;
             }
             if (state_locked.selected_model_id.has_value() &&
-                !trim_whitespace(*state_locked.selected_model_id).empty()) {
+                !TextUtils::trim(*state_locked.selected_model_id).empty()) {
                 return SelectedModelTarget{
                     .connection_id = connection.id,
                     .provider_id = connection.provider_id,
@@ -196,20 +190,20 @@ bamboo::Element build_modal_button(
     button_props.border_width = 1.0f;
 
     if (disabled) {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_3);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         button_props.hover = false;
     } else if (primary) {
-        button_props.background = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.accent_ink);
-        button_props.hover_background = format_hex_color(palette.focus);
+        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
 
     Element button_element = button::build(button_props);
@@ -400,15 +394,15 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
         arm_modal_poll(ui);
     }
 
-    const std::string trimmed_title = trim_whitespace(modal_state.title);
-    const std::string trimmed_brief = trim_whitespace(modal_state.brief);
-    const std::string trimmed_folder = trim_whitespace(modal_state.folder_path);
+    const std::string trimmed_title = TextUtils::trim(modal_state.title);
+    const std::string trimmed_brief = TextUtils::trim(modal_state.brief);
+    const std::string trimmed_folder = TextUtils::trim(modal_state.folder_path);
 
     const bool title_over_limit =
-        utf8_codepoint_count(trimmed_title) > kProjectModalLimits.max_title_length;
+        TextUtils::utf8_codepoint_count(trimmed_title) > kProjectModalLimits.max_title_length;
     const bool show_title_error_border = modal_state.title_invalid || title_over_limit;
     const bool brief_over_limit =
-        utf8_codepoint_count(modal_state.brief) > kProjectModalLimits.max_brief_length;
+        TextUtils::utf8_codepoint_count(modal_state.brief) > kProjectModalLimits.max_brief_length;
 
     std::optional<std::string> fill_hint;
     if (!selected_model.has_value()) {
@@ -548,11 +542,10 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     title_input_props.padding_x = kModalInput.padding_x;
     title_input_props.radius = metrics::kRadiusMd;
     title_input_props.border_width = show_title_error_border ? 1.5f : 1.0f;
-    title_input_props.border_color = format_hex_color(
-        show_title_error_border ? palette.status_failed : palette.field_border);
-    title_input_props.background = format_hex_color(palette.field_bg);
-    title_input_props.text_color = format_hex_color(palette.text);
-    title_input_props.placeholder_color = format_hex_color(palette.text_3);
+    title_input_props.border_color = TextUtils::format_hex_rgb((show_title_error_border ? palette.status_failed : palette.field_border).rgb);
+    title_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    title_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    title_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     title_input_props.disabled = is_busy;
 
     Element title_input = field::build(title_input_props);
@@ -589,10 +582,10 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     folder_input_props.padding_x = kModalInput.padding_x;
     folder_input_props.radius = metrics::kRadiusMd;
     folder_input_props.border_width = 1.0f;
-    folder_input_props.border_color = format_hex_color(palette.field_border);
-    folder_input_props.background = format_hex_color(palette.field_bg);
-    folder_input_props.text_color = format_hex_color(palette.text);
-    folder_input_props.placeholder_color = format_hex_color(palette.text_3);
+    folder_input_props.border_color = TextUtils::format_hex_rgb(palette.field_border.rgb);
+    folder_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    folder_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    folder_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     folder_input_props.disabled = is_busy;
 
     Element folder_input = field::build(folder_input_props);
@@ -647,11 +640,10 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     brief_input_props.padding_x = kModalInput.padding_x;
     brief_input_props.radius = metrics::kRadiusMd;
     brief_input_props.border_width = brief_over_limit ? 1.5f : 1.0f;
-    brief_input_props.border_color = format_hex_color(
-        brief_over_limit ? palette.status_failed : palette.field_border);
-    brief_input_props.background = format_hex_color(palette.field_bg);
-    brief_input_props.text_color = format_hex_color(palette.text);
-    brief_input_props.placeholder_color = format_hex_color(palette.text_3);
+    brief_input_props.border_color = TextUtils::format_hex_rgb((brief_over_limit ? palette.status_failed : palette.field_border).rgb);
+    brief_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    brief_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    brief_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     brief_input_props.disabled = is_busy;
 
     Element brief_input = multilineinput::build(brief_input_props);
@@ -771,7 +763,7 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
 
     // 5. Additional Instructions textarea
     const bool instructions_over_limit =
-        utf8_codepoint_count(modal_state.settings.additional_instructions) >
+        TextUtils::utf8_codepoint_count(modal_state.settings.additional_instructions) >
         kProjectModalLimits.max_additional_instructions_length;
     Element instructions_group = div().flex_col().full_width().gap(kModalLayout.field_gap);
     instructions_group.child(build_field_header(
@@ -792,11 +784,10 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     instructions_input_props.padding_x = kModalInput.padding_x;
     instructions_input_props.radius = metrics::kRadiusMd;
     instructions_input_props.border_width = instructions_over_limit ? 1.5f : 1.0f;
-    instructions_input_props.border_color = format_hex_color(
-        instructions_over_limit ? palette.status_failed : palette.field_border);
-    instructions_input_props.background = format_hex_color(palette.field_bg);
-    instructions_input_props.text_color = format_hex_color(palette.text);
-    instructions_input_props.placeholder_color = format_hex_color(palette.text_3);
+    instructions_input_props.border_color = TextUtils::format_hex_rgb((instructions_over_limit ? palette.status_failed : palette.field_border).rgb);
+    instructions_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    instructions_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    instructions_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     instructions_input_props.disabled = is_busy;
 
     Element instructions_input = multilineinput::build(instructions_input_props);

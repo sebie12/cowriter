@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "core/sources.hpp"
+#include "core/text_utils.hpp"
 #include "ui/shell.hpp"
 
 namespace cowriter::ui {
@@ -49,12 +50,6 @@ struct DocumentsLayoutConfig {
 constexpr DocumentsLayoutConfig kDocumentsLayoutConfig{};
 
 std::atomic<std::uint64_t> g_last_painted_documents_revision{0};
-
-std::string format_hex_color(RgbHex color_value) {
-    char hex_buffer[16];
-    std::snprintf(hex_buffer, sizeof(hex_buffer), "#%06x", color_value.rgb & 0xFFFFFFu);
-    return std::string(hex_buffer);
-}
 
 bool is_blank_text(std::string_view text) {
     return std::all_of(text.begin(), text.end(), [](unsigned char character) {
@@ -151,30 +146,30 @@ bamboo::Element build_styled_button(
     button_props.border_width = 1.0f;
 
     if (disabled) {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_3);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         button_props.hover = false;
     } else if (danger) {
-        button_props.background = format_hex_color(palette.danger_surface);
-        button_props.border_color = format_hex_color(palette.danger_border);
-        button_props.text_color = format_hex_color(palette.danger);
-        button_props.hover_background = format_hex_color(palette.danger_border);
+        button_props.background = TextUtils::format_hex_rgb(palette.danger_surface.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.danger_border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.danger.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.danger_border.rgb);
     } else if (primary) {
-        button_props.background = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.accent_ink);
-        button_props.hover_background = format_hex_color(palette.focus);
+        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else if (active) {
-        button_props.background = format_hex_color(palette.active);
-        button_props.border_color = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.text);
-        button_props.hover_background = format_hex_color(palette.hover);
+        button_props.background = TextUtils::format_hex_rgb(palette.active.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
     } else {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
 
     Element button_element = button::build(button_props);
@@ -201,10 +196,10 @@ bamboo::Element build_input_field(
     input_props.padding_x = 10.0f;
     input_props.radius = metrics::kRadiusControl;
     input_props.border_width = 1.0f;
-    input_props.border_color = format_hex_color(palette.field_border);
-    input_props.background = format_hex_color(palette.field_bg);
-    input_props.text_color = format_hex_color(palette.text);
-    input_props.placeholder_color = format_hex_color(palette.text_3);
+    input_props.border_color = TextUtils::format_hex_rgb(palette.field_border.rgb);
+    input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     input_props.disabled = disabled;
 
     Element input_element = field::build(input_props);
