@@ -3,9 +3,16 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
+#include <limits>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <utility>
 
 #include "core/text_utils.hpp"
@@ -51,6 +58,13 @@ struct LatexParserRules {
 };
 
 inline constexpr LatexParserRules kLatexParserRules{};
+
+inline constexpr std::size_t kMaxBuildLogBytes = 2U * 1024U * 1024U;
+inline constexpr std::array<std::string_view, 3> kSupportedCompilers = {
+    "latexmk",
+    "pdflatex",
+    "tectonic",
+};
 
 struct DelimitedSpan {
     std::size_t content_start = 0;
@@ -1114,7 +1128,304 @@ bool rename_matching_paths(
     return changed;
 }
 
+std::optional<std::size_t> parse_positive_line_number(std::string_view digits_text) {
+    if (digits_text.empty()) {
+        return std::nullopt;
+    }
+    std::size_t parsed_value = 0;
+    for (char character : digits_text) {
+        if (!is_ascii_digit(character)) {
+            return std::nullopt;
+        }
+        const std::size_t digit = static_cast<std::size_t>(character - '0');
+        if (parsed_value > (std::numeric_limits<std::size_t>::max() - digit) / 10U) {
+            return std::nullopt;
+        }
+        parsed_value = parsed_value * 10U + digit;
+    }
+    if (parsed_value == 0) {
+        return std::nullopt;
+    }
+    return parsed_value;
+}
+
+std::optional<std::size_t> extract_on_input_line(std::string_view message_text) {
+    constexpr std::string_view kMarker = "on input line ";
+    const std::size_t marker_offset = message_text.rfind(kMarker);
+    if (marker_offset == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::size_t digits_start = marker_offset + kMarker.size();
+    std::size_t digits_end = digits_start;
+    while (digits_end < message_text.size() && is_ascii_digit(message_text[digits_end])) {
+        ++digits_end;
+    }
+    return parse_positive_line_number(message_text.substr(digits_start, digits_end - digits_start));
+}
+
+bool is_known_tex_extension(std::string_view extension_lower) {
+    static constexpr std::array<std::string_view, 8> kKnownExtensions = {
+        ".tex", ".bib", ".sty", ".cls", ".ltx", ".dtx", ".def", ".cfg",
+    };
+    return std::any_of(
+        kKnownExtensions.begin(),
+        kKnownExtensions.end(),
+        [extension_lower](std::string_view known) { return known == extension_lower; });
+}
+
+std::string normalize_diagnostic_file_path(std::string_view raw_path) {
+    std::string cleaned = normalize_relative_slash_path(raw_path);
+    return cleaned;
+}
+
+bool is_plausible_diagnostic_file(std::string_view candidate_path) {
+    if (candidate_path.empty() || candidate_path.size() > 260) {
+        return false;
+    }
+    if (candidate_path.find(' ') != std::string_view::npos &&
+        !candidate_path.starts_with("./") &&
+        candidate_path.find('/') == std::string_view::npos) {
+        return false;
+    }
+    const std::string extension_lower =
+        TextUtils::to_lower_ascii(std::filesystem::path(candidate_path).extension().string());
+    if (is_known_tex_extension(extension_lower)) {
+        return true;
+    }
+    return candidate_path.starts_with("./") && candidate_path.find('.') != std::string_view::npos;
+}
+
+bool try_parse_file_line_error(std::string_view line_text, LatexDiagnostic& diagnostic_out) {
+    // Match "<file>:<line>: <message>" without confusing URLs or Windows drive letters.
+    std::size_t search_offset = 0;
+    while (search_offset < line_text.size()) {
+        const std::size_t first_colon = line_text.find(':', search_offset);
+        if (first_colon == std::string_view::npos) {
+            return false;
+        }
+        const std::size_t second_colon = line_text.find(':', first_colon + 1);
+        if (second_colon == std::string_view::npos) {
+            return false;
+        }
+        const std::string_view line_digits =
+            line_text.substr(first_colon + 1, second_colon - (first_colon + 1));
+        const auto line_number = parse_positive_line_number(line_digits);
+        if (!line_number.has_value()) {
+            search_offset = first_colon + 1;
+            continue;
+        }
+        if (second_colon + 1 >= line_text.size() || line_text[second_colon + 1] != ' ') {
+            search_offset = second_colon + 1;
+            continue;
+        }
+        const std::string_view file_part = TextUtils::trim_view(line_text.substr(0, first_colon));
+        if (!is_plausible_diagnostic_file(file_part)) {
+            return false;
+        }
+        const std::string_view message_part =
+            TextUtils::trim_view(line_text.substr(second_colon + 2));
+        if (message_part.empty()) {
+            return false;
+        }
+
+        const bool looks_like_warning =
+            message_part.starts_with("LaTeX Warning:") ||
+            (message_part.starts_with("Package ") &&
+             message_part.find(" Warning:") != std::string_view::npos);
+
+        diagnostic_out = LatexDiagnostic{
+            .severity = looks_like_warning ? LatexDiagnosticSeverity::Warning
+                                           : LatexDiagnosticSeverity::Error,
+            .message = std::string(message_part),
+            .file = normalize_diagnostic_file_path(file_part),
+            .line = *line_number,
+        };
+        return true;
+    }
+    return false;
+}
+
+std::optional<std::size_t> try_parse_l_dot_line_number(std::string_view trimmed_line) {
+    if (!trimmed_line.starts_with("l.")) {
+        return std::nullopt;
+    }
+    std::size_t digits_end = 2;
+    while (digits_end < trimmed_line.size() && is_ascii_digit(trimmed_line[digits_end])) {
+        ++digits_end;
+    }
+    if (digits_end == 2) {
+        return std::nullopt;
+    }
+    return parse_positive_line_number(trimmed_line.substr(2, digits_end - 2));
+}
+
+bool is_warning_header(std::string_view trimmed_line) {
+    if (trimmed_line.starts_with("LaTeX Warning:") ||
+        trimmed_line.starts_with("LaTeX Font Warning:")) {
+        return true;
+    }
+    if (trimmed_line.starts_with("Package ") || trimmed_line.starts_with("Class ")) {
+        return trimmed_line.find(" Warning:") != std::string_view::npos;
+    }
+    return false;
+}
+
+void update_open_tex_file_stack(
+    std::string_view line_text,
+    std::vector<std::string>& file_stack) {
+    std::size_t scan_offset = 0;
+    while (scan_offset < line_text.size()) {
+        const char current_char = line_text[scan_offset];
+        if (current_char == '(') {
+            std::size_t token_end = scan_offset + 1;
+            while (token_end < line_text.size() &&
+                   line_text[token_end] != ' ' &&
+                   line_text[token_end] != '\t' &&
+                   line_text[token_end] != ')' &&
+                   line_text[token_end] != '(') {
+                ++token_end;
+            }
+            const std::string_view candidate =
+                line_text.substr(scan_offset + 1, token_end - (scan_offset + 1));
+            if (is_plausible_diagnostic_file(candidate)) {
+                file_stack.push_back(normalize_diagnostic_file_path(candidate));
+                scan_offset = token_end;
+                continue;
+            }
+        } else if (current_char == ')' && !file_stack.empty()) {
+            // Only pop when we are not immediately inside a parenthesized warning tag like "(Font)".
+            if (scan_offset + 1 < line_text.size() || file_stack.size() > 1) {
+                file_stack.pop_back();
+            }
+        }
+        ++scan_offset;
+    }
+}
+
+std::vector<std::string> build_compiler_arguments(
+    const std::string& compiler_name,
+    const std::string& relative_tex_file) {
+    std::string safe_target = relative_tex_file;
+    if (!safe_target.starts_with('/') && !safe_target.starts_with("./")) {
+        safe_target = "./" + safe_target;
+    }
+    if (compiler_name == "latexmk") {
+        return {
+            "latexmk",
+            "-pdf",
+            "-interaction=nonstopmode",
+            "-file-line-error",
+            "-halt-on-error",
+            safe_target,
+        };
+    }
+    if (compiler_name == "pdflatex") {
+        return {
+            "pdflatex",
+            "-interaction=nonstopmode",
+            "-file-line-error",
+            "-halt-on-error",
+            safe_target,
+        };
+    }
+    return {"tectonic", safe_target};
+}
+
+bool run_process_capture(
+    const std::vector<std::string>& arguments,
+    const std::filesystem::path& working_directory,
+    int& exit_code_out,
+    std::string& output_out) {
+    output_out.clear();
+    exit_code_out = -1;
+    if (arguments.empty()) {
+        return false;
+    }
+
+    int output_pipe[2] = {-1, -1};
+    if (pipe(output_pipe) != 0) {
+        output_out = "Failed to create pipe for LaTeX compiler output.";
+        return false;
+    }
+
+    const pid_t child_pid = fork();
+    if (child_pid < 0) {
+        close(output_pipe[0]);
+        close(output_pipe[1]);
+        output_out = "Failed to fork LaTeX compiler process.";
+        return false;
+    }
+
+    if (child_pid == 0) {
+        close(output_pipe[0]);
+        dup2(output_pipe[1], STDOUT_FILENO);
+        dup2(output_pipe[1], STDERR_FILENO);
+        close(output_pipe[1]);
+
+        const int dev_null_fd = open("/dev/null", O_RDONLY);
+        if (dev_null_fd >= 0) {
+            dup2(dev_null_fd, STDIN_FILENO);
+            close(dev_null_fd);
+        }
+
+        if (chdir(working_directory.c_str()) != 0) {
+            _exit(127);
+        }
+
+        std::vector<char*> exec_argv;
+        exec_argv.reserve(arguments.size() + 1);
+        for (const std::string& argument : arguments) {
+            exec_argv.push_back(const_cast<char*>(argument.c_str()));
+        }
+        exec_argv.push_back(nullptr);
+
+        execvp(exec_argv[0], exec_argv.data());
+        _exit(127);
+    }
+
+    close(output_pipe[1]);
+    std::array<char, 4096> read_buffer{};
+    while (true) {
+        const ssize_t bytes_read = read(output_pipe[0], read_buffer.data(), read_buffer.size());
+        if (bytes_read > 0) {
+            const std::size_t chunk_size = static_cast<std::size_t>(bytes_read);
+            if (output_out.size() < kMaxBuildLogBytes) {
+                const std::size_t remaining = kMaxBuildLogBytes - output_out.size();
+                output_out.append(read_buffer.data(), std::min(chunk_size, remaining));
+            }
+        } else if (bytes_read == 0) {
+            break;
+        } else if (errno != EINTR) {
+            break;
+        }
+    }
+    close(output_pipe[0]);
+
+    int wait_status = 0;
+    while (waitpid(child_pid, &wait_status, 0) < 0) {
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+
+    if (WIFEXITED(wait_status)) {
+        exit_code_out = WEXITSTATUS(wait_status);
+        return true;
+    }
+    if (WIFSIGNALED(wait_status)) {
+        exit_code_out = 128 + WTERMSIG(wait_status);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
+
+LatexController::~LatexController() {
+    if (build_thread_.joinable()) {
+        build_thread_.join();
+    }
+}
 
 std::vector<LatexSectionEntry> LatexController::parse_sections(std::string_view latex_source) {
     return parse_sections_detailed(latex_source).sections;
@@ -1335,6 +1646,329 @@ std::vector<LatexSyntaxToken> LatexController::tokenize_line(std::string_view li
     }
 
     return tokens;
+}
+
+std::vector<LatexDiagnostic> LatexController::parse_compile_log(std::string_view log_output) {
+    std::vector<LatexDiagnostic> diagnostics;
+    std::vector<std::string> file_stack;
+    std::optional<std::size_t> pending_error_index;
+    std::optional<std::size_t> active_warning_index;
+
+    auto current_file = [&file_stack]() -> std::optional<std::string> {
+        if (file_stack.empty()) {
+            return std::nullopt;
+        }
+        return file_stack.back();
+    };
+
+    std::size_t line_start = 0;
+    while (line_start <= log_output.size()) {
+        const std::size_t newline_offset = log_output.find('\n', line_start);
+        const std::size_t line_end =
+            (newline_offset == std::string_view::npos) ? log_output.size() : newline_offset;
+        std::string_view raw_line = log_output.substr(line_start, line_end - line_start);
+        if (!raw_line.empty() && raw_line.back() == '\r') {
+            raw_line.remove_suffix(1);
+        }
+        const std::string_view trimmed_line = TextUtils::trim_view(raw_line);
+
+        if (trimmed_line.empty()) {
+            active_warning_index.reset();
+        } else if (trimmed_line.starts_with("! ")) {
+            active_warning_index.reset();
+            const std::string message = TextUtils::trim(trimmed_line.substr(2));
+            if (!message.empty()) {
+                diagnostics.push_back(LatexDiagnostic{
+                    .severity = LatexDiagnosticSeverity::Error,
+                    .message = message,
+                    .file = current_file(),
+                    .line = std::nullopt,
+                });
+                pending_error_index = diagnostics.size() - 1;
+            }
+        } else if (const auto l_dot_line = try_parse_l_dot_line_number(trimmed_line);
+                   l_dot_line.has_value()) {
+            active_warning_index.reset();
+            if (pending_error_index.has_value() && *pending_error_index < diagnostics.size() &&
+                !diagnostics[*pending_error_index].line.has_value()) {
+                diagnostics[*pending_error_index].line = *l_dot_line;
+            }
+            pending_error_index.reset();
+        } else {
+            LatexDiagnostic file_line_diagnostic;
+            if (try_parse_file_line_error(trimmed_line, file_line_diagnostic)) {
+                active_warning_index.reset();
+                if (file_line_diagnostic.severity == LatexDiagnosticSeverity::Error) {
+                    diagnostics.push_back(std::move(file_line_diagnostic));
+                    pending_error_index = diagnostics.size() - 1;
+                } else {
+                    pending_error_index.reset();
+                    diagnostics.push_back(std::move(file_line_diagnostic));
+                    active_warning_index = diagnostics.size() - 1;
+                }
+            } else if (is_warning_header(trimmed_line)) {
+                pending_error_index.reset();
+                LatexDiagnostic warning_diagnostic{
+                    .severity = LatexDiagnosticSeverity::Warning,
+                    .message = std::string(trimmed_line),
+                    .file = current_file(),
+                    .line = extract_on_input_line(trimmed_line),
+                };
+                diagnostics.push_back(std::move(warning_diagnostic));
+                active_warning_index = diagnostics.size() - 1;
+            } else if (active_warning_index.has_value() &&
+                       *active_warning_index < diagnostics.size() &&
+                       (raw_line.starts_with(' ') || raw_line.starts_with('\t') ||
+                        trimmed_line.starts_with("on input line ") ||
+                        trimmed_line.starts_with("("))) {
+                std::string continuation(trimmed_line);
+                if (continuation.starts_with('(')) {
+                    const std::size_t close_paren = continuation.find(')');
+                    if (close_paren != std::string::npos) {
+                        continuation = TextUtils::trim(continuation.substr(close_paren + 1));
+                    }
+                }
+                if (!continuation.empty()) {
+                    LatexDiagnostic& active_warning = diagnostics[*active_warning_index];
+                    active_warning.message.push_back(' ');
+                    active_warning.message.append(continuation);
+                    if (!active_warning.line.has_value()) {
+                        active_warning.line = extract_on_input_line(active_warning.message);
+                    }
+                }
+            } else {
+                active_warning_index.reset();
+                update_open_tex_file_stack(raw_line, file_stack);
+            }
+        }
+
+        if (newline_offset == std::string_view::npos) {
+            break;
+        }
+        line_start = newline_offset + 1;
+    }
+
+    return diagnostics;
+}
+
+std::optional<std::string> LatexController::detect_compiler() {
+    const char* path_env = std::getenv("PATH");
+    if (path_env == nullptr || path_env[0] == '\0') {
+        return std::nullopt;
+    }
+    const std::string_view path_value(path_env);
+
+    for (std::string_view compiler_name : kSupportedCompilers) {
+        std::size_t entry_start = 0;
+        while (entry_start <= path_value.size()) {
+            const std::size_t colon_offset = path_value.find(':', entry_start);
+            const std::size_t entry_end =
+                (colon_offset == std::string_view::npos) ? path_value.size() : colon_offset;
+            const std::string_view directory_entry =
+                path_value.substr(entry_start, entry_end - entry_start);
+
+            if (!directory_entry.empty()) {
+                const std::filesystem::path candidate =
+                    std::filesystem::path(directory_entry) / compiler_name;
+                std::error_code status_error;
+                if (std::filesystem::is_regular_file(candidate, status_error) && !status_error &&
+                    access(candidate.c_str(), X_OK) == 0) {
+                    return std::string(compiler_name);
+                }
+            }
+
+            if (colon_offset == std::string_view::npos) {
+                break;
+            }
+            entry_start = colon_offset + 1;
+        }
+    }
+
+    return std::nullopt;
+}
+
+bool LatexController::open_pdf_file(const std::filesystem::path& pdf_path) {
+    std::error_code error_code;
+    const std::filesystem::path canonical_pdf = std::filesystem::canonical(pdf_path, error_code);
+    if (error_code || !std::filesystem::is_regular_file(canonical_pdf, error_code) || error_code) {
+        return false;
+    }
+    if (!has_extension_case_insensitive(canonical_pdf, ".pdf")) {
+        return false;
+    }
+
+    // Double-fork so xdg-open runs detached without blocking or leaving a zombie process.
+    const pid_t first_child = fork();
+    if (first_child < 0) {
+        return false;
+    }
+    if (first_child == 0) {
+        const pid_t second_child = fork();
+        if (second_child == 0) {
+            setsid();
+            const int dev_null_fd = open("/dev/null", O_RDWR);
+            if (dev_null_fd >= 0) {
+                dup2(dev_null_fd, STDIN_FILENO);
+                dup2(dev_null_fd, STDOUT_FILENO);
+                dup2(dev_null_fd, STDERR_FILENO);
+                close(dev_null_fd);
+            }
+            const std::string path_arg = canonical_pdf.string();
+            char* const argv[] = {
+                const_cast<char*>("xdg-open"),
+                const_cast<char*>(path_arg.c_str()),
+                nullptr,
+            };
+            execvp("xdg-open", argv);
+            _exit(127);
+        }
+        _exit(second_child < 0 ? 1 : 0);
+    }
+
+    int wait_status = 0;
+    while (waitpid(first_child, &wait_status, 0) < 0) {
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+    return WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == 0;
+}
+
+bool LatexController::build_project_async() {
+    std::optional<std::filesystem::path> project_root;
+    std::optional<std::string> target_tex_file;
+    bool needs_save = false;
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (is_compiling_) {
+            return false;
+        }
+        if (!root_folder_.has_value()) {
+            error_message_ = "No LaTeX project folder is loaded.";
+            last_build_ok_ = false;
+            return false;
+        }
+        project_root = *root_folder_;
+        if (active_tex_file_.has_value() &&
+            has_extension_case_insensitive(std::filesystem::path(*active_tex_file_), ".tex")) {
+            target_tex_file = *active_tex_file_;
+            needs_save = is_dirty_;
+        } else if (!tex_files_.empty()) {
+            target_tex_file = tex_files_.front();
+        } else {
+            error_message_ = "No .tex file available to compile.";
+            last_build_ok_ = false;
+            return false;
+        }
+    }
+
+    if (needs_save && !save_active_file()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_build_ok_ = false;
+        return false;
+    }
+
+    const std::optional<std::string> detected_compiler = detect_compiler();
+    if (!detected_compiler.has_value()) {
+        const std::string missing_message =
+            "No LaTeX compiler found in PATH (tried: latexmk, pdflatex, tectonic).";
+        std::lock_guard<std::mutex> lock(mutex_);
+        is_compiling_ = false;
+        last_build_ok_ = false;
+        last_build_log_ = missing_message;
+        last_pdf_path_.reset();
+        diagnostics_ = {
+            LatexDiagnostic{
+                .severity = LatexDiagnosticSeverity::Error,
+                .message = missing_message,
+                .file = std::nullopt,
+                .line = std::nullopt,
+            },
+        };
+        error_message_ = missing_message;
+        return false;
+    }
+
+    if (build_thread_.joinable()) {
+        build_thread_.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (is_compiling_) {
+            return false;
+        }
+        is_compiling_ = true;
+        last_build_ok_.reset();
+        last_build_log_.clear();
+        diagnostics_.clear();
+        error_message_.reset();
+    }
+
+    const std::string compiler_name = *detected_compiler;
+    const std::filesystem::path root_copy = *project_root;
+    const std::string target_copy = *target_tex_file;
+
+    build_thread_ = std::thread([this, compiler_name, root_copy, target_copy]() {
+        const std::vector<std::string> command_args =
+            build_compiler_arguments(compiler_name, target_copy);
+        int exit_code = -1;
+        std::string captured_log;
+        const bool process_ran =
+            run_process_capture(command_args, root_copy, exit_code, captured_log);
+
+        std::vector<LatexDiagnostic> parsed_diagnostics = parse_compile_log(captured_log);
+        const bool build_succeeded = process_ran && exit_code == 0;
+
+        if (!build_succeeded && parsed_diagnostics.empty()) {
+            const std::string fallback_message =
+                process_ran
+                    ? (compiler_name + " exited with status " + std::to_string(exit_code) + ".")
+                    : ("Failed to execute " + compiler_name + ".");
+            parsed_diagnostics.push_back(LatexDiagnostic{
+                .severity = LatexDiagnosticSeverity::Error,
+                .message = fallback_message,
+                .file = target_copy,
+                .line = std::nullopt,
+            });
+        }
+
+        std::optional<std::filesystem::path> output_pdf_path;
+        if (build_succeeded) {
+            std::filesystem::path expected_pdf = root_copy / target_copy;
+            expected_pdf.replace_extension(".pdf");
+            std::error_code pdf_error;
+            const std::filesystem::path canonical_pdf =
+                std::filesystem::canonical(expected_pdf, pdf_error);
+            if (!pdf_error && std::filesystem::is_regular_file(canonical_pdf, pdf_error) &&
+                !pdf_error) {
+                output_pdf_path = canonical_pdf;
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        is_compiling_ = false;
+        last_build_ok_ = build_succeeded;
+        last_build_log_ = std::move(captured_log);
+        last_pdf_path_ = std::move(output_pdf_path);
+        diagnostics_ = std::move(parsed_diagnostics);
+        if (!build_succeeded) {
+            const auto first_error = std::find_if(
+                diagnostics_.begin(),
+                diagnostics_.end(),
+                [](const LatexDiagnostic& entry) {
+                    return entry.severity == LatexDiagnosticSeverity::Error;
+                });
+            error_message_ = (first_error != diagnostics_.end())
+                                 ? first_error->message
+                                 : ("LaTeX build failed with " + compiler_name + ".");
+        } else {
+            error_message_.reset();
+        }
+    });
+
+    return true;
 }
 
 void LatexController::hydrate_source_locked(std::string loaded_source) {
@@ -2124,6 +2758,11 @@ LatexWorkspaceSnapshot LatexController::snapshot() const {
         .is_dirty = is_dirty_,
         .sections = sections_,
         .bibliography = bibliography_,
+        .is_compiling = is_compiling_,
+        .last_build_ok = last_build_ok_,
+        .last_build_log = last_build_log_,
+        .last_pdf_path = last_pdf_path_,
+        .diagnostics = diagnostics_,
         .error_message = error_message_,
     };
 }

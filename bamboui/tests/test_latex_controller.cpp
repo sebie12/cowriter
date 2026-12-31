@@ -1,9 +1,11 @@
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -12,6 +14,8 @@
 
 using cowriter::BibEntry;
 using cowriter::LatexController;
+using cowriter::LatexDiagnostic;
+using cowriter::LatexDiagnosticSeverity;
 using cowriter::LatexSectionEntry;
 using cowriter::LatexSyntaxToken;
 using cowriter::LatexTokenKind;
@@ -720,5 +724,213 @@ TEST_CASE("LatexController supports save, create, rename, and delete via project
 
         REQUIRE(!controller.delete_entry("../outside.tex"));
         REQUIRE(controller.snapshot().error_message.has_value());
+    }
+}
+
+namespace {
+
+class ScopedPathEnv {
+public:
+    explicit ScopedPathEnv(const std::string& new_path) {
+        if (const char* current = std::getenv("PATH")) {
+            had_previous_ = true;
+            previous_path_ = current;
+        }
+        setenv("PATH", new_path.c_str(), 1);
+    }
+
+    ~ScopedPathEnv() {
+        if (had_previous_) {
+            setenv("PATH", previous_path_.c_str(), 1);
+        } else {
+            unsetenv("PATH");
+        }
+    }
+
+    ScopedPathEnv(const ScopedPathEnv&) = delete;
+    ScopedPathEnv& operator=(const ScopedPathEnv&) = delete;
+
+private:
+    bool had_previous_ = false;
+    std::string previous_path_;
+};
+
+bool wait_for_build_finish(LatexController& controller, int timeout_ms = 5000) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!controller.snapshot().is_compiling) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return !controller.snapshot().is_compiling;
+}
+
+}  // namespace
+
+TEST_CASE("LatexController::parse_compile_log parses errors, file:line:error, and warnings",
+          "[latex][diagnostics][log]") {
+    SECTION("Empty log produces no diagnostics") {
+        REQUIRE(LatexController::parse_compile_log("").empty());
+    }
+
+    SECTION("Parses bang errors with l.<num>, file:line:error, and LaTeX/Package warnings") {
+        const std::string sample_log =
+            "This is pdfTeX, Version 3.141592653\n"
+            "(./main.tex\n"
+            "! Undefined control sequence.\n"
+            "l.42 \\unknowncmd\n"
+            "                {arg}\n"
+            "./chapters/intro.tex:15: Missing $ inserted.\n"
+            "LaTeX Warning: Reference `sec:missing' on page 2 undefined on input line 27.\n"
+            "Package hyperref Warning: Token not allowed in a PDF string (Unicode):\n"
+            "(hyperref)                removing `math shift' on input line 88.\n"
+            ")\n";
+
+        const auto diagnostics = LatexController::parse_compile_log(sample_log);
+        REQUIRE(diagnostics.size() == 4);
+
+        REQUIRE(diagnostics[0].severity == LatexDiagnosticSeverity::Error);
+        REQUIRE(diagnostics[0].message == "Undefined control sequence.");
+        REQUIRE(diagnostics[0].file == "main.tex");
+        REQUIRE(diagnostics[0].line == 42);
+
+        REQUIRE(diagnostics[1].severity == LatexDiagnosticSeverity::Error);
+        REQUIRE(diagnostics[1].message == "Missing $ inserted.");
+        REQUIRE(diagnostics[1].file == "chapters/intro.tex");
+        REQUIRE(diagnostics[1].line == 15);
+
+        REQUIRE(diagnostics[2].severity == LatexDiagnosticSeverity::Warning);
+        REQUIRE(diagnostics[2].message.find("Reference `sec:missing'") != std::string::npos);
+        REQUIRE(diagnostics[2].file == "main.tex");
+        REQUIRE(diagnostics[2].line == 27);
+
+        REQUIRE(diagnostics[3].severity == LatexDiagnosticSeverity::Warning);
+        REQUIRE(diagnostics[3].message.find("Package hyperref Warning:") == 0);
+        REQUIRE(diagnostics[3].message.find("removing `math shift'") != std::string::npos);
+        REQUIRE(diagnostics[3].file == "main.tex");
+        REQUIRE(diagnostics[3].line == 88);
+    }
+}
+
+TEST_CASE("LatexController::build_project_async runs compiler off-thread, saves dirty file, and rejects invalid PDFs",
+          "[latex][build]") {
+    TemporaryWorkspaceDir workspace;
+    TemporaryWorkspaceDir fake_bin_dir;
+
+    SECTION("No workspace loaded fails cleanly") {
+        LatexController controller;
+        REQUIRE(!controller.build_project_async());
+        REQUIRE(controller.snapshot().last_build_ok == false);
+        REQUIRE(controller.snapshot().error_message.has_value());
+    }
+
+    SECTION("Missing compiler in PATH reports structured error diagnostic") {
+        workspace.write_file("main.tex", "\\documentclass{article}\\begin{document}Hi\\end{document}\n");
+        LatexController controller;
+        REQUIRE(controller.load_project_folder(workspace.path()));
+
+        ScopedPathEnv scoped_path(fake_bin_dir.path().string());
+        REQUIRE(!LatexController::detect_compiler().has_value());
+        REQUIRE(!controller.build_project_async());
+
+        const auto snap = controller.snapshot();
+        REQUIRE(snap.last_build_ok == false);
+        REQUIRE(!snap.is_compiling);
+        REQUIRE(!snap.diagnostics.empty());
+        REQUIRE(snap.diagnostics[0].severity == LatexDiagnosticSeverity::Error);
+    }
+
+    SECTION("Successful fake pdflatex saves dirty file, passes argv safely, parses warnings, and exposes PDF path") {
+        const std::string tex_name = "my paper (v1).tex";
+        workspace.write_file(tex_name, "\\documentclass{article}\\begin{document}Old\\end{document}\n");
+
+        const auto script_path = fake_bin_dir.write_file(
+            "pdflatex",
+            "#!/bin/sh\n"
+            "target=\"\"\n"
+            "for arg in \"$@\"; do target=\"$arg\"; done\n"
+            "echo \"(./$target\"\n"
+            "echo \"LaTeX Warning: Citation 'doe2025' on page 1 undefined on input line 9.\"\n"
+            "echo \")\"\n"
+            "pdf_name=\"${target%.tex}.pdf\"\n"
+            "printf '%%PDF-1.4\\n' > \"$pdf_name\"\n"
+            "exit 0\n");
+        std::filesystem::permissions(
+            script_path,
+            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                std::filesystem::perms::owner_exec,
+            std::filesystem::perm_options::replace);
+
+        ScopedPathEnv scoped_path(fake_bin_dir.path().string());
+        REQUIRE(LatexController::detect_compiler() == "pdflatex");
+
+        LatexController controller;
+        REQUIRE(controller.load_project_folder(workspace.path()));
+        REQUIRE(controller.open_tex_file(tex_name));
+
+        const std::string updated_tex =
+            "\\documentclass{article}\\begin{document}Updated content\\end{document}\n";
+        controller.set_source_text(updated_tex);
+        REQUIRE(controller.is_dirty());
+
+        REQUIRE(controller.build_project_async());
+        REQUIRE(wait_for_build_finish(controller));
+
+        const auto snap = controller.snapshot();
+        REQUIRE(!snap.is_dirty);
+        REQUIRE(!snap.is_compiling);
+        REQUIRE(snap.last_build_ok == true);
+        REQUIRE(snap.last_pdf_path.has_value());
+        REQUIRE(snap.last_pdf_path->filename() == "my paper (v1).pdf");
+        REQUIRE(snap.diagnostics.size() == 1);
+        REQUIRE(snap.diagnostics[0].severity == LatexDiagnosticSeverity::Warning);
+        REQUIRE(snap.diagnostics[0].line == 9);
+        REQUIRE(!snap.error_message.has_value());
+
+        std::ifstream disk_stream(workspace.path() / tex_name, std::ios::binary);
+        const std::string saved_contents(
+            (std::istreambuf_iterator<char>(disk_stream)),
+            std::istreambuf_iterator<char>());
+        REQUIRE(saved_contents == updated_tex);
+    }
+
+    SECTION("Failing fake pdflatex records build error and clears PDF path") {
+        workspace.write_file("main.tex", "\\documentclass{article}\\begin{document}\\badcmd\\end{document}\n");
+        const auto script_path = fake_bin_dir.write_file(
+            "pdflatex",
+            "#!/bin/sh\n"
+            "echo \"(./main.tex\"\n"
+            "echo \"./main.tex:12: Undefined control sequence.\"\n"
+            "echo \")\"\n"
+            "exit 1\n");
+        std::filesystem::permissions(
+            script_path,
+            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                std::filesystem::perms::owner_exec,
+            std::filesystem::perm_options::replace);
+
+        ScopedPathEnv scoped_path(fake_bin_dir.path().string());
+        LatexController controller;
+        REQUIRE(controller.load_project_folder(workspace.path()));
+        REQUIRE(controller.build_project_async());
+        REQUIRE(wait_for_build_finish(controller));
+
+        const auto snap = controller.snapshot();
+        REQUIRE(!snap.is_compiling);
+        REQUIRE(snap.last_build_ok == false);
+        REQUIRE(!snap.last_pdf_path.has_value());
+        REQUIRE(snap.diagnostics.size() == 1);
+        REQUIRE(snap.diagnostics[0].severity == LatexDiagnosticSeverity::Error);
+        REQUIRE(snap.diagnostics[0].file == "main.tex");
+        REQUIRE(snap.diagnostics[0].line == 12);
+        REQUIRE(snap.error_message == "Undefined control sequence.");
+    }
+
+    SECTION("open_pdf_file rejects missing and non-PDF files") {
+        const auto text_file = workspace.write_file("notes.txt", "not a pdf");
+        REQUIRE(!LatexController::open_pdf_file(workspace.path() / "missing.pdf"));
+        REQUIRE(!LatexController::open_pdf_file(text_file));
     }
 }
