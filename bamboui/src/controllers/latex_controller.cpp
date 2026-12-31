@@ -8,6 +8,8 @@
 #include <fstream>
 #include <utility>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter {
 
 namespace {
@@ -88,44 +90,6 @@ bool is_ascii_digit(char character) {
     return std::isdigit(static_cast<unsigned char>(character)) != 0;
 }
 
-bool is_ascii_space(char character) {
-    return std::isspace(static_cast<unsigned char>(character)) != 0;
-}
-
-char to_ascii_lower_char(char character) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-}
-
-std::string to_ascii_lower(std::string_view text) {
-    std::string lowered;
-    lowered.reserve(text.size());
-    for (char character : text) {
-        lowered.push_back(to_ascii_lower_char(character));
-    }
-    return lowered;
-}
-
-std::string collapse_whitespace(std::string_view text) {
-    std::string collapsed;
-    collapsed.reserve(text.size());
-    bool previous_was_space = true;
-    for (char character : text) {
-        if (is_ascii_space(character)) {
-            if (!previous_was_space) {
-                collapsed.push_back(' ');
-                previous_was_space = true;
-            }
-        } else {
-            collapsed.push_back(character);
-            previous_was_space = false;
-        }
-    }
-    if (!collapsed.empty() && collapsed.back() == ' ') {
-        collapsed.pop_back();
-    }
-    return collapsed;
-}
-
 std::size_t utf8_codepoint_length(std::string_view text, std::size_t byte_offset) {
     if (byte_offset >= text.size()) {
         return 0;
@@ -147,7 +111,7 @@ std::size_t utf8_codepoint_length(std::string_view text, std::size_t byte_offset
 std::size_t skip_whitespace_and_comments(std::string_view latex_source, std::size_t cursor_offset) {
     while (cursor_offset < latex_source.size()) {
         const char current_char = latex_source[cursor_offset];
-        if (is_ascii_space(current_char)) {
+        if (TextUtils::is_ascii_whitespace(current_char)) {
             ++cursor_offset;
         } else if (current_char == '%') {
             while (cursor_offset < latex_source.size() && latex_source[cursor_offset] != '\n') {
@@ -315,7 +279,7 @@ std::string clean_heading_title(std::string_view raw_title) {
             ++scan_offset;
             continue;
         }
-        if (current_char == '~' || is_ascii_space(current_char)) {
+        if (current_char == '~' || TextUtils::is_ascii_whitespace(current_char)) {
             cleaned.push_back(' ');
             ++scan_offset;
             continue;
@@ -324,7 +288,7 @@ std::string clean_heading_title(std::string_view raw_title) {
         ++scan_offset;
     }
 
-    return collapse_whitespace(cleaned);
+    return TextUtils::collapse_whitespace(cleaned);
 }
 
 std::size_t find_document_body_start(std::string_view latex_source) {
@@ -360,7 +324,7 @@ std::size_t find_document_body_start(std::string_view latex_source) {
                     const auto argument_span =
                         parse_delimited_argument(latex_source, brace_offset, '{', '}');
                     if (argument_span.has_value()) {
-                        const std::string environment_name = collapse_whitespace(
+                        const std::string environment_name = TextUtils::collapse_whitespace(
                             latex_source.substr(
                                 argument_span->content_start,
                                 argument_span->content_end - argument_span->content_start));
@@ -459,7 +423,7 @@ ParsedSectionsDetail parse_sections_detailed(std::string_view latex_source) {
                         .end_offset = argument_span->next_offset,
                     });
                 }
-                const std::string environment_name = collapse_whitespace(
+                const std::string environment_name = TextUtils::collapse_whitespace(
                     latex_source.substr(
                         argument_span->content_start,
                         argument_span->content_end - argument_span->content_start));
@@ -489,7 +453,7 @@ ParsedSectionsDetail parse_sections_detailed(std::string_view latex_source) {
                         .end_offset = argument_span->next_offset,
                     });
                 }
-                const std::string label_key = collapse_whitespace(
+                const std::string label_key = TextUtils::collapse_whitespace(
                     latex_source.substr(
                         argument_span->content_start,
                         argument_span->content_end - argument_span->content_start));
@@ -675,7 +639,7 @@ std::string clean_bib_field_value(std::string_view raw_value) {
             stripped.push_back(character);
         }
     }
-    return collapse_whitespace(stripped);
+    return TextUtils::collapse_whitespace(stripped);
 }
 
 std::pair<std::string, std::size_t> read_bib_value_atom(
@@ -738,7 +702,8 @@ std::pair<std::string, std::size_t> read_bib_value_atom(
     std::size_t end_offset = start_offset;
     while (end_offset < entry_body.size() && entry_body[end_offset] != ',' &&
            entry_body[end_offset] != '}' && entry_body[end_offset] != ')' &&
-           entry_body[end_offset] != '#' && !is_ascii_space(entry_body[end_offset])) {
+           entry_body[end_offset] != '#' &&
+           !TextUtils::is_ascii_whitespace(entry_body[end_offset])) {
         ++end_offset;
     }
     return {std::string(entry_body.substr(start_offset, end_offset - start_offset)), end_offset};
@@ -750,14 +715,16 @@ std::pair<std::string, std::size_t> read_bib_field_value(
     auto [combined_value, cursor_offset] = read_bib_value_atom(entry_body, start_offset);
     while (cursor_offset < entry_body.size()) {
         std::size_t probe_offset = cursor_offset;
-        while (probe_offset < entry_body.size() && is_ascii_space(entry_body[probe_offset])) {
+        while (probe_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[probe_offset])) {
             ++probe_offset;
         }
         if (probe_offset >= entry_body.size() || entry_body[probe_offset] != '#') {
             break;
         }
         ++probe_offset;
-        while (probe_offset < entry_body.size() && is_ascii_space(entry_body[probe_offset])) {
+        while (probe_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[probe_offset])) {
             ++probe_offset;
         }
         auto [next_atom, after_atom] = read_bib_value_atom(entry_body, probe_offset);
@@ -795,7 +762,8 @@ std::vector<std::pair<std::string, std::string>> parse_bib_entry_fields(
 
     while (cursor_offset < entry_body.size()) {
         while (cursor_offset < entry_body.size() &&
-               (is_ascii_space(entry_body[cursor_offset]) || entry_body[cursor_offset] == ',')) {
+               (TextUtils::is_ascii_whitespace(entry_body[cursor_offset]) ||
+                entry_body[cursor_offset] == ',')) {
             ++cursor_offset;
         }
         if (cursor_offset >= entry_body.size()) {
@@ -821,10 +789,11 @@ std::vector<std::pair<std::string, std::string>> parse_bib_entry_fields(
             continue;
         }
 
-        const std::string field_name =
-            to_ascii_lower(entry_body.substr(field_name_start, cursor_offset - field_name_start));
+        const std::string field_name = TextUtils::to_lower_ascii(
+            entry_body.substr(field_name_start, cursor_offset - field_name_start));
 
-        while (cursor_offset < entry_body.size() && is_ascii_space(entry_body[cursor_offset])) {
+        while (cursor_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[cursor_offset])) {
             ++cursor_offset;
         }
         if (cursor_offset >= entry_body.size() || entry_body[cursor_offset] != '=') {
@@ -835,7 +804,8 @@ std::vector<std::pair<std::string, std::string>> parse_bib_entry_fields(
         }
         ++cursor_offset;
 
-        while (cursor_offset < entry_body.size() && is_ascii_space(entry_body[cursor_offset])) {
+        while (cursor_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[cursor_offset])) {
             ++cursor_offset;
         }
 
@@ -883,7 +853,7 @@ bool is_ignored_directory_name(std::string_view directory_name) {
 bool has_extension_case_insensitive(
     const std::filesystem::path& file_path,
     std::string_view expected_extension) {
-    return to_ascii_lower(file_path.extension().string()) == expected_extension;
+    return TextUtils::equals_ignore_case_ascii(file_path.extension().string(), expected_extension);
 }
 
 bool is_strictly_inside_directory(
@@ -1068,10 +1038,16 @@ void sort_relative_paths(std::vector<std::string>& relative_paths) {
         relative_paths.begin(),
         relative_paths.end(),
         [](const std::string& left_path, const std::string& right_path) {
-            const std::string left_lower = to_ascii_lower(left_path);
-            const std::string right_lower = to_ascii_lower(right_path);
-            if (left_lower != right_lower) {
-                return left_lower < right_lower;
+            const std::size_t shared_length = std::min(left_path.size(), right_path.size());
+            for (std::size_t char_index = 0; char_index < shared_length; ++char_index) {
+                const char left_lower = TextUtils::to_lower_ascii_char(left_path[char_index]);
+                const char right_lower = TextUtils::to_lower_ascii_char(right_path[char_index]);
+                if (left_lower != right_lower) {
+                    return left_lower < right_lower;
+                }
+            }
+            if (left_path.size() != right_path.size()) {
+                return left_path.size() < right_path.size();
             }
             return left_path < right_path;
         });
@@ -1104,7 +1080,8 @@ std::vector<BibEntry> LatexController::parse_bibtex(std::string_view bib_source)
         }
 
         ++scan_offset;
-        while (scan_offset < bib_source.size() && is_ascii_space(bib_source[scan_offset])) {
+        while (scan_offset < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[scan_offset])) {
             ++scan_offset;
         }
 
@@ -1116,9 +1093,10 @@ std::vector<BibEntry> LatexController::parse_bibtex(std::string_view bib_source)
             continue;
         }
         const std::string entry_type =
-            to_ascii_lower(bib_source.substr(type_start, scan_offset - type_start));
+            TextUtils::to_lower_ascii(bib_source.substr(type_start, scan_offset - type_start));
 
-        while (scan_offset < bib_source.size() && is_ascii_space(bib_source[scan_offset])) {
+        while (scan_offset < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[scan_offset])) {
             ++scan_offset;
         }
         if (scan_offset >= bib_source.size() ||
@@ -1131,18 +1109,20 @@ std::vector<BibEntry> LatexController::parse_bibtex(std::string_view bib_source)
         const char close_delimiter = (open_delimiter == '{') ? '}' : ')';
 
         std::size_t key_cursor = open_offset + 1;
-        while (key_cursor < bib_source.size() && is_ascii_space(bib_source[key_cursor])) {
+        while (key_cursor < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[key_cursor])) {
             ++key_cursor;
         }
         const std::size_t key_start = key_cursor;
         while (key_cursor < bib_source.size() && bib_source[key_cursor] != ',' &&
                bib_source[key_cursor] != close_delimiter &&
-               !is_ascii_space(bib_source[key_cursor])) {
+               !TextUtils::is_ascii_whitespace(bib_source[key_cursor])) {
             ++key_cursor;
         }
         const std::string cite_key(bib_source.substr(key_start, key_cursor - key_start));
 
-        while (key_cursor < bib_source.size() && is_ascii_space(bib_source[key_cursor])) {
+        while (key_cursor < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[key_cursor])) {
             ++key_cursor;
         }
         const bool has_key_comma =
