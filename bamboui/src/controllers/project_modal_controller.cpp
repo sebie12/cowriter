@@ -12,8 +12,6 @@ namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
 std::string format_grouped_number(std::size_t number) {
     const std::string raw_digits = std::to_string(number);
     if (raw_digits.size() <= 3) {
@@ -39,7 +37,7 @@ void merge_optional_setting(
     if (!suggested_value.has_value()) {
         return;
     }
-    const std::string trimmed_value = trim_whitespace(*suggested_value);
+    const std::string trimmed_value = TextUtils::trim(*suggested_value);
     if (!trimmed_value.empty()) {
         target_field = trimmed_value;
     }
@@ -47,7 +45,7 @@ void merge_optional_setting(
 
 std::string build_suggestion_note(const ProjectSettingsSuggestion& suggestion) {
     if (suggestion.essay_file.has_value()) {
-        const std::string essay_filename = trim_whitespace(*suggestion.essay_file);
+        const std::string essay_filename = TextUtils::trim(*suggestion.essay_file);
         if (!essay_filename.empty()) {
             return "Filled from " + essay_filename + ". Review the fields before continuing.";
         }
@@ -63,7 +61,7 @@ std::string truncate_utf8_codepoints(std::string_view text, std::size_t max_code
 
 std::optional<CharacterCountDisplay> format_character_count(
     std::string_view text, std::size_t max_length) {
-    const std::size_t current_length = utf8_codepoint_count(text);
+    const std::size_t current_length = TextUtils::utf8_codepoint_count(text);
     const double minimum_visible_length =
         static_cast<double>(max_length) * kProjectModalLimits.character_count_threshold;
     if (static_cast<double>(current_length) < minimum_visible_length) {
@@ -213,19 +211,19 @@ std::optional<std::string> ProjectModalController::validate_for_submit() const {
 }
 
 std::optional<std::string> ProjectModalController::validate_for_submit_locked() const {
-    const std::string trimmed_title = trim_whitespace(title_);
+    const std::string trimmed_title = TextUtils::trim(title_);
     if (trimmed_title.empty()) {
         title_invalid_ = true;
         return std::string("Enter a title to continue.");
     }
-    if (utf8_codepoint_count(trimmed_title) > kProjectModalLimits.max_title_length) {
+    if (TextUtils::utf8_codepoint_count(trimmed_title) > kProjectModalLimits.max_title_length) {
         title_invalid_ = true;
         return "Shorten the title to " +
                format_grouped_number(kProjectModalLimits.max_title_length) + " characters.";
     }
     title_invalid_ = false;
 
-    if (utf8_codepoint_count(settings_.additional_instructions) >
+    if (TextUtils::utf8_codepoint_count(settings_.additional_instructions) >
         kProjectModalLimits.max_additional_instructions_length) {
         return "Shorten the additional instructions to " +
                format_grouped_number(kProjectModalLimits.max_additional_instructions_length) +
@@ -251,23 +249,23 @@ bool ProjectModalController::fill_with_ai(
             return false;
         }
 
-        const std::string trimmed_provider = trim_whitespace(provider);
-        const std::string trimmed_model = trim_whitespace(model);
+        const std::string trimmed_provider = TextUtils::trim(provider);
+        const std::string trimmed_model = TextUtils::trim(model);
         if (connection_id <= 0 || trimmed_provider.empty() || trimmed_model.empty()) {
             error_message_ = "Select a model in Settings to fill this in with AI.";
             note_message_.reset();
             return false;
         }
 
-        const std::string trimmed_brief = trim_whitespace(brief_);
-        const std::string trimmed_folder = trim_whitespace(folder_path_);
+        const std::string trimmed_brief = TextUtils::trim(brief_);
+        const std::string trimmed_folder = TextUtils::trim(folder_path_);
         if (trimmed_brief.empty() && trimmed_folder.empty()) {
             error_message_ = "Pick a project folder or describe the project first.";
             note_message_.reset();
             return false;
         }
 
-        if (utf8_codepoint_count(brief_) > kProjectModalLimits.max_brief_length) {
+        if (TextUtils::utf8_codepoint_count(brief_) > kProjectModalLimits.max_brief_length) {
             error_message_ = "Shorten the project description to " +
                              format_grouped_number(kProjectModalLimits.max_brief_length) +
                              " characters.";
@@ -312,7 +310,7 @@ bool ProjectModalController::fill_with_ai(
 
     const ProjectSettingsSuggestion& suggestion = *suggestion_result.value;
     if (suggestion.title.has_value()) {
-        const std::string suggested_title = trim_whitespace(*suggestion.title);
+        const std::string suggested_title = TextUtils::trim(*suggestion.title);
         if (!suggested_title.empty()) {
             title_ = truncate_utf8_codepoints(
                 suggested_title, kProjectModalLimits.max_title_length);
@@ -354,9 +352,9 @@ ApiResult<Project> ProjectModalController::submit_project() {
             return ApiResult<Project>::failure(0, *error_message_);
         }
 
-        create_input.name = trim_whitespace(title_);
+        create_input.name = TextUtils::trim(title_);
         create_input.settings = settings_;
-        const std::string trimmed_folder = trim_whitespace(folder_path_);
+        const std::string trimmed_folder = TextUtils::trim(folder_path_);
         if (!trimmed_folder.empty()) {
             create_input.path = trimmed_folder;
         }

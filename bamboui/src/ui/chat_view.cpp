@@ -64,14 +64,6 @@ inline constexpr ChatLayoutConfig kChatLayoutConfig{};
 
 std::atomic<std::uint64_t> g_last_painted_chat_revision{0};
 
-std::string format_hex_color(RgbHex color_value) {
-    return TextUtils::format_hex_rgb(color_value.rgb);
-}
-
-bool has_non_whitespace(std::string_view text) { return TextUtils::has_non_whitespace(text); }
-
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
 std::string friendly_provider_name(
     const std::string& provider_id,
     const std::vector<SupportedProvider>& supported_providers) {
@@ -168,30 +160,30 @@ bamboo::Element build_compact_button(
     button_props.border = !primary;
     button_props.border_width = 1.0f;
     if (disabled) {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_3);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         button_props.hover = false;
     } else if (danger) {
-        button_props.background = format_hex_color(palette.danger_surface);
-        button_props.border_color = format_hex_color(palette.danger_border);
-        button_props.text_color = format_hex_color(palette.danger);
-        button_props.hover_background = format_hex_color(palette.danger_border);
+        button_props.background = TextUtils::format_hex_rgb(palette.danger_surface.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.danger_border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.danger.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.danger_border.rgb);
     } else if (primary) {
-        button_props.background = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.accent_ink);
-        button_props.hover_background = format_hex_color(palette.focus);
+        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else if (active) {
-        button_props.background = format_hex_color(palette.active);
-        button_props.border_color = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.text);
-        button_props.hover_background = format_hex_color(palette.hover);
+        button_props.background = TextUtils::format_hex_rgb(palette.active.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
     } else {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
     Element button_element = button::build(button_props);
     button_element.shrink(0.0f);
@@ -326,7 +318,7 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
         return;
     }
 
-    const std::string trimmed_message = trim_whitespace(view_model.chat_draft);
+    const std::string trimmed_message = TextUtils::trim(view_model.chat_draft);
     if (trimmed_message.empty()) {
         return;
     }
@@ -862,19 +854,19 @@ bamboo::Element ChatView::render_header_strip(
         select_props.height = kChatLayoutConfig.model_select_height;
         select_props.radius = metrics::kRadiusControl;
         select_props.border_width = 1.0f;
-        select_props.border_color = format_hex_color(palette.border);
-        select_props.background = format_hex_color(palette.bg);
-        select_props.text_color = format_hex_color(palette.text);
-        select_props.placeholder_color = format_hex_color(palette.text_3);
+        select_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        select_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
+        select_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        select_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         select_props.text_size = 12.5f;
         select_props.weight = "medium";
         select_props.padding_x = 10.0f;
-        select_props.selected_background = format_hex_color(palette.active);
+        select_props.selected_background = TextUtils::format_hex_rgb(palette.active.rgb);
         select_props.menu.min_width = kChatLayoutConfig.model_select_menu_min_width;
-        select_props.menu.background = format_hex_color(palette.dialog);
-        select_props.menu.border_color = format_hex_color(palette.dialog_border);
-        select_props.menu.item_text_color = format_hex_color(palette.text);
-        select_props.menu.item_hover_background = format_hex_color(palette.hover);
+        select_props.menu.background = TextUtils::format_hex_rgb(palette.dialog.rgb);
+        select_props.menu.border_color = TextUtils::format_hex_rgb(palette.dialog_border.rgb);
+        select_props.menu.item_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        select_props.menu.item_hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
         select_props.menu.item_text_size = 12.5f;
         select_props.menu.item_height = kChatLayoutConfig.model_select_menu_item_height;
 
@@ -1270,10 +1262,10 @@ bamboo::Element ChatView::render_composer_footer(
     composer_input_props.padding_x = 10.0f;
     composer_input_props.radius = metrics::kRadiusMd;
     composer_input_props.border_width = 1.0f;
-    composer_input_props.border_color = format_hex_color(palette.border_soft);
-    composer_input_props.background = format_hex_color(palette.field_bg);
-    composer_input_props.text_color = format_hex_color(palette.text);
-    composer_input_props.placeholder_color = format_hex_color(palette.text_3);
+    composer_input_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+    composer_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    composer_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    composer_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     composer_input_props.disabled = !view_model.has_project || view_model.chat_streaming;
 
     Element composer_input = multilineinput::build(composer_input_props);
@@ -1309,7 +1301,7 @@ bamboo::Element ChatView::render_composer_footer(
         action_row.child(stop_button);
     } else {
         const bool can_send = view_model.has_project &&
-                              has_non_whitespace(view_model.chat_draft) &&
+                              TextUtils::has_non_whitespace(view_model.chat_draft) &&
                               !view_model.model_choices.empty();
         Element send_button = build_compact_button("Send", palette, true, false, false, !can_send);
         if (can_send) {

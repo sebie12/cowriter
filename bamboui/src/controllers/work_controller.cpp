@@ -43,8 +43,6 @@ std::string normalize_line_endings(std::string_view raw_text) {
     return normalized;
 }
 
-std::string current_iso_utc_timestamp() { return TextUtils::current_iso_utc_timestamp(); }
-
 void collect_inline_text(const nlohmann::json& node_json, std::string& block_text) {
     if (!node_json.is_object()) {
         return;
@@ -725,7 +723,7 @@ bool WorkController::save_draft_impl(
     const std::string saved_timestamp =
         (save_result.value.has_value() && !save_result.value->empty())
             ? *save_result.value
-            : current_iso_utc_timestamp();
+            : TextUtils::current_iso_utc_timestamp();
     draft_state.last_saved_at = saved_timestamp;
     status_message_ = "Draft saved.";
     error_message_ = std::nullopt;

@@ -62,12 +62,6 @@ struct InstructionsTypographyConfig {
 inline constexpr InstructionsLayoutConfig kLayout{};
 inline constexpr InstructionsTypographyConfig kTypography{};
 
-std::string format_hex_color(RgbHex color_value) {
-    return TextUtils::format_hex_rgb(color_value.rgb);
-}
-
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
 void arm_controller_poll(bamboo::Ui& ui, const std::string& poll_key) {
     if (ui.state().get_bool(poll_key, false)) {
         return;
@@ -139,36 +133,36 @@ bamboo::Element build_styled_button(
     button_props.border_width = 1.0f;
 
     if (disabled) {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_3);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         button_props.hover = false;
     } else if (kind == ActionButtonKind::Primary) {
-        button_props.background = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.accent_ink);
-        button_props.hover_background = format_hex_color(palette.focus);
+        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else if (kind == ActionButtonKind::Danger) {
-        button_props.background = format_hex_color(palette.danger_surface);
-        button_props.border_color = format_hex_color(palette.danger_border);
-        button_props.text_color = format_hex_color(palette.danger);
-        button_props.hover_background = format_hex_color(palette.danger_border);
+        button_props.background = TextUtils::format_hex_rgb(palette.danger_surface.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.danger_border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.danger.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.danger_border.rgb);
     } else if (kind == ActionButtonKind::PillSelected) {
-        button_props.background = format_hex_color(palette.active);
-        button_props.border_color = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.text);
-        button_props.hover_background = format_hex_color(palette.hover);
+        button_props.background = TextUtils::format_hex_rgb(palette.active.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
     } else if (kind == ActionButtonKind::PillUnselected) {
-        button_props.background = format_hex_color(palette.bg);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     } else {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
 
     Element button_element = button::build(button_props);
@@ -652,7 +646,7 @@ bamboo::Element InstructionsView::render(bamboo::Ui& ui) {
 
     // Additional instructions multiline field + counter
     const std::size_t additional_length =
-        utf8_codepoint_count(view_snapshot.settings.additional_instructions);
+        TextUtils::utf8_codepoint_count(view_snapshot.settings.additional_instructions);
     const bool additional_over_limit =
         additional_length > kInstructionsLimits.max_additional_instructions_length;
 
@@ -680,10 +674,10 @@ bamboo::Element InstructionsView::render(bamboo::Ui& ui) {
     additional_input_props.radius = metrics::kRadiusControl;
     additional_input_props.border_width = 1.0f;
     additional_input_props.border_color =
-        format_hex_color(additional_over_limit ? palette.status_failed : palette.field_border);
-    additional_input_props.background = format_hex_color(palette.field_bg);
-    additional_input_props.text_color = format_hex_color(palette.text);
-    additional_input_props.placeholder_color = format_hex_color(palette.text_3);
+        TextUtils::format_hex_rgb((additional_over_limit ? palette.status_failed : palette.field_border).rgb);
+    additional_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    additional_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    additional_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     additional_input_props.disabled = controls_disabled;
 
     Element additional_input = multilineinput::build(additional_input_props);
@@ -745,11 +739,11 @@ bamboo::Element InstructionsView::render(bamboo::Ui& ui) {
             const std::string displayed_text = (override_entry != view_snapshot.prompt_overrides.end())
                                                    ? override_entry->second
                                                    : prompt_section.default_text;
-            const std::string trimmed_displayed = trim_whitespace(displayed_text);
+            const std::string trimmed_displayed = TextUtils::trim(displayed_text);
             const bool matches_default =
-                trimmed_displayed == trim_whitespace(prompt_section.default_text);
+                trimmed_displayed == TextUtils::trim(prompt_section.default_text);
             const bool is_customized = !trimmed_displayed.empty() && !matches_default;
-            const std::size_t section_length = utf8_codepoint_count(displayed_text);
+            const std::size_t section_length = TextUtils::utf8_codepoint_count(displayed_text);
             const bool section_over_limit =
                 section_length > kInstructionsLimits.max_section_length;
             const std::vector<std::string> missing_tools =
@@ -856,11 +850,10 @@ bamboo::Element InstructionsView::render(bamboo::Ui& ui) {
             override_input_props.padding_x = 12.0f;
             override_input_props.radius = metrics::kRadiusControl;
             override_input_props.border_width = 1.0f;
-            override_input_props.border_color = format_hex_color(
-                section_over_limit ? palette.status_failed : palette.field_border);
-            override_input_props.background = format_hex_color(palette.field_bg);
-            override_input_props.text_color = format_hex_color(palette.text);
-            override_input_props.placeholder_color = format_hex_color(palette.text_3);
+            override_input_props.border_color = TextUtils::format_hex_rgb((section_over_limit ? palette.status_failed : palette.field_border).rgb);
+            override_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+            override_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+            override_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
             override_input_props.disabled = controls_disabled;
 
             Element override_input = multilineinput::build(override_input_props);
@@ -1002,10 +995,10 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
     }
 
     // ── Add Memory form ─────────────────────────────────────────────────────
-    const std::string trimmed_topic = trim_whitespace(view_snapshot.new_memory_topic);
-    const std::string trimmed_content = trim_whitespace(view_snapshot.new_memory_content);
-    const std::size_t topic_length = utf8_codepoint_count(view_snapshot.new_memory_topic);
-    const std::size_t content_length = utf8_codepoint_count(view_snapshot.new_memory_content);
+    const std::string trimmed_topic = TextUtils::trim(view_snapshot.new_memory_topic);
+    const std::string trimmed_content = TextUtils::trim(view_snapshot.new_memory_content);
+    const std::size_t topic_length = TextUtils::utf8_codepoint_count(view_snapshot.new_memory_topic);
+    const std::size_t content_length = TextUtils::utf8_codepoint_count(view_snapshot.new_memory_content);
     const bool topic_over_limit = topic_length > kInstructionsLimits.max_topic_length;
     const bool content_over_limit = content_length > kInstructionsLimits.max_memory_length;
     const bool can_add_memory = !view_snapshot.saving && !trimmed_topic.empty() &&
@@ -1045,10 +1038,10 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
     topic_input_props.radius = metrics::kRadiusControl;
     topic_input_props.border_width = 1.0f;
     topic_input_props.border_color =
-        format_hex_color(topic_over_limit ? palette.status_failed : palette.field_border);
-    topic_input_props.background = format_hex_color(palette.field_bg);
-    topic_input_props.text_color = format_hex_color(palette.text);
-    topic_input_props.placeholder_color = format_hex_color(palette.text_3);
+        TextUtils::format_hex_rgb((topic_over_limit ? palette.status_failed : palette.field_border).rgb);
+    topic_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    topic_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    topic_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     topic_input_props.disabled = view_snapshot.saving;
 
     Element topic_input = field::build(topic_input_props);
@@ -1082,10 +1075,10 @@ bamboo::Element MemoriesView::render(bamboo::Ui& ui) {
     content_input_props.radius = metrics::kRadiusControl;
     content_input_props.border_width = 1.0f;
     content_input_props.border_color =
-        format_hex_color(content_over_limit ? palette.status_failed : palette.field_border);
-    content_input_props.background = format_hex_color(palette.field_bg);
-    content_input_props.text_color = format_hex_color(palette.text);
-    content_input_props.placeholder_color = format_hex_color(palette.text_3);
+        TextUtils::format_hex_rgb((content_over_limit ? palette.status_failed : palette.field_border).rgb);
+    content_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    content_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    content_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     content_input_props.disabled = view_snapshot.saving;
 
     Element content_input = multilineinput::build(content_input_props);

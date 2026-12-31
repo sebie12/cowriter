@@ -11,8 +11,6 @@ namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
 bool is_word_character(char character) {
     const auto unsigned_byte = static_cast<unsigned char>(character);
     return std::isalnum(unsigned_byte) != 0 || character == '_';
@@ -45,8 +43,8 @@ bool same_project_settings(const ProjectSettings& first, const ProjectSettings& 
     return first.tone == second.tone && first.writing_style == second.writing_style &&
            first.academic_level == second.academic_level && first.language == second.language &&
            first.essay_type == second.essay_type &&
-           trim_whitespace(first.additional_instructions) ==
-               trim_whitespace(second.additional_instructions);
+           TextUtils::trim(first.additional_instructions) ==
+               TextUtils::trim(second.additional_instructions);
 }
 
 ProjectSettings baseline_settings_for(const Project& project) {
@@ -64,10 +62,6 @@ ProjectSettings default_project_settings() {
     defaults.essay_type = "Argumentative";
     defaults.additional_instructions = "";
     return defaults;
-}
-
-std::size_t utf8_codepoint_count(std::string_view text) {
-    return TextUtils::utf8_codepoint_count(text);
 }
 
 std::string_view prompt_tool_phrase(std::string_view tool_name) {
@@ -116,14 +110,14 @@ std::map<std::string, std::string> InstructionsController::normalize_overrides_l
     const std::map<std::string, std::string>& raw_overrides) const {
     std::map<std::string, std::string> normalized;
     for (const auto& [section_key, override_text] : raw_overrides) {
-        const std::string trimmed_override = trim_whitespace(override_text);
+        const std::string trimmed_override = TextUtils::trim(override_text);
         if (trimmed_override.empty()) {
             continue;
         }
         bool matches_default = false;
         for (const auto& prompt_section : prompt_sections_) {
             if (prompt_section.key == section_key) {
-                if (trimmed_override == trim_whitespace(prompt_section.default_text)) {
+                if (trimmed_override == TextUtils::trim(prompt_section.default_text)) {
                     matches_default = true;
                 }
                 break;
@@ -154,7 +148,7 @@ std::optional<std::string> InstructionsController::validate_draft_locked(
     const Project& project) const {
     const ProjectSettings active_settings = effective_settings_locked(project);
     const std::size_t additional_length =
-        utf8_codepoint_count(active_settings.additional_instructions);
+        TextUtils::utf8_codepoint_count(active_settings.additional_instructions);
     if (additional_length > kInstructionsLimits.max_additional_instructions_length) {
         return "Additional instructions must be " +
                std::to_string(kInstructionsLimits.max_additional_instructions_length) +
@@ -163,7 +157,7 @@ std::optional<std::string> InstructionsController::validate_draft_locked(
 
     const auto active_overrides = effective_overrides_locked(project);
     for (const auto& [section_key, override_text] : active_overrides) {
-        const std::size_t section_length = utf8_codepoint_count(override_text);
+        const std::size_t section_length = TextUtils::utf8_codepoint_count(override_text);
         if (section_length > kInstructionsLimits.max_section_length) {
             std::string section_label = section_key;
             for (const auto& prompt_section : prompt_sections_) {
@@ -324,7 +318,7 @@ std::optional<std::string> InstructionsController::validate_draft(const Project&
 
 std::vector<std::string> InstructionsController::missing_prompt_tools(
     const PromptSection& section, const std::string& override_text) const {
-    if (trim_whitespace(override_text).empty()) {
+    if (TextUtils::trim(override_text).empty()) {
         return {};
     }
     std::vector<std::string> missing_tools;
@@ -444,14 +438,14 @@ bool InstructionsController::create_memory(const std::string& project_id) {
     std::string trimmed_content;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        trimmed_topic = trim_whitespace(new_memory_topic_);
-        trimmed_content = trim_whitespace(new_memory_content_);
+        trimmed_topic = TextUtils::trim(new_memory_topic_);
+        trimmed_content = TextUtils::trim(new_memory_content_);
         if (trimmed_topic.empty()) {
             status_message_.reset();
             error_message_ = "Memory topic is required.";
             return false;
         }
-        if (utf8_codepoint_count(trimmed_topic) > kInstructionsLimits.max_topic_length) {
+        if (TextUtils::utf8_codepoint_count(trimmed_topic) > kInstructionsLimits.max_topic_length) {
             status_message_.reset();
             error_message_ = "Memory topic must be " +
                              std::to_string(kInstructionsLimits.max_topic_length) +
@@ -463,7 +457,7 @@ bool InstructionsController::create_memory(const std::string& project_id) {
             error_message_ = "Memory content is required.";
             return false;
         }
-        if (utf8_codepoint_count(trimmed_content) > kInstructionsLimits.max_memory_length) {
+        if (TextUtils::utf8_codepoint_count(trimmed_content) > kInstructionsLimits.max_memory_length) {
             status_message_.reset();
             error_message_ = "Memory content must be " +
                              std::to_string(kInstructionsLimits.max_memory_length) +

@@ -12,8 +12,6 @@ namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
 std::string resolve_error_message(
     const std::optional<ApiError>& api_error, const char* fallback_message) {
     if (api_error.has_value() && !api_error->message.empty()) {
@@ -204,7 +202,7 @@ void DocumentController::refresh_documents(const std::string& project_id) {
 
 bool DocumentController::upload_document(
     const std::string& project_id, const std::string& file_path) {
-    const std::string trimmed_path = trim_whitespace(file_path);
+    const std::string trimmed_path = TextUtils::trim(file_path);
     if (project_id.empty() || trimmed_path.empty()) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -419,7 +417,7 @@ void DocumentController::load_document_pages(
 
 void DocumentController::search_selected_document(
     const std::string& project_id, const std::string& query) {
-    const std::string trimmed_query = trim_whitespace(query);
+    const std::string trimmed_query = TextUtils::trim(query);
 
     std::shared_ptr<IApiClient> client;
     std::int64_t target_document_id = 0;

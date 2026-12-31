@@ -13,10 +13,6 @@ namespace {
 
 bool is_ascii_space(char character) { return TextUtils::is_ascii_whitespace(character); }
 
-std::string_view trim_whitespace(std::string_view text) { return TextUtils::trim_view(text); }
-
-std::string to_lower_ascii(std::string_view text) { return TextUtils::to_lower_ascii(text); }
-
 template <typename Predicate>
 std::string collapse_runs(std::string_view text, Predicate&& matches_separator) {
     std::string collapsed_text;
@@ -68,7 +64,7 @@ std::optional<std::string> read_non_blank_string(
     const nlohmann::json& json_object,
     const char* field_name) {
     auto field_text = read_any_string(json_object, field_name);
-    if (!field_text || trim_whitespace(*field_text).empty()) {
+    if (!field_text || TextUtils::trim_view(*field_text).empty()) {
         return std::nullopt;
     }
     return field_text;
@@ -159,7 +155,7 @@ std::vector<std::string> read_non_blank_string_list(const nlohmann::json* field_
     for (const auto& element : *field_value) {
         if (element.is_string()) {
             auto text = element.get<std::string>();
-            if (!trim_whitespace(text).empty()) {
+            if (!TextUtils::trim_view(text).empty()) {
                 strings.push_back(std::move(text));
             }
         }
@@ -293,14 +289,14 @@ DocumentIndexStatus normalize_index_status(const nlohmann::json* status_json) {
 }  // namespace
 
 std::string normalize_provider_id(std::string_view raw_provider_id) {
-    const auto lowered = to_lower_ascii(trim_whitespace(raw_provider_id));
+    const auto lowered = TextUtils::to_lower_ascii(TextUtils::trim_view(raw_provider_id));
     return collapse_runs(lowered, [](char character) {
         return is_ascii_space(character) || character == '-';
     });
 }
 
 std::string normalize_auth_method(std::string_view raw_auth_method) {
-    const auto lowered = to_lower_ascii(trim_whitespace(raw_auth_method));
+    const auto lowered = TextUtils::to_lower_ascii(TextUtils::trim_view(raw_auth_method));
     const auto normalized = collapse_runs(lowered, [](char character) {
         return is_ascii_space(character) || character == '.' || character == '-';
     });
@@ -774,7 +770,7 @@ std::vector<ProviderModel> normalize_models(const nlohmann::json& models_json) {
             continue;
         }
         auto normalized_model = normalize_model(model_json, fallback_provider);
-        if (!trim_whitespace(normalized_model.id).empty()) {
+        if (!TextUtils::trim_view(normalized_model.id).empty()) {
             models.push_back(std::move(normalized_model));
         }
     }

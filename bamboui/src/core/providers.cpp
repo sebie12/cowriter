@@ -10,10 +10,6 @@ namespace cowriter::providers {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
-
-std::string to_lower_ascii(std::string_view text) { return TextUtils::to_lower_ascii(text); }
-
 bool is_valid_scheme_character(unsigned char character) {
     return std::isalnum(character) || character == '+' || character == '-' || character == '.';
 }
@@ -72,7 +68,7 @@ bool is_valid_port(std::string_view port_digits) {
 }  // namespace
 
 std::string provider_display_name(const std::string& provider_id) {
-    const std::string normalized_provider_id = to_lower_ascii(trim_whitespace(provider_id));
+    const std::string normalized_provider_id = TextUtils::to_lower_ascii(TextUtils::trim(provider_id));
     if (normalized_provider_id == "openai") {
         return "OpenAI";
     }
@@ -89,14 +85,14 @@ std::string provider_display_name(const std::string& provider_id) {
 std::optional<std::string> validate_ollama_url(const std::string& raw_url) {
     static constexpr const char* kInvalidServerUrlMessage = "Enter a valid server URL.";
 
-    const std::string trimmed_url = trim_whitespace(raw_url);
+    const std::string trimmed_url = TextUtils::trim(raw_url);
     const auto scheme_separator_index = trimmed_url.find("://");
     if (scheme_separator_index == std::string::npos) {
         return kInvalidServerUrlMessage;
     }
 
     const std::string_view raw_scheme(trimmed_url.data(), scheme_separator_index);
-    const std::string lowercase_scheme = to_lower_ascii(raw_scheme);
+    const std::string lowercase_scheme = TextUtils::to_lower_ascii(raw_scheme);
     if (lowercase_scheme != "http" && lowercase_scheme != "https") {
         if (raw_scheme.empty()) {
             return kInvalidServerUrlMessage;
@@ -152,7 +148,7 @@ std::optional<std::string> validate_ollama_url(const std::string& raw_url) {
         }
     }
 
-    const std::string lowercase_host = to_lower_ascii(host);
+    const std::string lowercase_host = TextUtils::to_lower_ascii(host);
     if (lowercase_host != "localhost" && lowercase_host != "[::1]" &&
         !is_ipv4_loopback(lowercase_host)) {
         return "Use an Ollama server running on this computer.";
@@ -166,7 +162,7 @@ std::optional<std::string> validate_ollama_url(const std::string& raw_url) {
 }
 
 std::string normalize_ollama_url(const std::string& raw_url) {
-    std::string normalized_url = trim_whitespace(raw_url);
+    std::string normalized_url = TextUtils::trim(raw_url);
     if (normalized_url.empty()) {
         return kDefaultOllamaUrl;
     }
@@ -177,7 +173,7 @@ std::string normalize_ollama_url(const std::string& raw_url) {
 
     const auto scheme_separator_index = normalized_url.find("://");
     const std::string lowercase_scheme =
-        to_lower_ascii(std::string_view(normalized_url.data(), scheme_separator_index));
+        TextUtils::to_lower_ascii(std::string_view(normalized_url.data(), scheme_separator_index));
     std::string after_scheme = normalized_url.substr(scheme_separator_index + 3);
 
     const auto path_or_query_index = after_scheme.find_first_of("/?#");
@@ -192,15 +188,15 @@ std::string normalize_ollama_url(const std::string& raw_url) {
         if (const auto closing_bracket_index = authority.find(']', 1);
             closing_bracket_index != std::string::npos) {
             authority =
-                to_lower_ascii(std::string_view(authority.data(), closing_bracket_index + 1)) +
+                TextUtils::to_lower_ascii(std::string_view(authority.data(), closing_bracket_index + 1)) +
                 authority.substr(closing_bracket_index + 1);
         }
     } else if (const auto port_separator_index = authority.rfind(':');
                port_separator_index != std::string::npos) {
-        authority = to_lower_ascii(std::string_view(authority.data(), port_separator_index)) +
+        authority = TextUtils::to_lower_ascii(std::string_view(authority.data(), port_separator_index)) +
                     authority.substr(port_separator_index);
     } else {
-        authority = to_lower_ascii(authority);
+        authority = TextUtils::to_lower_ascii(authority);
     }
 
     while (!path_or_query.empty() && path_or_query.back() == '/') {
@@ -224,7 +220,7 @@ std::vector<ProviderModel> filter_chat_models(const std::vector<ProviderModel>& 
 std::string display_model_name(const ProviderModel& model) {
     std::string model_name;
     if (model.name.has_value()) {
-        model_name = trim_whitespace(*model.name);
+        model_name = TextUtils::trim(*model.name);
     }
     if (model_name.empty()) {
         model_name = model.id;
@@ -246,7 +242,7 @@ std::string display_model_name(const ProviderModel& model) {
 std::string format_model_label(const ProviderModel& model) {
     const std::string display_name = display_model_name(model);
     if (model.parameter_size.has_value()) {
-        const std::string trimmed_parameter_size = trim_whitespace(*model.parameter_size);
+        const std::string trimmed_parameter_size = TextUtils::trim(*model.parameter_size);
         if (!trimmed_parameter_size.empty()) {
             return display_name + " (" + trimmed_parameter_size + ")";
         }

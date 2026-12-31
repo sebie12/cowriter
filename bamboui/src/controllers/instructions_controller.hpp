@@ -81,7 +81,6 @@ struct WritingOptionCatalog {
 inline constexpr WritingOptionCatalog kWritingOptionCatalog{};
 
 ProjectSettings default_project_settings();
-std::size_t utf8_codepoint_count(std::string_view text);
 std::string_view prompt_tool_phrase(std::string_view tool_name);
 
 struct InstructionsDraft {
