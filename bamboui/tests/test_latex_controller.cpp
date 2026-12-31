@@ -550,3 +550,175 @@ TEST_CASE("LatexController incrementally updates sections and line token cache w
         REQUIRE(controller.snapshot().sections[0].title == "Renamed Part Second Part");
     }
 }
+
+TEST_CASE("LatexController loads hierarchical file tree and supports ranked quick-open search",
+          "[latex][tree][quick-open]") {
+    TemporaryWorkspaceDir workspace;
+    workspace.write_file("Zebra.tex", "\\section{Zebra}\n");
+    workspace.write_file("alpha.tex", "\\section{Alpha}\n");
+    workspace.write_file("chapters/intro.tex", "\\section{Intro}\n");
+    workspace.write_file("chapters/methods.tex", "\\section{Methods}\n");
+    workspace.write_file("refs/library.bib", "@article{demo2025, title = {Demo}}\n");
+
+    LatexController controller;
+    REQUIRE(controller.load_project_folder(workspace.path()));
+
+    const auto loaded_snapshot = controller.snapshot();
+    REQUIRE(loaded_snapshot.file_tree.size() == 4);
+    // Directories come first, sorted case-insensitively.
+    REQUIRE(loaded_snapshot.file_tree[0].kind == cowriter::project_fs::EntryKind::Directory);
+    REQUIRE(loaded_snapshot.file_tree[0].name == "chapters");
+    REQUIRE(loaded_snapshot.file_tree[0].children.size() == 2);
+    REQUIRE(loaded_snapshot.file_tree[0].children[0].name == "intro.tex");
+    REQUIRE(loaded_snapshot.file_tree[0].children[1].name == "methods.tex");
+
+    REQUIRE(loaded_snapshot.file_tree[1].kind == cowriter::project_fs::EntryKind::Directory);
+    REQUIRE(loaded_snapshot.file_tree[1].name == "refs");
+    REQUIRE(loaded_snapshot.file_tree[1].children.size() == 1);
+    REQUIRE(loaded_snapshot.file_tree[1].children[0].name == "library.bib");
+
+    REQUIRE(loaded_snapshot.file_tree[2].kind == cowriter::project_fs::EntryKind::File);
+    REQUIRE(loaded_snapshot.file_tree[2].name == "alpha.tex");
+    REQUIRE(loaded_snapshot.file_tree[3].kind == cowriter::project_fs::EntryKind::File);
+    REQUIRE(loaded_snapshot.file_tree[3].name == "Zebra.tex");
+
+    SECTION("search_files ranks exact, prefix, and fuzzy matches") {
+        const auto exact_matches = controller.search_files("alpha.tex");
+        REQUIRE(!exact_matches.empty());
+        REQUIRE(exact_matches[0].relative_path == "alpha.tex");
+
+        const auto bib_matches = controller.search_files("lib");
+        REQUIRE(!bib_matches.empty());
+        REQUIRE(bib_matches[0].relative_path == "refs/library.bib");
+
+        const auto fuzzy_matches = controller.search_files("chmtd");
+        REQUIRE(!fuzzy_matches.empty());
+        REQUIRE(fuzzy_matches[0].relative_path == "chapters/methods.tex");
+
+        REQUIRE(controller.search_files("nonexistent_file_xyz").empty());
+    }
+}
+
+TEST_CASE("LatexController supports save, create, rename, and delete via project_fs",
+          "[latex][crud][save]") {
+    TemporaryWorkspaceDir workspace;
+    workspace.write_file(
+        "main.tex",
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\section{Start}\n"
+        "\\end{document}\n");
+    workspace.write_file(
+        "refs.bib",
+        "@article{initial2024,\n"
+        "  title = {Initial Paper},\n"
+        "  year = {2024}\n"
+        "}\n");
+
+    LatexController controller;
+    REQUIRE(controller.load_project_folder(workspace.path()));
+    REQUIRE(!controller.is_dirty());
+    REQUIRE(!controller.snapshot().is_dirty);
+
+    SECTION("Editing marks dirty and save_active_file persists changes to disk") {
+        const std::string original_source = controller.snapshot().source_text;
+        const std::string updated_source = original_source + "% saved note\n";
+        controller.set_source_text(updated_source);
+        REQUIRE(controller.is_dirty());
+        REQUIRE(controller.snapshot().is_dirty);
+
+        // Reverting back to saved text clears dirty flag without disk write.
+        controller.set_source_text(original_source);
+        REQUIRE(!controller.is_dirty());
+
+        controller.set_source_text(updated_source);
+        REQUIRE(controller.is_dirty());
+        REQUIRE(controller.save_active_file());
+        REQUIRE(!controller.is_dirty());
+        REQUIRE(!controller.snapshot().error_message.has_value());
+
+        std::ifstream disk_stream(workspace.path() / "main.tex", std::ios::binary);
+        const std::string disk_contents(
+            (std::istreambuf_iterator<char>(disk_stream)),
+            std::istreambuf_iterator<char>());
+        REQUIRE(disk_contents == updated_source);
+    }
+
+    SECTION("Saving a bibliography file refreshes parsed bibliography entries") {
+        REQUIRE(controller.open_tex_file("refs.bib"));
+        REQUIRE(controller.snapshot().bibliography.size() == 1);
+        controller.set_source_text(
+            "@article{updated2025,\n"
+            "  title = {Updated Paper},\n"
+            "  year = {2025}\n"
+            "}\n");
+        REQUIRE(controller.save_active_file());
+        const auto after_bib_save = controller.snapshot();
+        REQUIRE(after_bib_save.bibliography.size() == 1);
+        REQUIRE(after_bib_save.bibliography[0].cite_key == "updated2025");
+    }
+
+    SECTION("create_file creates nested files, selects active file, updates index, and rejects invalid paths") {
+        REQUIRE(controller.create_file("chapters/appendix.tex"));
+        const auto after_create = controller.snapshot();
+        REQUIRE(after_create.active_tex_file == "chapters/appendix.tex");
+        REQUIRE(!after_create.is_dirty);
+        REQUIRE(!after_create.error_message.has_value());
+        REQUIRE(std::filesystem::exists(workspace.path() / "chapters/appendix.tex"));
+        REQUIRE(controller.search_files("appendix").size() == 1);
+        REQUIRE(controller.search_files("appendix")[0].relative_path == "chapters/appendix.tex");
+
+        // Duplicate creation fails cleanly.
+        REQUIRE(!controller.create_file("chapters/appendix.tex"));
+        REQUIRE(controller.snapshot().error_message.has_value());
+
+        // Path traversal fails cleanly.
+        REQUIRE(!controller.create_file("../escape.tex"));
+        REQUIRE(controller.snapshot().error_message.has_value());
+    }
+
+    SECTION("rename_entry updates disk, active path, file lists, and quick-open index") {
+        REQUIRE(controller.rename_entry("main.tex", "paper.tex"));
+        const auto after_rename = controller.snapshot();
+        REQUIRE(after_rename.active_tex_file == "paper.tex");
+        REQUIRE(!after_rename.error_message.has_value());
+        REQUIRE(!std::filesystem::exists(workspace.path() / "main.tex"));
+        REQUIRE(std::filesystem::exists(workspace.path() / "paper.tex"));
+        REQUIRE(controller.search_files("main.tex").empty());
+        REQUIRE(!controller.search_files("paper.tex").empty());
+        REQUIRE(controller.search_files("paper.tex")[0].relative_path == "paper.tex");
+        REQUIRE(after_rename.tex_files == std::vector<std::string>{"paper.tex"});
+
+        // Renaming across .tex -> .bib reclassifies cleanly.
+        REQUIRE(controller.rename_entry("paper.tex", "extra.bib"));
+        const auto after_reclassify = controller.snapshot();
+        REQUIRE(after_reclassify.tex_files.empty());
+        REQUIRE(std::find(
+                    after_reclassify.bib_files.begin(),
+                    after_reclassify.bib_files.end(),
+                    "extra.bib") != after_reclassify.bib_files.end());
+
+        // Invalid rename fails cleanly.
+        REQUIRE(!controller.rename_entry("extra.bib", "../outside.bib"));
+        REQUIRE(controller.snapshot().error_message.has_value());
+    }
+
+    SECTION("delete_entry removes files and directories, clears active file, and updates index") {
+        REQUIRE(controller.delete_entry("main.tex"));
+        const auto after_delete_active = controller.snapshot();
+        REQUIRE(!after_delete_active.active_tex_file.has_value());
+        REQUIRE(after_delete_active.source_text.empty());
+        REQUIRE(!after_delete_active.is_dirty);
+        REQUIRE(!std::filesystem::exists(workspace.path() / "main.tex"));
+        REQUIRE(controller.search_files("main.tex").empty());
+        REQUIRE(after_delete_active.tex_files.empty());
+
+        REQUIRE(controller.delete_entry("refs.bib"));
+        const auto after_delete_bib = controller.snapshot();
+        REQUIRE(after_delete_bib.bib_files.empty());
+        REQUIRE(after_delete_bib.bibliography.empty());
+
+        REQUIRE(!controller.delete_entry("../outside.tex"));
+        REQUIRE(controller.snapshot().error_message.has_value());
+    }
+}

@@ -39,6 +39,14 @@ private:
         const LatexWorkspaceSnapshot& workspace_snapshot,
         const Palette& palette) const;
 
+    bamboo::Element render_tree_nodes(
+        bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
+        const std::vector<project_fs::FileTreeNode>& nodes,
+        const std::optional<std::string>& active_file_path,
+        std::size_t depth,
+        const Palette& palette) const;
+
     bamboo::Element render_editor_pane(
         bamboo::Ui& ui,
         const std::shared_ptr<LatexController>& latex_controller,

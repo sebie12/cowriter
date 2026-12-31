@@ -1057,6 +1057,63 @@ std::size_t count_path_slashes(std::string_view relative_path) {
     return static_cast<std::size_t>(std::count(relative_path.begin(), relative_path.end(), '/'));
 }
 
+std::string normalize_relative_slash_path(std::string_view relative_path) {
+    std::string normalized(TextUtils::trim_view(relative_path));
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    while (normalized.starts_with("./")) {
+        normalized.erase(0, 2);
+    }
+    return normalized;
+}
+
+bool matches_path_or_descendant(std::string_view candidate_path, std::string_view target_path) {
+    if (candidate_path == target_path) {
+        return true;
+    }
+    return candidate_path.size() > target_path.size() &&
+           candidate_path.starts_with(target_path) &&
+           candidate_path[target_path.size()] == '/';
+}
+
+void insert_sorted_unique_path(std::vector<std::string>& relative_paths, const std::string& path) {
+    if (std::find(relative_paths.begin(), relative_paths.end(), path) != relative_paths.end()) {
+        return;
+    }
+    relative_paths.push_back(path);
+    sort_relative_paths(relative_paths);
+}
+
+void remove_matching_paths(std::vector<std::string>& relative_paths, std::string_view target_path) {
+    relative_paths.erase(
+        std::remove_if(
+            relative_paths.begin(),
+            relative_paths.end(),
+            [target_path](const std::string& entry_path) {
+                return matches_path_or_descendant(entry_path, target_path);
+            }),
+        relative_paths.end());
+}
+
+bool rename_matching_paths(
+    std::vector<std::string>& relative_paths,
+    std::string_view old_path,
+    std::string_view new_path) {
+    bool changed = false;
+    for (std::string& entry_path : relative_paths) {
+        if (entry_path == old_path) {
+            entry_path = std::string(new_path);
+            changed = true;
+        } else if (matches_path_or_descendant(entry_path, old_path)) {
+            entry_path = std::string(new_path) + entry_path.substr(old_path.size());
+            changed = true;
+        }
+    }
+    if (changed) {
+        sort_relative_paths(relative_paths);
+    }
+    return changed;
+}
+
 }  // namespace
 
 std::vector<LatexSectionEntry> LatexController::parse_sections(std::string_view latex_source) {
@@ -1282,6 +1339,8 @@ std::vector<LatexSyntaxToken> LatexController::tokenize_line(std::string_view li
 
 void LatexController::hydrate_source_locked(std::string loaded_source) {
     source_text_ = std::move(loaded_source);
+    saved_source_text_ = source_text_;
+    is_dirty_ = false;
     ++source_revision_;
 
     line_cache_.clear();
@@ -1310,6 +1369,36 @@ void LatexController::hydrate_source_locked(std::string loaded_source) {
     }
 
     reparse_sections_locked();
+}
+
+void LatexController::refresh_tree_locked() {
+    if (!root_folder_.has_value()) {
+        file_tree_.clear();
+        return;
+    }
+    const auto tree_result = project_fs::list_project_tree(root_folder_->string());
+    if (tree_result.ok()) {
+        file_tree_ = std::move(*tree_result.value);
+    }
+}
+
+void LatexController::refresh_bibliography_locked() {
+    bibliography_.clear();
+    if (!root_folder_.has_value()) {
+        return;
+    }
+    for (const std::string& bib_relative_path : bib_files_) {
+        const std::filesystem::path bib_full_path = *root_folder_ / bib_relative_path;
+        std::string bib_content;
+        std::string read_error;
+        if (read_utf8_text_file(bib_full_path, bib_content, read_error)) {
+            auto parsed_entries = parse_bibtex(bib_content);
+            bibliography_.insert(
+                bibliography_.end(),
+                std::make_move_iterator(parsed_entries.begin()),
+                std::make_move_iterator(parsed_entries.end()));
+        }
+    }
 }
 
 void LatexController::reparse_sections_locked() {
@@ -1430,7 +1519,10 @@ void LatexController::apply_source_update_locked(std::string updated_source) {
     }
 
     if (source_text_.empty() || updated_source.empty()) {
+        const std::string previous_saved = saved_source_text_;
         hydrate_source_locked(std::move(updated_source));
+        saved_source_text_ = previous_saved;
+        is_dirty_ = (source_text_ != saved_source_text_);
         return;
     }
 
@@ -1487,6 +1579,7 @@ void LatexController::apply_source_update_locked(std::string updated_source) {
         !text_lines_may_affect_sections(new_lines_span);
 
     source_text_ = std::move(updated_source);
+    is_dirty_ = (source_text_ != saved_source_text_);
     ++source_revision_;
     patch_line_cache_locked(old_line_start, old_line_end, new_line_start, new_line_end, byte_delta);
 
@@ -1525,6 +1618,8 @@ bool LatexController::load_project_folder(const std::filesystem::path& folder_pa
     if (error_code || !std::filesystem::is_directory(canonical_root, error_code) || error_code) {
         std::lock_guard<std::mutex> lock(mutex_);
         root_folder_.reset();
+        file_tree_.clear();
+        file_index_.clear();
         tex_files_.clear();
         bib_files_.clear();
         active_tex_file_.reset();
@@ -1533,6 +1628,14 @@ bool LatexController::load_project_folder(const std::filesystem::path& folder_pa
         error_message_ = "Could not open LaTeX project folder: " + folder_path.string();
         return false;
     }
+
+    std::vector<project_fs::FileTreeNode> loaded_file_tree;
+    const auto tree_result = project_fs::list_project_tree(canonical_root.string());
+    if (tree_result.ok()) {
+        loaded_file_tree = std::move(*tree_result.value);
+    }
+    project_fs::ProjectFileIndex loaded_file_index =
+        project_fs::ProjectFileIndex::from_tree(loaded_file_tree);
 
     std::vector<std::string> discovered_tex_files;
     std::vector<std::string> discovered_bib_files;
@@ -1608,6 +1711,8 @@ bool LatexController::load_project_folder(const std::filesystem::path& folder_pa
 
     std::lock_guard<std::mutex> lock(mutex_);
     root_folder_ = canonical_root;
+    file_tree_ = std::move(loaded_file_tree);
+    file_index_ = std::move(loaded_file_index);
     tex_files_ = std::move(discovered_tex_files);
     bib_files_ = std::move(discovered_bib_files);
     active_tex_file_ = std::move(selected_main_tex);
@@ -1676,6 +1781,202 @@ bool LatexController::open_tex_file(const std::string& relative_path) {
     return true;
 }
 
+bool LatexController::save_active_file() {
+    std::optional<std::filesystem::path> current_root;
+    std::optional<std::string> current_file;
+    std::string content_to_save;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current_root = root_folder_;
+        current_file = active_tex_file_;
+        content_to_save = source_text_;
+    }
+
+    if (!current_root.has_value()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "No LaTeX project folder is loaded.";
+        return false;
+    }
+    if (!current_file.has_value() || current_file->empty()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "No active file to save.";
+        return false;
+    }
+
+    const project_fs::FsStatus write_status =
+        project_fs::write_project_file(current_root->string(), *current_file, content_to_save);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!write_status.ok()) {
+        error_message_ = write_status.error;
+        return false;
+    }
+
+    saved_source_text_ = content_to_save;
+    is_dirty_ = (source_text_ != saved_source_text_);
+    if (has_extension_case_insensitive(std::filesystem::path(*current_file), ".bib")) {
+        refresh_bibliography_locked();
+    }
+    error_message_.reset();
+    return true;
+}
+
+bool LatexController::create_file(const std::string& relative_path) {
+    const std::string normalized_path = normalize_relative_slash_path(relative_path);
+    std::optional<std::filesystem::path> current_root;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current_root = root_folder_;
+    }
+    if (!current_root.has_value()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "No LaTeX project folder is loaded.";
+        return false;
+    }
+
+    const project_fs::FsStatus create_status =
+        project_fs::create_project_file(current_root->string(), normalized_path);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!create_status.ok()) {
+        error_message_ = create_status.error;
+        return false;
+    }
+
+    file_index_.upsert(normalized_path);
+    refresh_tree_locked();
+
+    const std::filesystem::path created_fs_path(normalized_path);
+    if (has_extension_case_insensitive(created_fs_path, ".tex")) {
+        insert_sorted_unique_path(tex_files_, normalized_path);
+    } else if (has_extension_case_insensitive(created_fs_path, ".bib")) {
+        insert_sorted_unique_path(bib_files_, normalized_path);
+    }
+
+    if (project_fs::is_text_editable(normalized_path)) {
+        active_tex_file_ = normalized_path;
+        hydrate_source_locked("");
+    }
+    error_message_.reset();
+    return true;
+}
+
+bool LatexController::rename_entry(
+    const std::string& old_relative_path, const std::string& new_relative_path) {
+    const std::string normalized_old = normalize_relative_slash_path(old_relative_path);
+    const std::string normalized_new = normalize_relative_slash_path(new_relative_path);
+    std::optional<std::filesystem::path> current_root;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current_root = root_folder_;
+    }
+    if (!current_root.has_value()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "No LaTeX project folder is loaded.";
+        return false;
+    }
+
+    const project_fs::FsStatus rename_status = project_fs::rename_project_entry(
+        current_root->string(), normalized_old, normalized_new);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!rename_status.ok()) {
+        error_message_ = rename_status.error;
+        return false;
+    }
+
+    file_index_.rename(normalized_old, normalized_new);
+    refresh_tree_locked();
+
+    const bool tex_changed = rename_matching_paths(tex_files_, normalized_old, normalized_new);
+    const bool bib_changed = rename_matching_paths(bib_files_, normalized_old, normalized_new);
+
+    if (active_tex_file_.has_value()) {
+        if (*active_tex_file_ == normalized_old) {
+            active_tex_file_ = normalized_new;
+        } else if (matches_path_or_descendant(*active_tex_file_, normalized_old)) {
+            active_tex_file_ =
+                normalized_new + active_tex_file_->substr(normalized_old.size());
+        }
+    }
+
+    // Reclassify if a renamed file changed extension across .tex / .bib / other.
+    const std::filesystem::path renamed_fs_path(normalized_new);
+    const bool new_is_tex = has_extension_case_insensitive(renamed_fs_path, ".tex");
+    const bool new_is_bib = has_extension_case_insensitive(renamed_fs_path, ".bib");
+    bool bibliography_needs_refresh = bib_changed;
+    if (tex_changed && !new_is_tex) {
+        remove_matching_paths(tex_files_, normalized_new);
+        if (new_is_bib) {
+            insert_sorted_unique_path(bib_files_, normalized_new);
+            bibliography_needs_refresh = true;
+        }
+    } else if (bib_changed && !new_is_bib) {
+        remove_matching_paths(bib_files_, normalized_new);
+        bibliography_needs_refresh = true;
+        if (new_is_tex) {
+            insert_sorted_unique_path(tex_files_, normalized_new);
+        }
+    } else if (!tex_changed && !bib_changed) {
+        if (new_is_tex) {
+            insert_sorted_unique_path(tex_files_, normalized_new);
+        } else if (new_is_bib) {
+            insert_sorted_unique_path(bib_files_, normalized_new);
+            bibliography_needs_refresh = true;
+        }
+    }
+    if (bibliography_needs_refresh) {
+        refresh_bibliography_locked();
+    }
+
+    error_message_.reset();
+    return true;
+}
+
+bool LatexController::delete_entry(const std::string& relative_path) {
+    const std::string normalized_path = normalize_relative_slash_path(relative_path);
+    std::optional<std::filesystem::path> current_root;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current_root = root_folder_;
+    }
+    if (!current_root.has_value()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "No LaTeX project folder is loaded.";
+        return false;
+    }
+
+    const project_fs::FsStatus delete_status =
+        project_fs::delete_project_entry(current_root->string(), normalized_path);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!delete_status.ok()) {
+        error_message_ = delete_status.error;
+        return false;
+    }
+
+    file_index_.remove(normalized_path);
+    refresh_tree_locked();
+
+    const std::size_t previous_bib_count = bib_files_.size();
+    remove_matching_paths(tex_files_, normalized_path);
+    remove_matching_paths(bib_files_, normalized_path);
+    if (bib_files_.size() != previous_bib_count) {
+        refresh_bibliography_locked();
+    }
+
+    if (active_tex_file_.has_value() &&
+        matches_path_or_descendant(*active_tex_file_, normalized_path)) {
+        active_tex_file_.reset();
+        hydrate_source_locked("");
+    }
+
+    error_message_.reset();
+    return true;
+}
+
+std::vector<project_fs::QuickOpenEntry> LatexController::search_files(
+    std::string_view query, std::size_t max_results) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return file_index_.search(query, max_results);
+}
+
 void LatexController::set_source_text(std::string updated_source) {
     std::lock_guard<std::mutex> lock(mutex_);
     apply_source_update_locked(std::move(updated_source));
@@ -1731,6 +2032,7 @@ bool LatexController::update_line(std::size_t line_number, std::string_view upda
         !single_line_may_affect_sections(updated_line);
 
     source_text_.replace(old_line_start, target_entry.length, updated_line);
+    is_dirty_ = (source_text_ != saved_source_text_);
     ++source_revision_;
 
     line_cache_[line_index].length = updated_line.size();
@@ -1767,6 +2069,11 @@ bool LatexController::update_line(std::size_t line_number, std::string_view upda
 
     reparse_sections_locked();
     return true;
+}
+
+bool LatexController::is_dirty() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return is_dirty_;
 }
 
 std::size_t LatexController::line_count() const {
@@ -1809,10 +2116,12 @@ LatexWorkspaceSnapshot LatexController::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return LatexWorkspaceSnapshot{
         .root_folder = root_folder_,
+        .file_tree = file_tree_,
         .tex_files = tex_files_,
         .bib_files = bib_files_,
         .active_tex_file = active_tex_file_,
         .source_text = source_text_,
+        .is_dirty = is_dirty_,
         .sections = sections_,
         .bibliography = bibliography_,
         .error_message = error_message_,
