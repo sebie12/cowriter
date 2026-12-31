@@ -8,20 +8,30 @@
 #include <bamboo/components/select/SelectApi.hpp>
 
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <spawn.h>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
 #include "core/prefs.hpp"
 #include "core/providers.hpp"
 #include "ui/shell.hpp"
+
+extern char** environ;
 
 namespace cowriter::ui {
 
@@ -91,6 +101,265 @@ struct SelectedModelTarget {
     std::string provider_id;
     std::string model_id;
 };
+
+enum class FolderPickerOutcome {
+    Selected,
+    Cancelled,
+    Unavailable,
+    Failed,
+};
+
+struct FolderPickerResult {
+    FolderPickerOutcome outcome = FolderPickerOutcome::Cancelled;
+    std::string selected_path;
+    std::string hint_message;
+};
+
+struct FolderPickerSnapshot {
+    bool picking = false;
+    std::optional<std::string> hint_message;
+    std::uint64_t selection_revision = 0;
+};
+
+FolderPickerResult run_spawned_directory_picker(
+    const char* program_name,
+    const std::vector<std::string>& arguments) {
+    int output_pipe[2] = {-1, -1};
+    if (pipe(output_pipe) != 0) {
+        return FolderPickerResult{
+            .outcome = FolderPickerOutcome::Failed,
+            .selected_path = {},
+            .hint_message = "Could not open a pipe for the folder picker.",
+        };
+    }
+
+    posix_spawn_file_actions_t file_actions;
+    if (posix_spawn_file_actions_init(&file_actions) != 0) {
+        close(output_pipe[0]);
+        close(output_pipe[1]);
+        return FolderPickerResult{
+            .outcome = FolderPickerOutcome::Failed,
+            .selected_path = {},
+            .hint_message = "Could not initialize the folder picker.",
+        };
+    }
+
+    posix_spawn_file_actions_addclose(&file_actions, output_pipe[0]);
+    posix_spawn_file_actions_adddup2(&file_actions, output_pipe[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&file_actions, output_pipe[1]);
+    posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&file_actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    std::vector<std::vector<char>> argument_buffers;
+    argument_buffers.reserve(arguments.size() + 1);
+    argument_buffers.emplace_back(program_name, program_name + std::strlen(program_name) + 1);
+    for (const auto& argument : arguments) {
+        argument_buffers.emplace_back(argument.begin(), argument.end());
+        argument_buffers.back().push_back('\0');
+    }
+
+    std::vector<char*> argv;
+    argv.reserve(argument_buffers.size() + 1);
+    for (auto& buffer : argument_buffers) {
+        argv.push_back(buffer.data());
+    }
+    argv.push_back(nullptr);
+
+    pid_t child_pid = -1;
+    const int spawn_error = posix_spawnp(
+        &child_pid, program_name, &file_actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&file_actions);
+    close(output_pipe[1]);
+
+    if (spawn_error != 0) {
+        close(output_pipe[0]);
+        if (spawn_error == ENOENT) {
+            return FolderPickerResult{
+                .outcome = FolderPickerOutcome::Unavailable,
+                .selected_path = {},
+                .hint_message = {},
+            };
+        }
+        return FolderPickerResult{
+            .outcome = FolderPickerOutcome::Failed,
+            .selected_path = {},
+            .hint_message = "Could not launch the folder picker. You can type a path above.",
+        };
+    }
+
+    std::string stdout_output;
+    std::array<char, 4096> read_buffer{};
+    for (;;) {
+        const ssize_t bytes_read = read(output_pipe[0], read_buffer.data(), read_buffer.size());
+        if (bytes_read > 0) {
+            stdout_output.append(read_buffer.data(), static_cast<std::size_t>(bytes_read));
+        } else if (bytes_read == 0) {
+            break;
+        } else if (errno != EINTR) {
+            break;
+        }
+    }
+    close(output_pipe[0]);
+
+    int child_status = 0;
+    while (waitpid(child_pid, &child_status, 0) < 0 && errno == EINTR) {
+    }
+
+    if (WIFEXITED(child_status) && WEXITSTATUS(child_status) == 127) {
+        return FolderPickerResult{
+            .outcome = FolderPickerOutcome::Unavailable,
+            .selected_path = {},
+            .hint_message = {},
+        };
+    }
+    if (WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0) {
+        const std::string chosen_path = TextUtils::trim(stdout_output);
+        if (!chosen_path.empty()) {
+            return FolderPickerResult{
+                .outcome = FolderPickerOutcome::Selected,
+                .selected_path = chosen_path,
+                .hint_message = {},
+            };
+        }
+        return FolderPickerResult{
+            .outcome = FolderPickerOutcome::Cancelled,
+            .selected_path = {},
+            .hint_message = {},
+        };
+    }
+    if (WIFEXITED(child_status) && WEXITSTATUS(child_status) == 1) {
+        return FolderPickerResult{
+            .outcome = FolderPickerOutcome::Cancelled,
+            .selected_path = {},
+            .hint_message = {},
+        };
+    }
+    return FolderPickerResult{
+        .outcome = FolderPickerOutcome::Failed,
+        .selected_path = {},
+        .hint_message = "Could not open the folder picker. You can type a path above.",
+    };
+}
+
+FolderPickerResult prompt_native_directory_picker(const std::string& initial_path) {
+    std::string valid_initial_dir;
+    const std::string trimmed_initial = TextUtils::trim(initial_path);
+    if (!trimmed_initial.empty()) {
+        std::error_code filesystem_error;
+        if (std::filesystem::is_directory(trimmed_initial, filesystem_error) &&
+            !filesystem_error) {
+            valid_initial_dir = trimmed_initial;
+        }
+    }
+
+    std::vector<std::string> zenity_args = {
+        "--file-selection",
+        "--directory",
+        "--title=Choose the project folder",
+    };
+    if (!valid_initial_dir.empty()) {
+        std::string filename_arg = "--filename=" + valid_initial_dir;
+        if (filename_arg.back() != '/') {
+            filename_arg.push_back('/');
+        }
+        zenity_args.push_back(std::move(filename_arg));
+    }
+    FolderPickerResult zenity_result = run_spawned_directory_picker("zenity", zenity_args);
+    if (zenity_result.outcome != FolderPickerOutcome::Unavailable) {
+        return zenity_result;
+    }
+
+    const std::vector<std::string> kdialog_args = {
+        "--getexistingdirectory",
+        valid_initial_dir.empty() ? std::string(".") : valid_initial_dir,
+        "--title",
+        "Choose the project folder",
+    };
+    FolderPickerResult kdialog_result = run_spawned_directory_picker("kdialog", kdialog_args);
+    if (kdialog_result.outcome != FolderPickerOutcome::Unavailable) {
+        return kdialog_result;
+    }
+
+    return FolderPickerResult{
+        .outcome = FolderPickerOutcome::Unavailable,
+        .selected_path = {},
+        .hint_message =
+            "No system folder picker found (install zenity or kdialog), or type a folder path above.",
+    };
+}
+
+class NativeFolderPickerState {
+public:
+    FolderPickerSnapshot snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return FolderPickerSnapshot{
+            .picking = picking_,
+            .hint_message = hint_message_,
+            .selection_revision = selection_revision_,
+        };
+    }
+
+    void clear_hint() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        hint_message_.reset();
+    }
+
+    bool begin_pick() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (picking_) {
+            return false;
+        }
+        picking_ = true;
+        hint_message_.reset();
+        return true;
+    }
+
+    void finish_pick(const FolderPickerResult& result) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        picking_ = false;
+        if (result.outcome == FolderPickerOutcome::Selected) {
+            hint_message_.reset();
+            ++selection_revision_;
+        } else if (result.outcome == FolderPickerOutcome::Cancelled) {
+            hint_message_.reset();
+        } else if (!result.hint_message.empty()) {
+            hint_message_ = result.hint_message;
+        }
+    }
+
+private:
+    mutable std::mutex mutex_;
+    bool picking_ = false;
+    std::optional<std::string> hint_message_;
+    std::uint64_t selection_revision_ = 0;
+};
+
+NativeFolderPickerState& folder_picker_state() {
+    static NativeFolderPickerState instance;
+    return instance;
+}
+
+void arm_modal_poll(bamboo::Ui& ui);
+
+void launch_native_folder_picker(
+    bamboo::Ui& ui,
+    const std::shared_ptr<ProjectModalController>& controller,
+    const std::string& initial_path) {
+    if (!controller || !folder_picker_state().begin_pick()) {
+        return;
+    }
+    arm_modal_poll(ui);
+    ui.request_repaint();
+
+    std::thread([controller, initial_path, &ui]() {
+        const FolderPickerResult result = prompt_native_directory_picker(initial_path);
+        if (result.outcome == FolderPickerOutcome::Selected && !result.selected_path.empty()) {
+            controller->set_folder_path(result.selected_path);
+        }
+        folder_picker_state().finish_pick(result);
+        ui.request_repaint();
+    }).detach();
+}
 
 void arm_modal_poll(bamboo::Ui& ui) {
     constexpr const char* kPollArmedKey = "cowriter.project_modal.poll_armed";
@@ -419,8 +688,9 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
         return div();
     }
 
+    const FolderPickerSnapshot picker_state = folder_picker_state().snapshot();
     const bool is_busy = modal_state.suggesting || modal_state.submitting;
-    if (is_busy) {
+    if (is_busy || picker_state.picking) {
         arm_modal_poll(ui);
     }
 
@@ -448,12 +718,15 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     const std::string revision_suffix = std::to_string(modal_state.form_revision);
     const std::string title_field_name =
         "cowriter_project_modal_title_" + std::to_string(modal_state.title_revision);
-    const std::string folder_field_name = "cowriter_project_modal_folder_" + revision_suffix;
+    const std::string folder_field_name =
+        "cowriter_project_modal_folder_" + revision_suffix + "_" +
+        std::to_string(picker_state.selection_revision);
     const std::string brief_field_name = "cowriter_project_modal_brief_" + revision_suffix;
     const std::string instructions_field_name =
         "cowriter_project_modal_instructions_" + revision_suffix;
 
     auto close_modal_if_allowed = [controller, &ui]() {
+        folder_picker_state().clear_hint();
         controller->close();
         ui.request_repaint();
     };
@@ -617,12 +890,42 @@ bamboo::Element ProjectModalView::render(bamboo::Ui& ui) {
     folder_input_props.disabled = is_busy;
 
     Element folder_input = field::build(folder_input_props);
-    folder_input.full_width();
+    folder_input.grow(1.0f).basis(px(0.0f));
     folder_input.on_text_change([controller, &ui](const std::string& updated_folder) {
+        folder_picker_state().clear_hint();
         controller->set_folder_path(updated_folder);
         ui.request_repaint();
     });
-    folder_section.child(folder_input);
+
+    Element browse_button = build_modal_button(
+        picker_state.picking ? "Browsing..." : "Browse...",
+        palette,
+        false,
+        true,
+        is_busy || picker_state.picking,
+        kModalInput.single_line_height,
+        kModalTypography.compact_button_text,
+        14.0f);
+    if (!is_busy && !picker_state.picking) {
+        const std::string initial_folder_path = modal_state.folder_path;
+        browse_button.on_click([&ui, controller, initial_folder_path]() {
+            launch_native_folder_picker(ui, controller, initial_folder_path);
+        });
+    }
+
+    Element folder_input_row = div().flex().items_center().full_width().gap(8.0f);
+    folder_input_row.child(folder_input);
+    folder_input_row.child(browse_button);
+    folder_section.child(folder_input_row);
+
+    if (picker_state.hint_message.has_value() && !picker_state.hint_message->empty()) {
+        folder_section.child(text(*picker_state.hint_message)
+                                 .text_size(kModalTypography.helper_text)
+                                 .leading(1.4f)
+                                 .text_color(to_bamboo_color(palette.text_3))
+                                 .text_wrap(TextWrap::Wrap)
+                                 .text_selectable(false));
+    }
     body_content.child(folder_section);
 
     // 3. Fill with AI card
