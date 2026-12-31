@@ -1,14 +1,490 @@
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "controllers/document_controller.hpp"
 #include "fake_api_client.hpp"
 
+namespace {
+
+cowriter::ProjectDocument make_document(
+    std::int64_t document_id,
+    std::string filename,
+    cowriter::DocumentIndexStatus index_status,
+    std::string created_at,
+    std::optional<std::string> title = std::nullopt,
+    std::vector<std::string> authors = {},
+    std::optional<std::int64_t> year = std::nullopt) {
+    cowriter::ProjectDocument document;
+    document.id = document_id;
+    document.filename = std::move(filename);
+    document.extension = "pdf";
+    document.content_type = "application/pdf";
+    document.size_bytes = 2048;
+    document.created_at = std::move(created_at);
+    document.index_status = index_status;
+    document.title = std::move(title);
+    document.authors = std::move(authors);
+    document.year = year;
+    return document;
+}
+
+}  // namespace
+
 TEST_CASE("DocumentController initializes empty snapshot", "[documents][controller]") {
     auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
     cowriter::DocumentController controller(fake_api);
     const auto view_snapshot = controller.snapshot("project-1");
+
+    REQUIRE(view_snapshot.project_id == "project-1");
     REQUIRE(view_snapshot.documents.empty());
+    REQUIRE(view_snapshot.visible_documents.empty());
+    REQUIRE(!view_snapshot.selected_document_id.has_value());
+    REQUIRE(!view_snapshot.has_embedding_status);
+    REQUIRE(!view_snapshot.has_active_indexing);
     REQUIRE(!controller.has_loaded("project-1"));
+    REQUIRE(!controller.has_active_indexing("project-1"));
+}
+
+TEST_CASE("DocumentController refreshes documents and embedding status per project",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    fake_api->on_list_documents = [](const std::string& project_id) {
+        if (project_id == "project-1") {
+            return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+                make_document(1, "alpha.pdf", cowriter::DocumentIndexStatus::Ready,
+                              "2026-12-01T10:00:00Z", "Alpha Paper", {"Ada Lovelace"}, 2024),
+                make_document(2, "beta.pdf", cowriter::DocumentIndexStatus::Extracting,
+                              "2026-12-02T10:00:00Z", "Beta Study", {"Alan Turing"}, 2025),
+            });
+        }
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+            make_document(9, "gamma.pdf", cowriter::DocumentIndexStatus::Ready,
+                          "2026-12-03T10:00:00Z"),
+        });
+    };
+    fake_api->on_get_document_embedding_status = [](const std::string& project_id) {
+        cowriter::DocumentEmbeddingStatus status;
+        if (project_id == "project-1") {
+            status.state = cowriter::EmbeddingState::Ready;
+            status.model = "nomic-embed-text";
+            status.embedded = 14;
+            status.total = 14;
+        } else {
+            status.state = cowriter::EmbeddingState::Off;
+        }
+        return cowriter::ApiResult<cowriter::DocumentEmbeddingStatus>::success(status);
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+    controller.refresh_documents("project-2");
+
+    REQUIRE(controller.has_loaded("project-1"));
+    REQUIRE(controller.has_loaded("project-2"));
+
+    const auto first_snapshot = controller.snapshot("project-1");
+    REQUIRE(first_snapshot.documents.size() == 2);
+    REQUIRE(first_snapshot.visible_documents.size() == 2);
+    REQUIRE(first_snapshot.has_embedding_status);
+    REQUIRE(first_snapshot.embedding_status.state == cowriter::EmbeddingState::Ready);
+    REQUIRE(first_snapshot.embedding_status.embedded == 14);
+    REQUIRE(first_snapshot.embedding_status.total == 14);
+    REQUIRE(!first_snapshot.loading);
+    REQUIRE(!first_snapshot.error_message.has_value());
+
+    const auto second_snapshot = controller.snapshot("project-2");
+    REQUIRE(second_snapshot.documents.size() == 1);
+    REQUIRE(second_snapshot.documents.front().id == 9);
+    REQUIRE(second_snapshot.embedding_status.state == cowriter::EmbeddingState::Off);
+}
+
+TEST_CASE("DocumentController records and clears refresh errors", "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    bool should_fail = true;
+    fake_api->on_list_documents = [&should_fail](const std::string&) {
+        if (should_fail) {
+            return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::failure(
+                503, "Backend unavailable");
+        }
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+            make_document(4, "recovered.pdf", cowriter::DocumentIndexStatus::Ready,
+                          "2026-12-04T10:00:00Z"),
+        });
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+
+    const auto failed_snapshot = controller.snapshot("project-1");
+    REQUIRE(!controller.has_loaded("project-1"));
+    REQUIRE(failed_snapshot.error_message == "Backend unavailable");
+    REQUIRE(!failed_snapshot.loading);
+
+    should_fail = false;
+    controller.refresh_documents("project-1");
+
+    const auto recovered_snapshot = controller.snapshot("project-1");
+    REQUIRE(controller.has_loaded("project-1"));
+    REQUIRE(!recovered_snapshot.error_message.has_value());
+    REQUIRE(recovered_snapshot.documents.size() == 1);
+}
+
+TEST_CASE("DocumentController filters and sorts visible documents", "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    fake_api->on_list_documents = [](const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+            make_document(1, "zeta.pdf", cowriter::DocumentIndexStatus::Ready,
+                          "2026-12-01T10:00:00Z", "Zeta Notes", {"Grace Hopper"}, 2021),
+            make_document(2, "alpha.pdf", cowriter::DocumentIndexStatus::Failed,
+                          "2026-12-03T10:00:00Z", "Alpha Paper", {"Ada Lovelace"}, 2024),
+            make_document(3, "mid.pdf", cowriter::DocumentIndexStatus::Pending,
+                          "2026-12-02T10:00:00Z", "Middle Survey", {"Alan Turing"}, 2023),
+        });
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+
+    SECTION("NewestFirst is default") {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.visible_documents.size() == 3);
+        REQUIRE(view_snapshot.visible_documents[0].id == 2);
+        REQUIRE(view_snapshot.visible_documents[1].id == 3);
+        REQUIRE(view_snapshot.visible_documents[2].id == 1);
+    }
+
+    SECTION("NameAsc sorts alphabetically by title or filename") {
+        controller.set_sort_order(cowriter::sources::SortOrder::NameAsc);
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.visible_documents[0].id == 2);
+        REQUIRE(view_snapshot.visible_documents[1].id == 3);
+        REQUIRE(view_snapshot.visible_documents[2].id == 1);
+    }
+
+    SECTION("Status surfaces Failed then Pending then Ready") {
+        controller.set_sort_order(cowriter::sources::SortOrder::Status);
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.visible_documents[0].id == 2);
+        REQUIRE(view_snapshot.visible_documents[1].id == 3);
+        REQUIRE(view_snapshot.visible_documents[2].id == 1);
+    }
+
+    SECTION("Filter query narrows visible_documents without mutating documents") {
+        controller.set_filter_query("hopper");
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 3);
+        REQUIRE(view_snapshot.visible_documents.size() == 1);
+        REQUIRE(view_snapshot.visible_documents.front().id == 1);
+    }
+}
+
+TEST_CASE("DocumentController handles upload success, upsert, and failure",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    int upload_calls = 0;
+    fake_api->on_upload_document = [&upload_calls](const std::string& project_id,
+                                                   const std::string& file_path) {
+        ++upload_calls;
+        REQUIRE(project_id == "project-1");
+        if (file_path == "/tmp/bad.pdf") {
+            return cowriter::ApiResult<cowriter::ProjectDocument>::failure(400, "Unsupported file");
+        }
+        const auto status = upload_calls == 1 ? cowriter::DocumentIndexStatus::Pending
+                                              : cowriter::DocumentIndexStatus::Ready;
+        return cowriter::ApiResult<cowriter::ProjectDocument>::success(
+            make_document(10, "paper.pdf", status, "2026-12-10T10:00:00Z", "Great Paper"));
+    };
+
+    cowriter::DocumentController controller(fake_api);
+
+    REQUIRE(controller.upload_document("project-1", "/tmp/paper.pdf"));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 1);
+        REQUIRE(view_snapshot.documents.front().id == 10);
+        REQUIRE(view_snapshot.documents.front().index_status ==
+                cowriter::DocumentIndexStatus::Pending);
+        REQUIRE(view_snapshot.status_message.has_value());
+        REQUIRE(!view_snapshot.error_message.has_value());
+    }
+
+    // Uploading same ID updates existing record in place without duplicates.
+    REQUIRE(controller.upload_document("project-1", "/tmp/paper.pdf"));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 1);
+        REQUIRE(view_snapshot.documents.front().index_status ==
+                cowriter::DocumentIndexStatus::Ready);
+    }
+
+    // Upload failure sets error_message and leaves document list intact.
+    REQUIRE(!controller.upload_document("project-1", "/tmp/bad.pdf"));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 1);
+        REQUIRE(!view_snapshot.status_message.has_value());
+        REQUIRE(view_snapshot.error_message == "Unsupported file");
+    }
+
+    // Blank file path fails gracefully without invoking the API.
+    const int calls_before_blank = upload_calls;
+    REQUIRE(!controller.upload_document("project-1", "   "));
+    REQUIRE(upload_calls == calls_before_blank);
+}
+
+TEST_CASE("DocumentController deletes documents and clears selection when selected",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    fake_api->on_list_documents = [](const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+            make_document(1, "first.pdf", cowriter::DocumentIndexStatus::Ready,
+                          "2026-12-01T10:00:00Z"),
+            make_document(2, "second.pdf", cowriter::DocumentIndexStatus::Ready,
+                          "2026-12-02T10:00:00Z"),
+        });
+    };
+    fake_api->on_list_document_pages = [](const std::string&, std::int64_t) {
+        return cowriter::ApiResult<std::vector<cowriter::DocumentPage>>::success({
+            cowriter::DocumentPage{1, "First page text"},
+        });
+    };
+    fake_api->on_search_document = [](const std::string&, std::int64_t, const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::DocumentSearchHit>>::success({
+            cowriter::DocumentSearchHit{"passage", "1", 1, "Matched snippet", 0},
+        });
+    };
+    fake_api->on_delete_document = [](const std::string&, std::int64_t document_id) {
+        if (document_id == 99) {
+            return cowriter::EmptyResult::failure(404, "Document not found");
+        }
+        return cowriter::EmptyResult::success();
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+    controller.select_document("project-1", 1);
+    controller.load_document_pages("project-1", 1);
+    controller.search_selected_document("project-1", "snippet");
+
+    // Deleting a non-selected document keeps current selection intact.
+    REQUIRE(controller.delete_document("project-1", 2));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 1);
+        REQUIRE(view_snapshot.selected_document_id == 1);
+        REQUIRE(view_snapshot.selected_pages.size() == 1);
+        REQUIRE(view_snapshot.search_hits.size() == 1);
+    }
+
+    // Deleting the selected document removes it and clears selection + preview data.
+    REQUIRE(controller.delete_document("project-1", 1));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.empty());
+        REQUIRE(!view_snapshot.selected_document_id.has_value());
+        REQUIRE(view_snapshot.selected_pages.empty());
+        REQUIRE(view_snapshot.search_hits.empty());
+        REQUIRE(view_snapshot.status_message.has_value());
+    }
+
+    // Failed deletion sets error_message and returns false.
+    REQUIRE(!controller.delete_document("project-1", 99));
+    REQUIRE(controller.snapshot("project-1").error_message == "Document not found");
+}
+
+TEST_CASE("DocumentController reindexes documents and refreshes matching record",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    fake_api->on_list_documents = [](const std::string&) {
+        auto failed_document = make_document(
+            7, "broken.pdf", cowriter::DocumentIndexStatus::Failed, "2026-12-05T10:00:00Z");
+        failed_document.index_error = "Corrupted font table";
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success(
+            {failed_document});
+    };
+    fake_api->on_reindex_document = [](const std::string&, std::int64_t document_id) {
+        if (document_id == 7) {
+            return cowriter::ApiResult<cowriter::ProjectDocument>::success(
+                make_document(7, "broken.pdf", cowriter::DocumentIndexStatus::Pending,
+                              "2026-12-05T10:00:00Z"));
+        }
+        return cowriter::ApiResult<cowriter::ProjectDocument>::failure(500, "Queue full");
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+    REQUIRE(!controller.has_active_indexing("project-1"));
+
+    REQUIRE(controller.reindex_document("project-1", 7));
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.documents.size() == 1);
+        REQUIRE(view_snapshot.documents.front().index_status ==
+                cowriter::DocumentIndexStatus::Pending);
+        REQUIRE(!view_snapshot.documents.front().index_error.has_value());
+        REQUIRE(view_snapshot.status_message.has_value());
+        REQUIRE(controller.has_active_indexing("project-1"));
+    }
+
+    REQUIRE(!controller.reindex_document("project-1", 8));
+    REQUIRE(controller.snapshot("project-1").error_message == "Queue full");
+}
+
+TEST_CASE("DocumentController loads pages and searches selected document",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    int search_calls = 0;
+    fake_api->on_list_document_pages = [](const std::string&, std::int64_t document_id) {
+        if (document_id == 5) {
+            return cowriter::ApiResult<std::vector<cowriter::DocumentPage>>::success({
+                cowriter::DocumentPage{1, "Introduction to methodology"},
+                cowriter::DocumentPage{2, "Experimental results and tables"},
+            });
+        }
+        return cowriter::ApiResult<std::vector<cowriter::DocumentPage>>::failure(
+            500, "Pages unavailable");
+    };
+    fake_api->on_search_document = [&search_calls](const std::string& project_id,
+                                                   std::int64_t document_id,
+                                                   const std::string& query) {
+        ++search_calls;
+        REQUIRE(project_id == "project-1");
+        REQUIRE(document_id == 5);
+        if (query == "boom") {
+            return cowriter::ApiResult<std::vector<cowriter::DocumentSearchHit>>::failure(
+                502, "Search service error");
+        }
+        return cowriter::ApiResult<std::vector<cowriter::DocumentSearchHit>>::success({
+            cowriter::DocumentSearchHit{"paragraph", "2", 2, "Experimental results", 12},
+        });
+    };
+
+    cowriter::DocumentController controller(fake_api);
+
+    // Search without a selected document does not invoke API.
+    controller.search_selected_document("project-1", "methodology");
+    REQUIRE(search_calls == 0);
+
+    controller.select_document("project-1", 5);
+    controller.load_document_pages("project-1", 5);
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.selected_pages.size() == 2);
+        REQUIRE(view_snapshot.selected_pages[0].number == 1);
+        REQUIRE(view_snapshot.selected_pages[1].text == "Experimental results and tables");
+        REQUIRE(view_snapshot.loaded_pages_document_id == 5);
+        REQUIRE(!view_snapshot.pages_error_message.has_value());
+    }
+
+    controller.search_selected_document("project-1", "  results  ");
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(search_calls == 1);
+        REQUIRE(view_snapshot.search_hits.size() == 1);
+        REQUIRE(view_snapshot.search_hits.front().first_page == 2);
+        REQUIRE(view_snapshot.last_search_query == "results");
+        REQUIRE(!view_snapshot.search_error_message.has_value());
+    }
+
+    // Blank query clears search hits without calling backend.
+    controller.search_selected_document("project-1", "   ");
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(search_calls == 1);
+        REQUIRE(view_snapshot.search_hits.empty());
+        REQUIRE(!view_snapshot.last_search_query.has_value());
+    }
+
+    // Search error clears hits and records error message.
+    controller.search_selected_document("project-1", "boom");
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.search_hits.empty());
+        REQUIRE(view_snapshot.search_error_message == "Search service error");
+    }
+
+    // Switching selection clears pages and search hits; pages error is recorded cleanly.
+    controller.select_document("project-1", 6);
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.selected_pages.empty());
+        REQUIRE(view_snapshot.search_hits.empty());
+    }
+    controller.load_document_pages("project-1", 6);
+    {
+        const auto view_snapshot = controller.snapshot("project-1");
+        REQUIRE(view_snapshot.selected_pages.empty());
+        REQUIRE(view_snapshot.pages_error_message == "Pages unavailable");
+    }
+
+    controller.clear_notifications();
+    REQUIRE(!controller.snapshot("project-1").error_message.has_value());
+}
+
+TEST_CASE("DocumentController detects active indexing for Pending and Extracting states",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    std::vector<cowriter::ProjectDocument> current_documents;
+    fake_api->on_list_documents = [&current_documents](const std::string&) {
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success(
+            current_documents);
+    };
+
+    cowriter::DocumentController controller(fake_api);
+
+    current_documents = {
+        make_document(1, "ready.pdf", cowriter::DocumentIndexStatus::Ready,
+                      "2026-12-01T10:00:00Z"),
+        make_document(2, "failed.pdf", cowriter::DocumentIndexStatus::Failed,
+                      "2026-12-02T10:00:00Z"),
+    };
+    controller.refresh_documents("project-1");
+    REQUIRE(!controller.has_active_indexing("project-1"));
+    REQUIRE(!controller.snapshot("project-1").has_active_indexing);
+
+    current_documents.push_back(make_document(
+        3, "queued.pdf", cowriter::DocumentIndexStatus::Pending, "2026-12-03T10:00:00Z"));
+    controller.refresh_documents("project-1");
+    REQUIRE(controller.has_active_indexing("project-1"));
+    REQUIRE(controller.snapshot("project-1").has_active_indexing);
+
+    current_documents.back().index_status = cowriter::DocumentIndexStatus::Extracting;
+    controller.refresh_documents("project-1");
+    REQUIRE(controller.has_active_indexing("project-1"));
+    REQUIRE(controller.snapshot("project-1").has_active_indexing);
+
+    current_documents.back().index_status = cowriter::DocumentIndexStatus::Ready;
+    controller.refresh_documents("project-1");
+    REQUIRE(!controller.has_active_indexing("project-1"));
+}
+
+TEST_CASE("DocumentController isolates selection across projects and prunes stale selection",
+          "[documents][controller]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    bool include_selected_document = true;
+    fake_api->on_list_documents = [&include_selected_document](const std::string&) {
+        if (include_selected_document) {
+            return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({
+                make_document(42, "selected.pdf", cowriter::DocumentIndexStatus::Ready,
+                              "2026-12-01T10:00:00Z"),
+            });
+        }
+        return cowriter::ApiResult<std::vector<cowriter::ProjectDocument>>::success({});
+    };
+
+    cowriter::DocumentController controller(fake_api);
+    controller.refresh_documents("project-1");
+    controller.select_document("project-1", 42);
+
+    REQUIRE(controller.snapshot("project-1").selected_document_id == 42);
+    REQUIRE(!controller.snapshot("project-2").selected_document_id.has_value());
+
+    include_selected_document = false;
+    controller.refresh_documents("project-1");
+    REQUIRE(!controller.snapshot("project-1").selected_document_id.has_value());
 }
