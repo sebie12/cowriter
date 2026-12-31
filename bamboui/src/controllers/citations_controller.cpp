@@ -1,13 +1,13 @@
 #include "controllers/citations_controller.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
 
 #include "core/sources.hpp"
+#include "core/text_utils.hpp"
 
 namespace cowriter {
 
@@ -54,74 +54,12 @@ std::uint64_t compute_documents_fingerprint(const std::vector<ProjectDocument>& 
     return hash_state;
 }
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
-
-std::string collapse_and_truncate_preview(std::string_view raw_text, std::size_t max_codepoints) {
-    std::string single_line;
-    single_line.reserve(raw_text.size());
-    bool previous_was_whitespace = true;
-    for (unsigned char byte : raw_text) {
-        if (std::isspace(byte) != 0) {
-            if (!previous_was_whitespace) {
-                single_line.push_back(' ');
-                previous_was_whitespace = true;
-            }
-        } else {
-            single_line.push_back(static_cast<char>(byte));
-            previous_was_whitespace = false;
-        }
-    }
-    if (!single_line.empty() && single_line.back() == ' ') {
-        single_line.pop_back();
-    }
-
-    std::size_t codepoint_count = 0;
-    std::size_t cut_byte_offset = single_line.size();
-    for (std::size_t byte_index = 0; byte_index < single_line.size();) {
-        const unsigned char leading_byte = static_cast<unsigned char>(single_line[byte_index]);
-        std::size_t sequence_length = 1;
-        if ((leading_byte & 0x80u) == 0x00u) {
-            sequence_length = 1;
-        } else if ((leading_byte & 0xE0u) == 0xC0u) {
-            sequence_length = 2;
-        } else if ((leading_byte & 0xF0u) == 0xE0u) {
-            sequence_length = 3;
-        } else if ((leading_byte & 0xF8u) == 0xF0u) {
-            sequence_length = 4;
-        }
-        ++codepoint_count;
-        if (codepoint_count == max_codepoints &&
-            byte_index + sequence_length < single_line.size()) {
-            cut_byte_offset = byte_index;
-            break;
-        }
-        byte_index = std::min(single_line.size(), byte_index + sequence_length);
-    }
-
-    if (cut_byte_offset < single_line.size()) {
-        return single_line.substr(0, cut_byte_offset) + "...";
-    }
-    return single_line;
-}
-
 CitationDisplayPreview build_citation_preview(const Citation& citation) {
     CitationDisplayPreview preview;
-    preview.claim_preview =
-        collapse_and_truncate_preview(citation.claim, kCitationsPreviewConfig.max_claim_chars);
+    preview.claim_preview = TextUtils::collapse_and_truncate_utf8(
+        citation.claim, kCitationsPreviewConfig.max_claim_chars);
     if (citation.passage.has_value() && !citation.passage->empty()) {
-        preview.passage_preview = collapse_and_truncate_preview(
+        preview.passage_preview = TextUtils::collapse_and_truncate_utf8(
             *citation.passage, kCitationsPreviewConfig.max_passage_chars);
     }
     return preview;
@@ -361,7 +299,7 @@ void CitationsController::refresh_citations(const std::string& project_id) {
 
 bool CitationsController::create_citation(
     const std::string& project_id, const NewCitationInput& input) {
-    const std::string trimmed_claim = trim_whitespace(input.claim);
+    const std::string trimmed_claim = TextUtils::trim(input.claim);
     if (project_id.empty() || input.document_id <= 0 || trimmed_claim.empty()) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -504,7 +442,7 @@ bool CitationsController::import_from_essay(const std::string& project_id) {
     unmatched_previews.reserve(imported_summary.unmatched.size());
     for (const auto& unmatched_cite : imported_summary.unmatched) {
         if (unmatched_cite.title.has_value() && !unmatched_cite.title->empty()) {
-            unmatched_previews.push_back(collapse_and_truncate_preview(
+            unmatched_previews.push_back(TextUtils::collapse_and_truncate_utf8(
                 *unmatched_cite.title, kCitationsPreviewConfig.max_unmatched_title_chars));
         } else {
             unmatched_previews.push_back(std::nullopt);
@@ -550,7 +488,8 @@ bool CitationsController::corroborate_draft(const ProofreadRequest& request) {
         return false;
     }
 
-    if (trim_whitespace(request.model).empty() || trim_whitespace(request.provider).empty()) {
+    if (!TextUtils::has_non_whitespace(request.model) ||
+        !TextUtils::has_non_whitespace(request.provider)) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             status_message_.reset();
@@ -560,7 +499,7 @@ bool CitationsController::corroborate_draft(const ProofreadRequest& request) {
         return false;
     }
 
-    if (trim_whitespace(request.text).empty()) {
+    if (!TextUtils::has_non_whitespace(request.text)) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             status_message_.reset();
@@ -606,7 +545,7 @@ bool CitationsController::corroborate_draft(const ProofreadRequest& request) {
             for (const auto& finding : result_value.issues) {
                 CorroborationFindingPreview preview;
                 if (!finding.quote.empty()) {
-                    preview.quote_preview = collapse_and_truncate_preview(
+                    preview.quote_preview = TextUtils::collapse_and_truncate_utf8(
                         finding.quote, kCitationsPreviewConfig.max_claim_chars);
                 }
                 if (finding.source.has_value()) {
@@ -616,7 +555,7 @@ bool CitationsController::corroborate_draft(const ProofreadRequest& request) {
                         ++contradicted_count;
                     }
                     if (!finding.source->passage.empty()) {
-                        preview.passage_preview = collapse_and_truncate_preview(
+                        preview.passage_preview = TextUtils::collapse_and_truncate_utf8(
                             finding.source->passage, kCitationsPreviewConfig.max_passage_chars);
                     }
                     preview.source_label = resolve_source_label_from_cache(

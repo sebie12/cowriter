@@ -5,13 +5,13 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "core/providers.hpp"
+#include "core/text_utils.hpp"
 #include "ui/shell.hpp"
 
 namespace cowriter::ui {
@@ -48,12 +48,6 @@ struct SelectedCorroborationModel {
     std::string model_id;
     std::string display_label;
 };
-
-std::string format_hex_color(RgbHex color_value) {
-    char hex_buffer[16];
-    std::snprintf(hex_buffer, sizeof(hex_buffer), "#%06x", color_value.rgb & 0xFFFFFFu);
-    return std::string(hex_buffer);
-}
 
 std::optional<SelectedCorroborationModel> resolve_selected_model_locked(const AppState& app_state) {
     auto find_connection_by_id = [&](std::int64_t connection_id) -> const ProviderConnection* {
@@ -202,25 +196,25 @@ bamboo::Element build_action_button(
     button_props.border_width = 1.0f;
 
     if (disabled) {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_3);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         button_props.hover = false;
     } else if (danger) {
-        button_props.background = format_hex_color(palette.danger_surface);
-        button_props.border_color = format_hex_color(palette.danger_border);
-        button_props.text_color = format_hex_color(palette.danger);
-        button_props.hover_background = format_hex_color(palette.danger_border);
+        button_props.background = TextUtils::format_hex_rgb(palette.danger_surface.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.danger_border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.danger.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.danger_border.rgb);
     } else if (primary) {
-        button_props.background = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.accent_ink);
-        button_props.hover_background = format_hex_color(palette.focus);
+        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
 
     Element button_element = button::build(button_props);
