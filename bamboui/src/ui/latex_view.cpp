@@ -51,6 +51,10 @@ struct LatexLayoutConfig {
     const char* rename_target_path_key = "cowriter.latex.rename_target_path";
     const char* rename_input_value_key = "cowriter.latex.rename_input_value";
     const char* pending_delete_path_key = "cowriter.latex.pending_delete_path";
+    const char* show_diagnostics_drawer_key = "cowriter.latex.show_diagnostics_drawer";
+    const char* focused_line_key = "cowriter.latex.focused_line";
+    const char* diagnostics_scroll_key = "cowriter_latex_diagnostics_scroll";
+    float diagnostics_drawer_max_height = 170.0f;
     float default_sidebar_ratio = 0.25f;
     float min_sidebar_width = 210.0f;
     float min_editor_pane_width = 320.0f;
@@ -201,7 +205,6 @@ bamboo::Element LatexView::render(bamboo::Ui& ui) {
         workspace_snapshot,
         project_folder,
         line_count,
-        source_revision,
         palette));
     root.child(
         div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
@@ -229,7 +232,8 @@ bamboo::Element LatexView::render(bamboo::Ui& ui) {
 
     root.child(
         div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
-    root.child(render_diagnostics_bar(ui, workspace_snapshot, line_count, source_revision, palette));
+    root.child(render_diagnostics_bar(
+        ui, latex_controller, workspace_snapshot, line_count, source_revision, palette));
 
     return root;
 }
@@ -267,7 +271,6 @@ bamboo::Element LatexView::render_toolbar(
     const LatexWorkspaceSnapshot& workspace_snapshot,
     const std::filesystem::path& project_folder,
     std::size_t line_count,
-    std::uint64_t source_revision,
     const Palette& palette) const {
     using namespace bamboo;
 
@@ -394,21 +397,42 @@ bamboo::Element LatexView::render_toolbar(
     });
     right_cluster.child(refresh_button);
 
-    Element build_button = build_latex_button("Build", palette, true, !has_active_file);
-    if (has_active_file) {
-        build_button.on_click([&ui,
-                               active_file_label,
-                               section_count = workspace_snapshot.sections.size(),
-                               bib_count = workspace_snapshot.bibliography.size(),
-                               line_count,
-                               source_revision]() {
-            const std::string notice =
-                "Compile runner not connected yet — " + active_file_label +
-                " ready (" + std::to_string(line_count) + " lines, " +
-                std::to_string(section_count) + " sections, " +
-                std::to_string(bib_count) + " refs, rev " +
-                std::to_string(source_revision) + ").";
-            ui.state().set_string(kLatexLayoutConfig.diagnostics_notice_key, notice);
+    if (workspace_snapshot.last_pdf_path.has_value()) {
+        const std::filesystem::path pdf_path = *workspace_snapshot.last_pdf_path;
+        Element open_pdf_button = build_latex_button("Open PDF", palette, false, false);
+        open_pdf_button.on_click([&ui, pdf_path]() {
+            if (!LatexController::open_pdf_file(pdf_path)) {
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Failed to open PDF: " + pdf_path.filename().string());
+            } else {
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Opened " + pdf_path.filename().string());
+            }
+            ui.request_repaint();
+        });
+        right_cluster.child(open_pdf_button);
+    }
+
+    const bool is_compiling = workspace_snapshot.is_compiling;
+    const bool can_build = (has_active_file || !workspace_snapshot.tex_files.empty()) && !is_compiling;
+    Element build_button = build_latex_button(
+        is_compiling ? "Building..." : "Build", palette, true, !can_build);
+    if (can_build) {
+        build_button.on_click([&ui, latex_controller, active_file_label]() {
+            const bool started = latex_controller->build_project_async();
+            if (started) {
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Compiling " + active_file_label + "...");
+                ui.state().set_bool(kLatexLayoutConfig.show_diagnostics_drawer_key, true);
+            } else {
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Could not start LaTeX build.");
+                ui.state().set_bool(kLatexLayoutConfig.show_diagnostics_drawer_key, true);
+            }
             ui.request_repaint();
         });
     }
@@ -1207,7 +1231,14 @@ bamboo::Element LatexView::render_editor_pane(
         to_bamboo_color(palette.text_2),
         FontWeight::Medium);
     source_label.font_family("monospace");
-    editor_header.child(source_label);
+    Element header_left = div().flex().items_center().gap(8.0f);
+    header_left.child(source_label);
+    const std::string focused_line_str =
+        ui.state().get_string(kLatexLayoutConfig.focused_line_key, "");
+    if (!focused_line_str.empty()) {
+        header_left.child(build_count_pill("Line " + focused_line_str, palette, true));
+    }
+    editor_header.child(header_left);
     editor_header.child(ui_label(
         std::to_string(line_count) + (line_count == 1 ? " line" : " lines") + "  \xE2\x80\xA2  rev " +
             std::to_string(source_revision),
@@ -1232,6 +1263,7 @@ bamboo::Element LatexView::render_editor_pane(
 
 bamboo::Element LatexView::render_diagnostics_bar(
     bamboo::Ui& ui,
+    const std::shared_ptr<LatexController>& latex_controller,
     const LatexWorkspaceSnapshot& workspace_snapshot,
     std::size_t line_count,
     std::uint64_t source_revision,
@@ -1244,12 +1276,137 @@ bamboo::Element LatexView::render_diagnostics_bar(
         workspace_snapshot.error_message.has_value() &&
         !workspace_snapshot.error_message->empty();
 
+    std::size_t error_count = 0;
+    std::size_t warning_count = 0;
+    for (const LatexDiagnostic& diagnostic : workspace_snapshot.diagnostics) {
+        if (diagnostic.severity == LatexDiagnosticSeverity::Error) {
+            ++error_count;
+        } else {
+            ++warning_count;
+        }
+    }
+
+    const bool has_diagnostics = !workspace_snapshot.diagnostics.empty();
+    const bool drawer_open =
+        ui.state().get_bool(kLatexLayoutConfig.show_diagnostics_drawer_key, has_diagnostics);
+
+    Element wrapper = div().flex_col().full_width().shrink(0.0f);
+
+    if (drawer_open && has_diagnostics) {
+        ScrollOptions drawer_scroll;
+        drawer_scroll.enabled = true;
+        drawer_scroll.axis = ScrollAxis::Vertical;
+        drawer_scroll.mode = ScrollbarMode::Auto;
+
+        Element drawer = div()
+                             .flex_col()
+                             .gap(4.0f)
+                             .full_width()
+                             .max_h(px(kLatexLayoutConfig.diagnostics_drawer_max_height))
+                             .px(kLatexLayoutConfig.toolbar_padding_x)
+                             .py(8.0f)
+                             .bg(to_bamboo_color(palette.sidebar))
+                             .scroll_enabled(true)
+                             .scroll_options(drawer_scroll)
+                             .scroll_key(kLatexLayoutConfig.diagnostics_scroll_key);
+
+        for (const LatexDiagnostic& diagnostic : workspace_snapshot.diagnostics) {
+            const bool is_error = diagnostic.severity == LatexDiagnosticSeverity::Error;
+            const RgbHex severity_color = is_error ? palette.danger : palette.status_warning;
+            const RgbHex row_bg = is_error ? palette.danger_surface : palette.warning_surface();
+            const RgbHex row_border = is_error ? palette.danger_border : palette.warning_border();
+
+            Element row = div()
+                              .flex()
+                              .items_center()
+                              .justify_between()
+                              .gap(10.0f)
+                              .full_width()
+                              .px(10.0f)
+                              .py(5.0f)
+                              .rounded(metrics::kRadiusSm)
+                              .bg(to_bamboo_color(row_bg))
+                              .border(1.0f, to_bamboo_color(row_border))
+                              .cursor(Cursor::Hand)
+                              .shrink(0.0f);
+
+            Element row_left = div().flex().items_center().gap(8.0f).grow(1.0f).basis(px(0.0f));
+            row_left.child(ui_label(
+                is_error ? "ERROR" : "WARN",
+                9.5f,
+                to_bamboo_color(severity_color),
+                FontWeight::SemiBold));
+            row_left.child(text(diagnostic.message)
+                               .text_size(11.5f)
+                               .text_color(to_bamboo_color(palette.text))
+                               .text_wrap(TextWrap::Wrap)
+                               .grow(1.0f)
+                               .basis(px(0.0f)));
+            row.child(row_left);
+
+            std::string location_label;
+            if (diagnostic.file.has_value() && !diagnostic.file->empty()) {
+                location_label = *diagnostic.file;
+            }
+            if (diagnostic.line.has_value()) {
+                if (!location_label.empty()) {
+                    location_label.push_back(':');
+                }
+                location_label += std::to_string(*diagnostic.line);
+            }
+            if (!location_label.empty()) {
+                Element loc_text = ui_label(
+                    location_label,
+                    10.5f,
+                    to_bamboo_color(palette.text_2),
+                    FontWeight::Medium);
+                loc_text.font_family("monospace");
+                loc_text.shrink(0.0f);
+                row.child(loc_text);
+            }
+
+            const std::optional<std::string> target_file = diagnostic.file;
+            const std::optional<std::size_t> target_line = diagnostic.line;
+            row.on_click([&ui, latex_controller, target_file, target_line, location_label]() {
+                if (target_file.has_value() && !target_file->empty()) {
+                    if (latex_controller->open_tex_file(*target_file)) {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.editor_reload_epoch_key,
+                            std::to_string(latex_controller->source_revision()));
+                    }
+                }
+                if (target_line.has_value()) {
+                    ui.state().set_string(
+                        kLatexLayoutConfig.focused_line_key,
+                        std::to_string(*target_line));
+                } else {
+                    ui.state().set_string(kLatexLayoutConfig.focused_line_key, "");
+                }
+                if (!location_label.empty()) {
+                    ui.state().set_string(
+                        kLatexLayoutConfig.diagnostics_notice_key,
+                        "Focused diagnostic at " + location_label);
+                }
+                ui.request_repaint();
+            });
+            drawer.child(row);
+        }
+
+        wrapper.child(drawer);
+        wrapper.child(
+            div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    }
+
     RgbHex bar_background = palette.elevated;
     RgbHex status_dot_color = palette.status_completed;
     RgbHex message_color = palette.text_2;
     std::string status_text;
 
-    if (has_error) {
+    if (workspace_snapshot.is_compiling) {
+        status_dot_color = palette.status_running;
+        message_color = palette.text;
+        status_text = "Compiling LaTeX project...";
+    } else if (has_error) {
         bar_background = palette.danger_surface;
         status_dot_color = palette.danger;
         message_color = palette.danger;
@@ -1258,6 +1415,13 @@ bamboo::Element LatexView::render_diagnostics_bar(
         status_dot_color = palette.status_running;
         message_color = palette.text;
         status_text = diagnostics_notice;
+    } else if (workspace_snapshot.last_build_ok.has_value() && *workspace_snapshot.last_build_ok) {
+        status_dot_color = palette.status_completed;
+        message_color = palette.text;
+        status_text = "Build succeeded";
+        if (workspace_snapshot.last_pdf_path.has_value()) {
+            status_text += "  •  " + workspace_snapshot.last_pdf_path->filename().string();
+        }
     } else if (workspace_snapshot.active_tex_file.has_value()) {
         status_text = "Ready  •  " + std::to_string(workspace_snapshot.tex_files.size()) +
                       " .tex  •  " + std::to_string(workspace_snapshot.bib_files.size()) +
@@ -1294,17 +1458,36 @@ bamboo::Element LatexView::render_diagnostics_bar(
                               .basis(px(0.0f)));
     diagnostics_bar.child(message_cluster);
 
+    Element right_controls = div().flex().items_center().gap(8.0f).shrink(0.0f);
+    if (has_diagnostics) {
+        const std::string summary_label =
+            std::to_string(error_count) + (error_count == 1 ? " error" : " errors") +
+            "  •  " + std::to_string(warning_count) +
+            (warning_count == 1 ? " warning" : " warnings") +
+            (drawer_open ? "  v" : "  ^");
+        Element toggle_button = build_latex_button(
+            summary_label, palette, false, false, kLatexLayoutConfig.compact_button_height);
+        toggle_button.on_click([&ui, drawer_open]() {
+            ui.state().set_bool(kLatexLayoutConfig.show_diagnostics_drawer_key, !drawer_open);
+            ui.request_repaint();
+        });
+        right_controls.child(toggle_button);
+    }
+
     if (!has_error && !diagnostics_notice.empty()) {
         Element clear_button = build_latex_button(
             "Clear", palette, false, false, kLatexLayoutConfig.compact_button_height);
         clear_button.on_click([&ui]() {
             ui.state().set_string(kLatexLayoutConfig.diagnostics_notice_key, "");
+            ui.state().set_string(kLatexLayoutConfig.focused_line_key, "");
             ui.request_repaint();
         });
-        diagnostics_bar.child(clear_button);
+        right_controls.child(clear_button);
     }
+    diagnostics_bar.child(right_controls);
+    wrapper.child(diagnostics_bar);
 
-    return diagnostics_bar;
+    return wrapper;
 }
 
 }  // namespace cowriter::ui

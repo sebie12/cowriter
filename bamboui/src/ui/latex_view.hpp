@@ -30,7 +30,6 @@ private:
         const LatexWorkspaceSnapshot& workspace_snapshot,
         const std::filesystem::path& project_folder,
         std::size_t line_count,
-        std::uint64_t source_revision,
         const Palette& palette) const;
 
     bamboo::Element render_sidebar_pane(
@@ -57,6 +56,7 @@ private:
 
     bamboo::Element render_diagnostics_bar(
         bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
         const LatexWorkspaceSnapshot& workspace_snapshot,
         std::size_t line_count,
         std::uint64_t source_revision,

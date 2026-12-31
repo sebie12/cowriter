@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "core/project_fs.hpp"
@@ -59,6 +60,20 @@ struct LatexSyntaxToken {
     bool operator==(const LatexSyntaxToken&) const = default;
 };
 
+enum class LatexDiagnosticSeverity {
+    Error,
+    Warning,
+};
+
+struct LatexDiagnostic {
+    LatexDiagnosticSeverity severity = LatexDiagnosticSeverity::Error;
+    std::string message;
+    std::optional<std::string> file;
+    std::optional<std::size_t> line;
+
+    bool operator==(const LatexDiagnostic&) const = default;
+};
+
 struct LatexWorkspaceSnapshot {
     std::optional<std::filesystem::path> root_folder;
     std::vector<project_fs::FileTreeNode> file_tree;
@@ -69,13 +84,18 @@ struct LatexWorkspaceSnapshot {
     bool is_dirty = false;
     std::vector<LatexSectionEntry> sections;
     std::vector<BibEntry> bibliography;
+    bool is_compiling = false;
+    std::optional<bool> last_build_ok;
+    std::string last_build_log;
+    std::optional<std::filesystem::path> last_pdf_path;
+    std::vector<LatexDiagnostic> diagnostics;
     std::optional<std::string> error_message;
 };
 
 class LatexController {
 public:
     LatexController() = default;
-    ~LatexController() = default;
+    ~LatexController();
 
     LatexController(const LatexController&) = delete;
     LatexController& operator=(const LatexController&) = delete;
@@ -85,10 +105,14 @@ public:
     static std::vector<LatexSectionEntry> parse_sections(std::string_view latex_source);
     static std::vector<BibEntry> parse_bibtex(std::string_view bib_source);
     static std::vector<LatexSyntaxToken> tokenize_line(std::string_view line_text);
+    static std::vector<LatexDiagnostic> parse_compile_log(std::string_view log_output);
+    static std::optional<std::string> detect_compiler();
+    static bool open_pdf_file(const std::filesystem::path& pdf_path);
 
     bool load_project_folder(const std::filesystem::path& folder_path);
     bool open_tex_file(const std::string& relative_path);
     bool save_active_file();
+    bool build_project_async();
     bool create_file(const std::string& relative_path);
     bool rename_entry(
         const std::string& old_relative_path, const std::string& new_relative_path);
@@ -150,7 +174,13 @@ private:
     bool is_dirty_ = false;
     std::vector<LatexSectionEntry> sections_;
     std::vector<BibEntry> bibliography_;
+    bool is_compiling_ = false;
+    std::optional<bool> last_build_ok_;
+    std::string last_build_log_;
+    std::optional<std::filesystem::path> last_pdf_path_;
+    std::vector<LatexDiagnostic> diagnostics_;
     std::optional<std::string> error_message_;
+    std::thread build_thread_;
 
     SectionParseMetadata section_metadata_;
     mutable std::vector<CachedLineEntry> line_cache_;
