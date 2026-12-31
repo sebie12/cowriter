@@ -440,3 +440,39 @@ TEST_CASE("groups manuscript tex and images and hides aux files", "[project_fs]"
     REQUIRE(resolve_project_image_path(root, "figs/plot.png").ok());
     REQUIRE(!resolve_project_image_path(root, "main.tex").ok());
 }
+
+TEST_CASE("find_main_latex_file always prefers shallowest document over larger nested files",
+          "[project_fs]") {
+    TempProjectDir temp("main-depth");
+    temp.write_bytes(
+        "main.tex",
+        "\\documentclass{report}\n\\begin{document}\n\\input{Capitulos/intro}\n\\end{document}\n");
+    std::string large_slides =
+        "\\documentclass{beamer}\n\\begin{document}\n";
+    for (int slide_index = 0; slide_index < 40; ++slide_index) {
+        large_slides += "\\begin{frame}{Slide}\\item Content line for presentation.\\end{frame}\n";
+    }
+    large_slides += "\\end{document}\n";
+    temp.write_bytes("Apresentação/main.tex", large_slides);
+
+    const FsResult<std::optional<std::string>> main_file = find_main_latex_file(temp.str());
+    REQUIRE(main_file.ok());
+    REQUIRE(main_file.value.has_value());
+    REQUIRE(*main_file.value == "main.tex");
+
+    // At the same depth, the larger \begin{document} file wins.
+    TempProjectDir same_depth_temp("main-same-depth");
+    same_depth_temp.write_bytes(
+        "short.tex",
+        "\\documentclass{article}\n\\begin{document}\nShort.\n\\end{document}\n");
+    same_depth_temp.write_bytes(
+        "thesis.tex",
+        "\\documentclass{report}\n\\begin{document}\n"
+        "A much longer root document with multiple chapters and sections.\n\\end{document}\n");
+
+    const FsResult<std::optional<std::string>> same_depth_main =
+        find_main_latex_file(same_depth_temp.str());
+    REQUIRE(same_depth_main.ok());
+    REQUIRE(same_depth_main.value.has_value());
+    REQUIRE(*same_depth_main.value == "thesis.tex");
+}
