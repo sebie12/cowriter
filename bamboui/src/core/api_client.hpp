@@ -28,6 +28,7 @@ public:
     ApiResult<Project> create_project(const CreateProjectInput& input) const override;
     ApiResult<Project> update_project(
         const std::string& project_id, const ProjectUpdate& update) const override;
+    EmptyResult delete_project(const std::string& project_id) const override;
     EmptyResult mark_project_opened(const std::string& project_id) const override;
     EmptyResult delete_conversation(const std::string& project_id) const override;
     ApiResult<ConversationStats> get_conversation_stats(
@@ -49,6 +50,12 @@ public:
         const std::string& project_id, const std::string& file_path) const override;
     EmptyResult delete_document(
         const std::string& project_id, std::int64_t document_id) const override;
+    ApiResult<ProjectDocument> update_document_details(
+        const std::string& project_id,
+        std::int64_t document_id,
+        const DocumentDetailsInput& details) const override;
+    EmptyResult open_document(
+        const std::string& project_id, std::int64_t document_id) const override;
     ApiResult<ProjectDocument> reindex_document(
         const std::string& project_id, std::int64_t document_id) const override;
     ApiResult<std::vector<DocumentPage>> list_document_pages(
@@ -59,6 +66,10 @@ public:
         const std::string& query) const override;
     ApiResult<DocumentEmbeddingStatus> get_document_embedding_status(
         const std::string& project_id) const override;
+    ApiResult<DocumentEmbeddingStatus> set_embedding_model(
+        const std::string& project_id,
+        std::optional<std::int64_t> connection_id,
+        const std::optional<std::string>& model_id = std::nullopt) const override;
 
     // Memories
     ApiResult<std::vector<Memory>> list_memories(const std::string& project_id) const override;

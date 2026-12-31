@@ -787,6 +787,9 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
         if (request.method == "PUT" && request.path == "/api/projects/2") {
             return {200, "application/json", R"({"id":2,"name":"Renamed","conversations":[]})", {}};
         }
+        if (request.method == "DELETE" && request.path == "/api/projects/2") {
+            return {200, "application/json", R"({"message":"Project deleted successfully."})", {}};
+        }
         if (request.method == "POST" && request.path == "/api/projects/2/open") {
             return {200, "application/json", R"({"id":2,"name":"Renamed","conversations":[]})", {}};
         }
@@ -816,6 +819,19 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
         }
         if (request.method == "POST" && request.path == "/api/projects/2/documents") {
             return {201, "application/json", R"({"id":11,"filename":"note.txt","extension":"txt","size_bytes":11,"created_at":"2026-09-19T10:00:00Z","index_status":"pending"})", {}};
+        }
+        if (request.method == "PUT" && request.path == "/api/projects/2/documents/11/details") {
+            return {200, "application/json", R"({"id":11,"filename":"note.txt","extension":"txt","size_bytes":11,"created_at":"2026-09-19T10:00:00Z","index_status":"ready","title":"Edited Title","authors":["Ada Lovelace"],"year":1843,"language":"en","details_source":"user"})", {}};
+        }
+        if (request.method == "POST" && request.path == "/api/projects/2/documents/11/open") {
+            return {204, "application/json", "", {}};
+        }
+        if (request.method == "PUT" && request.path == "/api/projects/2/documents/embedding") {
+            const auto request_json = json::parse(request.body, nullptr, false);
+            if (!request_json.is_discarded() && request_json["connection_id"].is_null()) {
+                return {200, "application/json", R"({"state":"off","connection_id":null,"model":null,"embedded":0,"total":0,"error":null})", {}};
+            }
+            return {200, "application/json", R"({"state":"embedding","connection_id":4,"model":"text-embedding-3-small","embedded":0,"total":5,"error":null})", {}};
         }
         if (request.method == "GET" && request.path == "/api/providers/") {
             return {200, "application/json", R"([{"id":"openai","name":"OpenAI","chat_supported":true,"auth_methods":["api_key"]}])", {}};
@@ -862,6 +878,9 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
     REQUIRE(json::parse(last_request.body) == json{{"name", "Renamed"}});
 
     REQUIRE(api.mark_project_opened("2").ok());
+    REQUIRE(api.delete_project("2").ok());
+    REQUIRE(last_request.method == "DELETE");
+    REQUIRE(last_request.path == "/api/projects/2");
     REQUIRE(api.delete_conversation("2").ok());
 
     const auto stats = api.get_conversation_stats("2");
@@ -921,6 +940,42 @@ TEST_CASE("CowriterApi end-to-end HTTP CRUD, streaming, upload, and error handli
     REQUIRE(uploaded.value->filename == "note.txt");
     REQUIRE(last_request.body.find("name=\"file\"") != std::string::npos);
     REQUIRE(last_request.body.find("hello world") != std::string::npos);
+
+    // Document details update, open, and embedding model selection
+    DocumentDetailsInput details_input;
+    details_input.title = "Edited Title";
+    details_input.authors = std::vector<std::string>{"Ada Lovelace"};
+    details_input.year = std::optional<std::int64_t>{std::nullopt};
+    details_input.language = std::optional<std::string>{"en"};
+    const auto updated_document = api.update_document_details("2", 11, details_input);
+    REQUIRE(updated_document.ok());
+    REQUIRE(updated_document.value->title == "Edited Title");
+    REQUIRE(updated_document.value->authors == std::vector<std::string>{"Ada Lovelace"});
+    REQUIRE(updated_document.value->details_source == DetailsSource::User);
+    REQUIRE(json::parse(last_request.body) ==
+            json{{"title", "Edited Title"},
+                 {"authors", json::array({"Ada Lovelace"})},
+                 {"year", nullptr},
+                 {"language", "en"}});
+
+    REQUIRE(api.open_document("2", 11).ok());
+    REQUIRE(last_request.method == "POST");
+    REQUIRE(last_request.path == "/api/projects/2/documents/11/open");
+
+    const auto enabled_embedding = api.set_embedding_model("2", 4, "text-embedding-3-small");
+    REQUIRE(enabled_embedding.ok());
+    REQUIRE(enabled_embedding.value->state == EmbeddingState::Embedding);
+    REQUIRE(enabled_embedding.value->connection_id == 4);
+    REQUIRE(enabled_embedding.value->model == "text-embedding-3-small");
+    REQUIRE(enabled_embedding.value->total == 5);
+    REQUIRE(json::parse(last_request.body) ==
+            json{{"connection_id", 4}, {"model", "text-embedding-3-small"}});
+
+    const auto disabled_embedding = api.set_embedding_model("2", std::nullopt);
+    REQUIRE(disabled_embedding.ok());
+    REQUIRE(disabled_embedding.value->state == EmbeddingState::Off);
+    REQUIRE(!disabled_embedding.value->connection_id.has_value());
+    REQUIRE(json::parse(last_request.body) == json{{"connection_id", nullptr}});
 
     // Providers, models, connect, disconnect, OAuth
     const auto providers = api.list_supported_providers();
