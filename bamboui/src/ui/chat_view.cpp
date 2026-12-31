@@ -1,7 +1,5 @@
 #include "ui/chat_view.hpp"
 
-#include "core/text_utils.hpp"
-
 #include <bamboo/components/button/ButtonApi.hpp>
 #include <bamboo/components/markdown/MarkdownApi.hpp>
 #include <bamboo/components/multilineinput/MultiLineInputApi.hpp>
@@ -9,9 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +17,7 @@
 
 #include "core/prefs.hpp"
 #include "core/providers.hpp"
+#include "core/text_utils.hpp"
 #include "ui/shell.hpp"
 
 namespace cowriter::ui {
@@ -28,39 +25,60 @@ namespace cowriter::ui {
 namespace {
 
 struct ChatLayoutConfig {
-    float header_min_height = 50.0f;
-    float header_padding_x = 18.0f;
-    float header_padding_y = 8.0f;
-    float header_gap = 12.0f;
-    float compact_button_height = 30.0f;
-    float compact_button_padding_x = 12.0f;
-    float compact_button_font_size = 13.0f;
-    float model_select_width = 220.0f;
-    float model_select_height = 30.0f;
+    float toolbar_top = 10.0f;
+    float toolbar_right = 16.0f;
+    float toolbar_gap = 6.0f;
+    float pill_height = 28.0f;
+    float pill_padding_x = 12.0f;
+    float pill_font_size = 12.5f;
+    float model_select_width = 210.0f;
+    float model_select_height = 28.0f;
     float model_select_menu_min_width = 240.0f;
     float model_select_menu_item_height = 30.0f;
     std::size_t max_model_menu_items = 24;
-    float timeline_max_width = 780.0f;
-    float timeline_padding = 24.0f;
-    float timeline_gap = 18.0f;
-    float empty_state_padding_y = 72.0f;
+    float timeline_max_width = 748.0f;
+    float timeline_padding_x = 24.0f;
+    float timeline_padding_top = 56.0f;
+    float timeline_padding_bottom = 22.0f;
+    float timeline_message_gap = 34.0f;
+    float timeline_tight_gap = 10.0f;
+    float empty_state_max_width = 520.0f;
+    float empty_state_padding_top = 120.0f;
+    float empty_state_padding_bottom = 80.0f;
     float user_bubble_max_width = 560.0f;
-    float user_bubble_radius = 18.0f;
-    float footer_padding_x = 20.0f;
-    float footer_padding_y = 12.0f;
-    float composer_height = 76.0f;
-    float composer_min_height = 56.0f;
-    float stats_panel_width = 276.0f;
+    float user_bubble_radius = 22.0f;
+    float footer_padding_x = 24.0f;
+    float footer_padding_top = 18.0f;
+    float footer_padding_bottom = 22.0f;
+    float composer_radius = 24.0f;
+    float composer_height = 56.0f;
+    float composer_min_height = 44.0f;
+    float composer_button_size = 32.0f;
+    float stats_panel_width = 300.0f;
+    float stats_header_height = 48.0f;
     float poll_interval_seconds = 0.05f;
     const char* poll_armed_state_key = "cowriter.chat.poll_armed";
     const char* compose_round_state_key = "cowriter.chat.compose_round";
-    const char* confirm_clear_state_key = "cowriter.chat.confirm_clear";
+    const char* confirm_delete_state_key = "cowriter.chat.confirm_clear";
     const char* confirm_project_state_key = "cowriter.chat.confirm_project_id";
     const char* chat_scroll_key = "cowriter_chat_scroll";
     const char* stats_scroll_key = "cowriter_chat_stats_scroll";
 };
 
 inline constexpr ChatLayoutConfig kChatLayoutConfig{};
+
+namespace chat_icons {
+inline constexpr const char* kSend =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M8 12.5v-9M4.2 7.2 8 3.5l3.8 3.7" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
+inline constexpr const char* kStats =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3.5 13V8.5M8 13V3.5M12.5 13V6.5" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kChevronDown =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="m4 6 4 4 4-4" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>)";
+inline constexpr const char* kCopy =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5" stroke="#fff" stroke-width="1.3"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4.5A1.5 1.5 0 0 0 3 4v6.5A1.5 1.5 0 0 0 4.5 12H5.5" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/></svg>)";
+inline constexpr const char* kTool =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M9.7 2.8a3.2 3.2 0 0 0-3.9 4.1L2.6 10.1a1.5 1.5 0 0 0 2.1 2.1l3.2-3.2a3.2 3.2 0 0 0 4.1-3.9L10.3 6.8 9.2 5.7l1.7-1.7a3.2 3.2 0 0 0-1.2-1.2Z" stroke="#fff" stroke-width="1.25" stroke-linejoin="round"/></svg>)";
+}  // namespace chat_icons
 
 std::atomic<std::uint64_t> g_last_painted_chat_revision{0};
 
@@ -80,6 +98,14 @@ std::string friendly_provider_name(
     if (provider_id == "gemini") return "Google Gemini";
     if (provider_id == "ollama") return "Ollama";
     return provider_id;
+}
+
+std::string format_message_time(const std::string& iso_timestamp) {
+    const std::size_t time_marker = iso_timestamp.find('T');
+    if (time_marker != std::string::npos && iso_timestamp.size() >= time_marker + 6) {
+        return iso_timestamp.substr(time_marker + 1, 5);
+    }
+    return {};
 }
 
 void persist_selected_model_locked(const AppState& state_locked) {
@@ -141,24 +167,34 @@ void arm_chat_poll(
     }
 }
 
-bamboo::Element build_compact_button(
+bamboo::ShadowLayer make_soft_shadow(const Palette& palette, float offset_y, float blur) {
+    bamboo::ShadowLayer layer;
+    layer.dx = 0.0f;
+    layer.dy = offset_y;
+    layer.blur = blur;
+    layer.spread = 0.0f;
+    layer.color = to_bamboo_color(palette.shadow_color());
+    return layer;
+}
+
+bamboo::Element build_toolbar_pill(
     const std::string& label,
     const Palette& palette,
-    bool primary,
     bool danger,
     bool active,
     bool disabled) {
     using namespace bamboo;
     button::ButtonProps button_props;
     button_props.value = label;
-    button_props.size = kChatLayoutConfig.compact_button_font_size;
-    button_props.weight = primary ? "semibold" : "medium";
+    button_props.size = kChatLayoutConfig.pill_font_size;
+    button_props.weight = "medium";
     button_props.fit_content = true;
-    button_props.height = kChatLayoutConfig.compact_button_height;
-    button_props.padding_x = kChatLayoutConfig.compact_button_padding_x;
-    button_props.radius = metrics::kRadiusControl;
-    button_props.border = !primary;
+    button_props.height = kChatLayoutConfig.pill_height;
+    button_props.padding_x = kChatLayoutConfig.pill_padding_x;
+    button_props.radius = 9999.0f;
+    button_props.border = true;
     button_props.border_width = 1.0f;
+
     if (disabled) {
         button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
         button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
@@ -169,13 +205,9 @@ bamboo::Element build_compact_button(
         button_props.border_color = TextUtils::format_hex_rgb(palette.danger_border.rgb);
         button_props.text_color = TextUtils::format_hex_rgb(palette.danger.rgb);
         button_props.hover_background = TextUtils::format_hex_rgb(palette.danger_border.rgb);
-    } else if (primary) {
-        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
-        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
-        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else if (active) {
         button_props.background = TextUtils::format_hex_rgb(palette.active.rgb);
-        button_props.border_color = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
         button_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
         button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
     } else {
@@ -185,12 +217,60 @@ bamboo::Element build_compact_button(
         button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
         button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
-    Element button_element = button::build(button_props);
-    button_element.shrink(0.0f);
-    if (!disabled) {
-        button_element.cursor(Cursor::Hand);
+
+    Element pill_button = button::build(button_props);
+    pill_button.shrink(0.0f);
+    if (disabled) {
+        pill_button.opacity(0.55f);
+    } else {
+        pill_button.cursor(Cursor::Hand);
     }
-    return button_element;
+    return pill_button;
+}
+
+bamboo::Element build_typing_indicator(const std::string& label, const Palette& palette) {
+    using namespace bamboo;
+    Element indicator = div().flex().items_center().gap(5.0f).min_h(px(28.0f));
+    indicator.child(text(label)
+                        .text_size(12.0f)
+                        .text_color(to_bamboo_color(palette.text_3))
+                        .pr(2.0f)
+                        .text_selectable(false));
+    for (int dot_index = 0; dot_index < 3; ++dot_index) {
+        const std::uint8_t alpha_percent = static_cast<std::uint8_t>(45 + dot_index * 22);
+        indicator.child(div()
+                            .size(px(4.0f), px(4.0f))
+                            .rounded_full()
+                            .bg(to_bamboo_color(with_alpha(palette.text_3, alpha_percent))));
+    }
+    return indicator;
+}
+
+bamboo::Element build_stats_eyebrow(std::string_view label, const Palette& palette) {
+    using namespace bamboo;
+    return div()
+        .px(6.0f)
+        .pb(6.0f)
+        .child(text(std::string(label))
+                   .text_size(10.0f)
+                   .font_weight(FontWeight::SemiBold)
+                   .text_color(to_bamboo_color(palette.text_3))
+                   .text_selectable(false));
+}
+
+RgbHex source_kind_accent_color(const std::string& kind, const Palette& palette) {
+    const std::string lower_kind = TextUtils::to_lower_ascii(kind);
+    if (lower_kind.find("table") != std::string::npos) {
+        return palette.status_completed;
+    }
+    if (lower_kind.find("formula") != std::string::npos ||
+        lower_kind.find("equation") != std::string::npos) {
+        return palette.grammar.ink;
+    }
+    if (lower_kind.find("reading") != std::string::npos) {
+        return palette.text_3;
+    }
+    return palette.accent;
 }
 
 }  // namespace
@@ -327,7 +407,7 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
         {
             std::lock_guard<std::mutex> lock(app_state_.mu);
             app_state_.last_error =
-                "Connect a provider and select a model in Settings before sending a message.";
+                "Connect a provider and select a model before sending a message.";
         }
         ui.request_repaint();
         return;
@@ -428,7 +508,7 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
     const int next_compose_round =
         ui.state().get_int(kChatLayoutConfig.compose_round_state_key, 0) + 1;
     ui.state().set_int(kChatLayoutConfig.compose_round_state_key, next_compose_round);
-    ui.state().set_bool(kChatLayoutConfig.confirm_clear_state_key, false);
+    ui.state().set_bool(kChatLayoutConfig.confirm_delete_state_key, false);
     ui.scroll_to_bottom(kChatLayoutConfig.chat_scroll_key);
     arm_chat_poll(ui, chat_controller, app_state_.provider_controller);
     ui.request_repaint();
@@ -460,7 +540,7 @@ void ChatView::dispatch_clear_conversation(bamboo::Ui& ui, const std::string& pr
         return;
     }
 
-    ui.state().set_bool(kChatLayoutConfig.confirm_clear_state_key, false);
+    ui.state().set_bool(kChatLayoutConfig.confirm_delete_state_key, false);
     AppState& state_reference = app_state_;
     const bool dispatched = chat_controller->clear_conversation_async(
         project_id,
@@ -507,340 +587,211 @@ void ChatView::dispatch_refresh_stats(bamboo::Ui& ui, const std::string& project
     ui.request_repaint();
 }
 
-bamboo::Element ChatView::render_source_cards_section(
+bamboo::Element ChatView::render_message_actions(
+    bamboo::Ui& ui, const Message& message, const Palette& palette) const {
+    using namespace bamboo;
+    if (message.content.empty()) {
+        return div();
+    }
+
+    const std::string timestamp_label = format_message_time(message.created_at);
+    const std::string copied_state_key = "cowriter.chat.copied_id";
+    const bool is_copied = ui.state().get_string(copied_state_key, "") == message.id;
+
+    Element actions_row = div()
+                              .flex()
+                              .items_center()
+                              .gap(6.0f)
+                              .min_h(px(26.0f))
+                              .pt(5.0f);
+
+    if (!timestamp_label.empty()) {
+        actions_row.child(text(timestamp_label)
+                              .text_size(10.0f)
+                              .text_color(to_bamboo_color(palette.text_3))
+                              .text_selectable(false));
+    }
+
+    Element copy_button = div()
+                              .size(px(26.0f), px(26.0f))
+                              .flex()
+                              .items_center()
+                              .justify_center()
+                              .rounded(8.0f)
+                              .cursor(Cursor::Hand)
+                              .on_click([&ui, copied_state_key, message_id = message.id]() {
+                                  ui.state().set_string(copied_state_key, message_id);
+                                  ui.request_repaint();
+                              });
+    Style copy_hover;
+    copy_hover.bg = to_bamboo_color(palette.hover);
+    copy_button.hover_style(copy_hover);
+    copy_button.child(svg_icon(
+        chat_icons::kCopy,
+        14.0f,
+        to_bamboo_color(is_copied ? palette.accent : palette.text_3)));
+    actions_row.child(copy_button);
+    return actions_row;
+}
+
+bamboo::Element ChatView::render_sources_strip(
     bamboo::Ui& ui,
     const std::string& message_id,
     const std::vector<conversation::SourceCard>& source_cards,
     const Palette& palette) const {
     using namespace bamboo;
-    const std::string collapsed_state_key = "cowriter.chat.sources_collapsed." + message_id;
-    const bool is_collapsed = ui.state().get_bool(collapsed_state_key, false);
+    const std::string expanded_state_key = "cowriter.chat.sources_expanded." + message_id;
+    const bool is_expanded = ui.state().get_bool(expanded_state_key, false);
 
-    Element section_container = div()
-                                    .flex_col()
-                                    .full_width()
-                                    .my(2.0f)
-                                    .rounded(metrics::kRadiusMd)
-                                    .border(1.0f, to_bamboo_color(palette.border_soft))
-                                    .bg(to_bamboo_color(palette.elevated));
+    Element strip_container = div()
+                                  .flex_col()
+                                  .full_width()
+                                  .rounded(14.0f)
+                                  .border(1.0f, to_bamboo_color(palette.border_alpha()))
+                                  .bg(to_bamboo_color(with_alpha(palette.elevated, 60)));
 
     const std::string count_label = std::to_string(source_cards.size()) +
                                     (source_cards.size() == 1 ? " source" : " sources");
 
-    Element section_header = div()
-                                 .flex()
-                                 .items_center()
-                                 .justify_between()
-                                 .px(12.0f)
-                                 .py(8.0f)
-                                 .cursor(Cursor::Hand)
-                                 .on_click([&ui, collapsed_state_key, is_collapsed]() {
-                                     ui.state().set_bool(collapsed_state_key, !is_collapsed);
-                                     ui.request_repaint();
-                                 });
+    std::string files_summary;
+    for (std::size_t card_index = 0; card_index < source_cards.size(); ++card_index) {
+        if (source_cards[card_index].filename.empty()) {
+            continue;
+        }
+        if (!files_summary.empty()) {
+            files_summary += " · ";
+        }
+        files_summary += source_cards[card_index].filename;
+        if (files_summary.size() > 64) {
+            files_summary = TextUtils::truncate_utf8(files_summary, 60) + "…";
+            break;
+        }
+    }
 
-    Element header_summary = div().flex().items_center().gap(8.0f);
-    header_summary.child(text(is_collapsed ? ">" : "v")
-                             .text_size(11.0f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_selectable(false));
-    header_summary.child(text("Sources")
-                             .text_size(12.5f)
-                             .font_weight(FontWeight::SemiBold)
-                             .text_color(to_bamboo_color(palette.text))
-                             .text_selectable(false));
-    header_summary.child(text(count_label)
-                             .text_size(12.0f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_selectable(false));
-    section_header.child(header_summary);
+    Element header_row = div()
+                             .flex()
+                             .items_center()
+                             .gap(8.0f)
+                             .m(4.0f)
+                             .min_h(px(34.0f))
+                             .pl(6.0f)
+                             .pr(10.0f)
+                             .py(4.0f)
+                             .rounded(10.0f)
+                             .cursor(Cursor::Hand)
+                             .on_click([&ui, expanded_state_key, is_expanded]() {
+                                 ui.state().set_bool(expanded_state_key, !is_expanded);
+                                 ui.request_repaint();
+                             });
+    Style header_hover;
+    header_hover.bg = to_bamboo_color(palette.hover);
+    header_row.hover_style(header_hover);
 
-    section_header.child(text(is_collapsed ? "Show" : "Hide")
-                             .text_size(11.5f)
-                             .text_color(to_bamboo_color(palette.accent))
-                             .text_selectable(false));
-    section_container.child(section_header);
+    header_row.child(svg_icon(
+        is_expanded ? chat_icons::kChevronDown : icons::kChevronRight,
+        14.0f,
+        to_bamboo_color(palette.text_3)));
+    header_row.child(text("Sources")
+                         .text_size(12.5f)
+                         .font_weight(FontWeight::SemiBold)
+                         .text_color(to_bamboo_color(palette.text))
+                         .text_selectable(false));
+    header_row.child(text(count_label)
+                         .text_size(12.5f)
+                         .text_color(to_bamboo_color(palette.text_2))
+                         .text_selectable(false));
+    if (!files_summary.empty()) {
+        header_row.child(div()
+                             .grow(1.0f)
+                             .basis(px(0.0f))
+                             .flex()
+                             .justify_end()
+                             .child(text(files_summary)
+                                        .text_size(12.0f)
+                                        .text_color(to_bamboo_color(palette.text_3))
+                                        .ellipsis()
+                                        .text_selectable(false)));
+    }
+    strip_container.child(header_row);
 
-    if (!is_collapsed) {
-        Element cards_list = div().flex_col().gap(8.0f).px(10.0f).pb(10.0f);
+    if (is_expanded) {
+        Element cards_list = div().flex_col().gap(8.0f).px(8.0f).pb(8.0f).pt(2.0f);
         for (const auto& source_card : source_cards) {
-            Element source_card_element = div()
-                                              .flex_col()
-                                              .gap(4.0f)
-                                              .p(10.0f)
-                                              .rounded(metrics::kRadiusSm)
-                                              .border(1.0f, to_bamboo_color(palette.border_soft))
-                                              .bg(to_bamboo_color(palette.bg));
+            Element card_element = div()
+                                       .flex_col()
+                                       .rounded(6.0f)
+                                       .border(1.0f, to_bamboo_color(palette.border_alpha()))
+                                       .bg(to_bamboo_color(palette.bg));
 
-            Element metadata_row = div().flex().items_center().gap(8.0f).wrap();
+            Element metadata_row =
+                div().flex().items_baseline().gap(8.0f).pt(8.0f).px(12.0f).wrap();
             if (!source_card.kind.empty()) {
-                metadata_row.child(text(source_card.kind)
-                                       .text_size(11.0f)
-                                       .font_weight(FontWeight::SemiBold)
-                                       .text_color(to_bamboo_color(palette.accent))
-                                       .text_selectable(false));
+                metadata_row.child(
+                    text(source_card.kind)
+                        .text_size(11.5f)
+                        .font_weight(FontWeight::Bold)
+                        .text_color(to_bamboo_color(
+                            source_kind_accent_color(source_card.kind, palette)))
+                        .text_selectable(false));
             }
             if (!source_card.filename.empty()) {
                 metadata_row.child(text(source_card.filename)
-                                       .text_size(12.0f)
-                                       .font_weight(FontWeight::Medium)
-                                       .text_color(to_bamboo_color(palette.text))
+                                       .text_size(11.5f)
+                                       .text_color(to_bamboo_color(palette.text_2))
                                        .ellipsis());
             }
             if (!source_card.pages.empty()) {
                 metadata_row.child(text(source_card.pages)
                                        .text_size(11.5f)
                                        .text_color(to_bamboo_color(palette.text_3))
+                                       .shrink(0.0f)
                                        .text_selectable(false));
             }
-            source_card_element.child(metadata_row);
+            card_element.child(metadata_row);
 
             if (!source_card.excerpt.empty()) {
-                source_card_element.child(text(source_card.excerpt)
-                                              .text_size(13.0f)
-                                              .leading(1.45f)
-                                              .text_color(to_bamboo_color(palette.text_2))
-                                              .text_wrap(TextWrap::Wrap));
+                card_element.child(div()
+                                       .pt(6.0f)
+                                       .px(12.0f)
+                                       .pb(12.0f)
+                                       .child(text(source_card.excerpt)
+                                                  .text_size(13.5f)
+                                                  .leading(1.55f)
+                                                  .text_color(to_bamboo_color(palette.text_2))
+                                                  .text_wrap(TextWrap::Wrap)));
             }
             if (source_card.note.has_value() && !source_card.note->empty()) {
-                source_card_element.child(text(*source_card.note)
-                                              .text_size(12.0f)
-                                              .text_color(to_bamboo_color(palette.text_3))
-                                              .text_wrap(TextWrap::Wrap));
+                card_element.child(div()
+                                       .px(12.0f)
+                                       .pb(10.0f)
+                                       .child(text(*source_card.note)
+                                                  .text_size(12.0f)
+                                                  .text_color(
+                                                      to_bamboo_color(palette.status_pending))
+                                                  .text_wrap(TextWrap::Wrap)));
             }
-            cards_list.child(source_card_element);
+            cards_list.child(card_element);
         }
-        section_container.child(cards_list);
+        strip_container.child(cards_list);
     }
 
-    return section_container;
+    return strip_container;
 }
 
-bamboo::Element ChatView::render_stats_panel(bamboo::Ui& ui, const ViewModel& view_model) const {
-    using namespace bamboo;
-    const Palette& palette = view_model.palette;
-
-    Element panel = div()
-                        .flex_col()
-                        .w(px(kChatLayoutConfig.stats_panel_width))
-                        .h(pct(100.0f))
-                        .shrink(0.0f)
-                        .bg(to_bamboo_color(palette.sidebar))
-                        .border(1.0f, to_bamboo_color(palette.border_soft));
-
-    Element panel_header = div()
-                               .flex()
-                               .items_center()
-                               .justify_between()
-                               .px(14.0f)
-                               .py(12.0f)
-                               .shrink(0.0f);
-    panel_header.child(text("Chat Statistics")
-                           .text_size(14.0f)
-                           .font_weight(FontWeight::SemiBold)
-                           .text_color(to_bamboo_color(palette.text))
-                           .text_selectable(false));
-
-    Element refresh_button = build_compact_button(
-        "Refresh", palette, false, false, false, view_model.project_id.empty());
-    if (!view_model.project_id.empty()) {
-        AppState& state_reference = app_state_;
-        const std::string target_project_id = view_model.project_id;
-        refresh_button.on_click([&ui, &state_reference, target_project_id]() {
-            ChatView(state_reference).dispatch_refresh_stats(ui, target_project_id);
-        });
-    }
-    panel_header.child(refresh_button);
-    panel.child(panel_header);
-    panel.child(
-        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
-
-    ScrollOptions scroll_options;
-    scroll_options.enabled = true;
-    scroll_options.axis = ScrollAxis::Vertical;
-    scroll_options.mode = ScrollbarMode::Auto;
-
-    Element panel_body = div()
-                             .flex_col()
-                             .grow(1.0f)
-                             .basis(px(0.0f))
-                             .full_width()
-                             .p(14.0f)
-                             .gap(12.0f)
-                             .scroll_options(scroll_options)
-                             .scroll_key(kChatLayoutConfig.stats_scroll_key);
-
-    if (!view_model.project_stats.has_value()) {
-        panel_body.child(text("No usage statistics loaded for this project yet.")
-                             .text_size(12.5f)
-                             .leading(1.45f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_wrap(TextWrap::Wrap));
-        panel.child(panel_body);
-        return panel;
-    }
-
-    const ConversationStats& conversation_stats = *view_model.project_stats;
-    auto build_stat_row = [&palette](
-                              const std::string& label,
-                              const std::string& formatted_value,
-                              bool emphasize) {
-        Element stat_row_element = div().flex().items_center().justify_between().full_width();
-        stat_row_element.child(
-            text(label)
-                .text_size(12.5f)
-                .text_color(to_bamboo_color(emphasize ? palette.text : palette.text_2))
-                .font_weight(emphasize ? FontWeight::SemiBold : FontWeight::Regular)
-                .text_selectable(false));
-        stat_row_element.child(
-            text(formatted_value)
-                .text_size(emphasize ? 14.0f : 12.5f)
-                .font_weight(emphasize ? FontWeight::SemiBold : FontWeight::Medium)
-                .text_color(to_bamboo_color(emphasize ? palette.accent : palette.text)));
-        return stat_row_element;
-    };
-
-    Element totals_card = div()
-                              .flex_col()
-                              .gap(8.0f)
-                              .p(12.0f)
-                              .rounded(metrics::kRadiusMd)
-                              .border(1.0f, to_bamboo_color(palette.border_soft))
-                              .bg(to_bamboo_color(palette.elevated));
-    totals_card.child(build_stat_row(
-        "Total tokens", conversation::format_token_count(conversation_stats.total_tokens), true));
-    totals_card.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)));
-    totals_card.child(build_stat_row(
-        "Prompt", conversation::format_token_count(conversation_stats.prompt_tokens), false));
-    totals_card.child(build_stat_row(
-        "Completion",
-        conversation::format_token_count(conversation_stats.completion_tokens),
-        false));
-    if (conversation_stats.untracked_replies > 0) {
-        totals_card.child(build_stat_row(
-            "Untracked replies", std::to_string(conversation_stats.untracked_replies), false));
-    }
-    panel_body.child(totals_card);
-
-    panel_body.child(text("By model")
-                         .text_size(12.0f)
-                         .font_weight(FontWeight::SemiBold)
-                         .text_color(to_bamboo_color(palette.text_3))
-                         .text_selectable(false));
-
-    if (conversation_stats.models.empty()) {
-        panel_body.child(text("No model calls recorded.")
-                             .text_size(12.5f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_selectable(false));
-    } else {
-        for (const auto& model_stat : conversation_stats.models) {
-            Element model_card = div()
-                                     .flex_col()
-                                     .gap(6.0f)
-                                     .p(10.0f)
-                                     .rounded(metrics::kRadiusMd)
-                                     .border(1.0f, to_bamboo_color(palette.border_soft))
-                                     .bg(to_bamboo_color(palette.elevated));
-
-            const std::string model_title = model_stat.model.value_or("Unknown model");
-            const std::string provider_subtitle = model_stat.provider.value_or("");
-            model_card.child(text(model_title)
-                                 .text_size(13.0f)
-                                 .font_weight(FontWeight::SemiBold)
-                                 .text_color(to_bamboo_color(palette.text))
-                                 .ellipsis());
-            if (!provider_subtitle.empty()) {
-                model_card.child(
-                    text(provider_subtitle + " · " + std::to_string(model_stat.calls) +
-                         (model_stat.calls == 1 ? " call" : " calls"))
-                        .text_size(11.5f)
-                        .text_color(to_bamboo_color(palette.text_3))
-                        .text_selectable(false));
-            }
-            model_card.child(build_stat_row(
-                "Total", conversation::format_token_count(model_stat.total_tokens), false));
-            model_card.child(build_stat_row(
-                "In / Out",
-                conversation::format_token_count(model_stat.prompt_tokens) + " / " +
-                    conversation::format_token_count(model_stat.completion_tokens),
-                false));
-            panel_body.child(model_card);
-        }
-    }
-
-    if (!conversation_stats.tools.empty()) {
-        panel_body.child(text("Tool usage")
-                             .text_size(12.0f)
-                             .font_weight(FontWeight::SemiBold)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_selectable(false));
-        Element tools_card = div()
-                                 .flex_col()
-                                 .gap(6.0f)
-                                 .p(10.0f)
-                                 .rounded(metrics::kRadiusMd)
-                                 .border(1.0f, to_bamboo_color(palette.border_soft))
-                                 .bg(to_bamboo_color(palette.elevated));
-        for (const auto& [tool_name, invocation_count] : conversation_stats.tools) {
-            tools_card.child(build_stat_row(tool_name, std::to_string(invocation_count), false));
-        }
-        panel_body.child(tools_card);
-    }
-
-    panel.child(panel_body);
-    return panel;
-}
-
-bamboo::Element ChatView::render_header_strip(
-    bamboo::Ui& ui, const ViewModel& view_model, bool confirming_clear) const {
+bamboo::Element ChatView::render_floating_toolbar(
+    bamboo::Ui& ui, const ViewModel& view_model, bool confirming_delete) const {
     using namespace bamboo;
     const Palette& palette = view_model.palette;
     AppState& state_reference = app_state_;
 
-    Element header = div()
-                         .flex()
-                         .items_center()
-                         .justify_between()
-                         .full_width()
-                         .min_h(px(kChatLayoutConfig.header_min_height))
-                         .px(kChatLayoutConfig.header_padding_x)
-                         .py(kChatLayoutConfig.header_padding_y)
-                         .gap(kChatLayoutConfig.header_gap)
-                         .shrink(0.0f)
-                         .bg(to_bamboo_color(palette.elevated));
-
-    Element title_group = div().flex().items_center().gap(10.0f).grow(1.0f).basis(px(0.0f));
-    title_group.child(text(view_model.has_project ? view_model.project_title : "Chat")
-                          .text_size(15.0f)
-                          .font_weight(FontWeight::SemiBold)
-                          .text_color(to_bamboo_color(palette.text))
-                          .ellipsis()
-                          .text_selectable(false));
-    if (view_model.chat_streaming) {
-        Element replying_badge = div()
-                                     .flex()
-                                     .items_center()
-                                     .gap(5.0f)
-                                     .px(8.0f)
-                                     .py(2.0f)
-                                     .rounded_full()
-                                     .bg(to_bamboo_color(palette.active))
-                                     .shrink(0.0f);
-        replying_badge.child(div()
-                                 .size(px(6.0f), px(6.0f))
-                                 .rounded_full()
-                                 .bg(to_bamboo_color(palette.status_running)));
-        replying_badge.child(text("Replying")
-                                 .text_size(11.0f)
-                                 .font_weight(FontWeight::Medium)
-                                 .text_color(to_bamboo_color(palette.status_running))
-                                 .text_selectable(false));
-        title_group.child(replying_badge);
-    }
-    header.child(title_group);
-
-    Element header_controls = div().flex().items_center().gap(8.0f).shrink(0.0f);
+    Element toolbar = div()
+                          .absolute()
+                          .top(kChatLayoutConfig.toolbar_top)
+                          .right(kChatLayoutConfig.toolbar_right)
+                          .index(20)
+                          .flex()
+                          .items_center()
+                          .gap(kChatLayoutConfig.toolbar_gap);
 
     if (!view_model.model_choices.empty()) {
         const std::size_t active_index = view_model.active_model_index.value_or(0);
@@ -852,15 +803,15 @@ bamboo::Element ChatView::render_header_strip(
         select_props.placeholder = "Select model";
         select_props.width = kChatLayoutConfig.model_select_width;
         select_props.height = kChatLayoutConfig.model_select_height;
-        select_props.radius = metrics::kRadiusControl;
+        select_props.radius = 9999.0f;
         select_props.border_width = 1.0f;
         select_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
-        select_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
-        select_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        select_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        select_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
         select_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
-        select_props.text_size = 12.5f;
+        select_props.text_size = 12.0f;
         select_props.weight = "medium";
-        select_props.padding_x = 10.0f;
+        select_props.padding_x = 12.0f;
         select_props.selected_background = TextUtils::format_hex_rgb(palette.active.rgb);
         select_props.menu.min_width = kChatLayoutConfig.model_select_menu_min_width;
         select_props.menu.background = TextUtils::format_hex_rgb(palette.dialog.rgb);
@@ -890,49 +841,77 @@ bamboo::Element ChatView::render_header_strip(
             };
             select_props.menu.items.push_back(std::move(menu_item));
         }
-        header_controls.child(select::build(ui, select_props));
-
-        if (view_model.model_choices.size() > 1) {
-            const std::size_t next_model_index =
-                (active_index + 1) % view_model.model_choices.size();
-            const auto& next_model_choice = view_model.model_choices[next_model_index];
-            Element cycle_model_button = build_compact_button(
-                "Next", palette, false, false, false, view_model.chat_streaming);
-            if (!view_model.chat_streaming) {
-                cycle_model_button.on_click(
-                    [&state_reference, &ui, connection_id = next_model_choice.connection_id,
-                     model_id = next_model_choice.model_id]() {
-                        {
-                            std::lock_guard<std::mutex> lock(state_reference.mu);
-                            state_reference.selected_connection_id = connection_id;
-                            state_reference.selected_model_id = model_id;
-                            persist_selected_model_locked(state_reference);
-                        }
-                        ui.request_repaint();
-                    });
-            }
-            header_controls.child(cycle_model_button);
-        }
-    } else {
-        Element connect_model_button =
-            build_compact_button("Connect Model", palette, false, false, false, false);
-        connect_model_button.on_click([&state_reference, &ui]() {
-            {
-                std::lock_guard<std::mutex> lock(state_reference.mu);
-                state_reference.settings_open = true;
-            }
-            ui.request_repaint();
-        });
-        header_controls.child(connect_model_button);
+        toolbar.child(select::build(ui, select_props));
     }
 
-    Element stats_toggle_button = build_compact_button(
-        "Stats", palette, false, false, view_model.show_chat_stats, !view_model.has_project);
+    const bool has_chat = view_model.has_project && !view_model.grouped_replies.empty();
+    if (has_chat) {
+        if (confirming_delete && !view_model.chat_streaming) {
+            const std::string target_project_id = view_model.project_id;
+            Element confirm_pill = div()
+                                       .flex()
+                                       .items_center()
+                                       .gap(8.0f)
+                                       .pl(12.0f)
+                                       .pr(4.0f)
+                                       .py(4.0f)
+                                       .rounded_full()
+                                       .border(1.0f, to_bamboo_color(palette.border))
+                                       .bg(to_bamboo_color(palette.elevated))
+                                       .shadow(make_soft_shadow(palette, 6.0f, 18.0f));
+            confirm_pill.child(text("Delete this chat and its tool history?")
+                                   .text_size(12.5f)
+                                   .text_color(to_bamboo_color(palette.text))
+                                   .text_selectable(false));
+
+            Element cancel_button =
+                build_toolbar_pill("Cancel", palette, false, false, false);
+            cancel_button.on_click([&ui]() {
+                ui.state().set_bool(kChatLayoutConfig.confirm_delete_state_key, false);
+                ui.request_repaint();
+            });
+            Element confirm_button =
+                build_toolbar_pill("Delete", palette, true, false, false);
+            confirm_button.on_click([&ui, &state_reference, target_project_id]() {
+                ChatView(state_reference).dispatch_clear_conversation(ui, target_project_id);
+            });
+            confirm_pill.child(cancel_button);
+            confirm_pill.child(confirm_button);
+            toolbar.child(confirm_pill);
+        } else {
+            Element delete_button = build_toolbar_pill(
+                "Delete chat", palette, false, false, view_model.chat_streaming);
+            if (!view_model.chat_streaming) {
+                delete_button.on_click([&ui]() {
+                    ui.state().set_bool(kChatLayoutConfig.confirm_delete_state_key, true);
+                    ui.request_repaint();
+                });
+            }
+            toolbar.child(delete_button);
+        }
+    }
+
+    Element stats_toggle = div()
+                               .size(px(kChatLayoutConfig.pill_height),
+                                     px(kChatLayoutConfig.pill_height))
+                               .flex()
+                               .items_center()
+                               .justify_center()
+                               .rounded_full()
+                               .border(1.0f, to_bamboo_color(palette.border))
+                               .bg(to_bamboo_color(
+                                   view_model.show_chat_stats ? palette.active : palette.elevated))
+                               .shrink(0.0f);
     if (view_model.has_project) {
+        stats_toggle.cursor(Cursor::Hand);
+        Style toggle_hover;
+        toggle_hover.bg = to_bamboo_color(palette.hover);
+        stats_toggle.hover_style(toggle_hover);
+
         const std::string target_project_id = view_model.project_id;
         const bool has_cached_stats = view_model.project_stats.has_value();
         const bool next_show_stats = !view_model.show_chat_stats;
-        stats_toggle_button.on_click(
+        stats_toggle.on_click(
             [&state_reference, &ui, target_project_id, has_cached_stats, next_show_stats]() {
                 if (const auto chat_controller = state_reference.chat_controller) {
                     chat_controller->set_show_stats(next_show_stats);
@@ -947,40 +926,16 @@ bamboo::Element ChatView::render_header_strip(
                     ui.request_repaint();
                 }
             });
-    }
-    header_controls.child(stats_toggle_button);
-
-    const bool can_clear_chat = view_model.has_project && !view_model.chat_streaming &&
-                                !view_model.grouped_replies.empty();
-    if (confirming_clear && can_clear_chat) {
-        const std::string target_project_id = view_model.project_id;
-        Element confirm_clear_button =
-            build_compact_button("Confirm Clear", palette, false, true, false, false);
-        confirm_clear_button.on_click([&ui, &state_reference, target_project_id]() {
-            ChatView(state_reference).dispatch_clear_conversation(ui, target_project_id);
-        });
-        Element cancel_clear_button =
-            build_compact_button("Cancel", palette, false, false, false, false);
-        cancel_clear_button.on_click([&ui]() {
-            ui.state().set_bool(kChatLayoutConfig.confirm_clear_state_key, false);
-            ui.request_repaint();
-        });
-        header_controls.child(confirm_clear_button);
-        header_controls.child(cancel_clear_button);
     } else {
-        Element clear_chat_button =
-            build_compact_button("Clear Chat", palette, false, false, false, !can_clear_chat);
-        if (can_clear_chat) {
-            clear_chat_button.on_click([&ui]() {
-                ui.state().set_bool(kChatLayoutConfig.confirm_clear_state_key, true);
-                ui.request_repaint();
-            });
-        }
-        header_controls.child(clear_chat_button);
+        stats_toggle.opacity(0.55f);
     }
+    stats_toggle.child(svg_icon(
+        chat_icons::kStats,
+        15.0f,
+        to_bamboo_color(view_model.show_chat_stats ? palette.text : palette.text_2)));
+    toolbar.child(stats_toggle);
 
-    header.child(header_controls);
-    return header;
+    return toolbar;
 }
 
 bamboo::Element ChatView::render_error_banner(bamboo::Ui& ui, const ViewModel& view_model) const {
@@ -988,15 +943,18 @@ bamboo::Element ChatView::render_error_banner(bamboo::Ui& ui, const ViewModel& v
     const Palette& palette = view_model.palette;
     AppState& state_reference = app_state_;
 
+    Element error_wrapper = div().full_width().px(24.0f).pt(48.0f).shrink(0.0f);
     Element error_banner = div()
                                .flex()
                                .items_center()
                                .justify_between()
                                .gap(12.0f)
                                .full_width()
-                               .px(18.0f)
+                               .max_w(px(kChatLayoutConfig.timeline_max_width))
+                               .margin_auto_x()
+                               .px(14.0f)
                                .py(10.0f)
-                               .shrink(0.0f)
+                               .rounded(metrics::kRadiusMd)
                                .bg(to_bamboo_color(palette.danger_surface))
                                .border(1.0f, to_bamboo_color(palette.danger_border));
     error_banner.child(text(*view_model.error_message)
@@ -1004,7 +962,7 @@ bamboo::Element ChatView::render_error_banner(bamboo::Ui& ui, const ViewModel& v
                            .text_color(to_bamboo_color(palette.danger))
                            .text_wrap(TextWrap::Wrap)
                            .grow(1.0f));
-    Element dismiss_button = build_compact_button("Dismiss", palette, false, true, false, false);
+    Element dismiss_button = build_toolbar_pill("Dismiss", palette, true, false, false);
     dismiss_button.on_click([&state_reference, &ui]() {
         if (const auto chat_controller = state_reference.chat_controller) {
             chat_controller->clear_error();
@@ -1016,13 +974,13 @@ bamboo::Element ChatView::render_error_banner(bamboo::Ui& ui, const ViewModel& v
         ui.request_repaint();
     });
     error_banner.child(dismiss_button);
-    return error_banner;
+    error_wrapper.child(error_banner);
+    return error_wrapper;
 }
 
 bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_model) const {
     using namespace bamboo;
     const Palette& palette = view_model.palette;
-    AppState& state_reference = app_state_;
 
     ScrollOptions timeline_scroll_options;
     timeline_scroll_options.enabled = true;
@@ -1039,184 +997,192 @@ bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_
                                     .scroll_options(timeline_scroll_options)
                                     .scroll_key(kChatLayoutConfig.chat_scroll_key);
 
+    if (!view_model.has_project) {
+        Element empty_state = div()
+                                  .flex_col()
+                                  .items_center()
+                                  .full_width()
+                                  .max_w(px(kChatLayoutConfig.empty_state_max_width))
+                                  .margin_auto_x()
+                                  .pt(kChatLayoutConfig.empty_state_padding_top)
+                                  .pb(kChatLayoutConfig.empty_state_padding_bottom)
+                                  .px(24.0f)
+                                  .gap(8.0f);
+        empty_state.child(text("No project selected")
+                              .text_size(18.0f)
+                              .font_weight(FontWeight::Medium)
+                              .text_color(to_bamboo_color(palette.text))
+                              .text_selectable(false));
+        empty_state.child(
+            text("Choose a project from the sidebar or create a new one to begin chatting.")
+                .text_size(13.0f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_align(TextAlign::Center)
+                .text_wrap(TextWrap::Wrap)
+                .text_selectable(false));
+        timeline_viewport.child(empty_state);
+        return timeline_viewport;
+    }
+
+    if (view_model.grouped_replies.empty() && !view_model.chat_streaming) {
+        Element empty_state = div()
+                                  .flex_col()
+                                  .items_center()
+                                  .full_width()
+                                  .max_w(px(kChatLayoutConfig.empty_state_max_width))
+                                  .margin_auto_x()
+                                  .pt(kChatLayoutConfig.empty_state_padding_top)
+                                  .pb(kChatLayoutConfig.empty_state_padding_bottom)
+                                  .px(24.0f)
+                                  .gap(8.0f);
+        empty_state.child(text("Start this project")
+                              .text_size(18.0f)
+                              .font_weight(FontWeight::Medium)
+                              .text_color(to_bamboo_color(palette.text))
+                              .text_selectable(false));
+        empty_state.child(
+            text("Ask a question, draft a paragraph, or paste notes into the composer below.")
+                .text_size(13.0f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_align(TextAlign::Center)
+                .text_wrap(TextWrap::Wrap)
+                .text_selectable(false));
+        timeline_viewport.child(empty_state);
+        return timeline_viewport;
+    }
+
     Element timeline_content = div()
                                    .flex_col()
                                    .full_width()
                                    .max_w(px(kChatLayoutConfig.timeline_max_width))
                                    .margin_auto_x()
-                                   .px(kChatLayoutConfig.timeline_padding)
-                                   .py(kChatLayoutConfig.timeline_padding)
-                                   .gap(kChatLayoutConfig.timeline_gap);
+                                   .px(kChatLayoutConfig.timeline_padding_x)
+                                   .pt(kChatLayoutConfig.timeline_padding_top)
+                                   .pb(kChatLayoutConfig.timeline_padding_bottom)
+                                   .font_family(std::string(metrics::kProseFont));
 
-    if (!view_model.has_project) {
-        Element empty_state = div()
-                                  .flex_col()
-                                  .items_center()
-                                  .justify_center()
-                                  .full_width()
-                                  .py(kChatLayoutConfig.empty_state_padding_y)
-                                  .gap(10.0f);
-        empty_state.child(text("No project selected")
-                              .text_size(18.0f)
-                              .font_weight(FontWeight::SemiBold)
-                              .text_color(to_bamboo_color(palette.text))
-                              .text_selectable(false));
-        empty_state.child(
-            text("Choose a project from the sidebar or create a new one to begin chatting.")
-                .text_size(13.5f)
-                .text_color(to_bamboo_color(palette.text_3))
-                .text_align(TextAlign::Center)
-                .text_wrap(TextWrap::Wrap)
-                .text_selectable(false));
-        timeline_content.child(empty_state);
-    } else if (view_model.grouped_replies.empty() && !view_model.chat_streaming) {
-        Element empty_state = div()
-                                  .flex_col()
-                                  .items_center()
-                                  .justify_center()
-                                  .full_width()
-                                  .py(kChatLayoutConfig.empty_state_padding_y)
-                                  .gap(10.0f);
-        empty_state.child(text("Start a conversation")
-                              .text_size(18.0f)
-                              .font_weight(FontWeight::SemiBold)
-                              .text_color(to_bamboo_color(palette.text))
-                              .text_selectable(false));
-        empty_state.child(text("Ask a question, draft a paragraph, or discuss your sources below.")
-                              .text_size(13.5f)
-                              .text_color(to_bamboo_color(palette.text_3))
-                              .text_align(TextAlign::Center)
-                              .text_wrap(TextWrap::Wrap)
-                              .text_selectable(false));
-        if (view_model.model_choices.empty()) {
-            Element open_settings_button =
-                build_compact_button("Open Provider Settings", palette, true, false, false, false);
-            open_settings_button.on_click([&state_reference, &ui]() {
-                {
-                    std::lock_guard<std::mutex> lock(state_reference.mu);
-                    state_reference.settings_open = true;
-                }
-                ui.request_repaint();
-            });
-            empty_state.child(div().pt(8.0f).child(open_settings_button));
-        }
-        timeline_content.child(empty_state);
-    } else {
-        const auto& grouped_replies = view_model.grouped_replies;
-        bool has_streaming_message = false;
+    const auto& grouped_replies = view_model.grouped_replies;
+    bool has_streaming_message = false;
 
-        for (std::size_t reply_index = 0; reply_index < grouped_replies.size(); ++reply_index) {
-            const auto& grouped_reply = grouped_replies[reply_index];
-            const auto& message = grouped_reply.message;
+    for (std::size_t reply_index = 0; reply_index < grouped_replies.size(); ++reply_index) {
+        const auto& grouped_reply = grouped_replies[reply_index];
+        const auto& message = grouped_reply.message;
+        const bool has_sources = !grouped_reply.sources.empty();
+        const float bottom_spacing = has_sources ? kChatLayoutConfig.timeline_tight_gap
+                                                 : kChatLayoutConfig.timeline_message_gap;
 
-            if (message.role == Role::User) {
-                Element message_row = div().flex().justify_end().full_width();
-                Element user_bubble = div()
-                                          .max_w(px(kChatLayoutConfig.user_bubble_max_width))
-                                          .px(16.0f)
-                                          .py(10.0f)
-                                          .rounded(kChatLayoutConfig.user_bubble_radius)
-                                          .bg(to_bamboo_color(palette.active))
-                                          .border(1.0f, to_bamboo_color(palette.border_soft));
-                user_bubble.child(text(message.content)
-                                      .text_size(14.5f)
-                                      .leading(1.5f)
-                                      .text_color(to_bamboo_color(palette.text))
-                                      .text_wrap(TextWrap::Wrap)
-                                      .text_selectable(true));
-                message_row.child(user_bubble);
-                timeline_content.child(message_row);
-            } else {
-                const bool is_streaming = (message.status == MessageStatus::Streaming);
-                if (is_streaming) {
-                    has_streaming_message = true;
-                }
-
-                Element assistant_turn = div().flex_col().full_width().gap(8.0f);
-
-                if (!message.content.empty()) {
-                    markdown::ViewProps markdown_props;
-                    markdown_props.source = message.content;
-                    markdown_props.key = "cowriter_chat_markdown_" +
-                                         (message.id.empty() ? std::to_string(reply_index)
-                                                             : message.id);
-                    markdown_props.selectable = true;
-                    markdown_props.streaming = is_streaming;
-                    markdown_props.streaming_caret = markdown::StreamingCaretMode::Block;
-                    markdown_props.streaming_color = to_bamboo_color(palette.accent);
-                    markdown_props.scroll = false;
-                    markdown_props.copy_button = true;
-                    markdown_props.highlight = true;
-                    markdown_props.typography.size = 15.0f;
-                    markdown_props.typography.line_height = 1.62f;
-                    markdown_props.typography.text = to_bamboo_color(palette.text);
-                    markdown_props.typography.muted = to_bamboo_color(palette.text_3);
-                    markdown_props.typography.heading = to_bamboo_color(palette.text);
-                    markdown_props.typography.link = to_bamboo_color(palette.accent);
-                    markdown_props.typography.border = to_bamboo_color(palette.border);
-                    markdown_props.typography.code_bg = to_bamboo_color(palette.elevated);
-                    markdown_props.typography.quote_bar = to_bamboo_color(palette.accent);
-                    markdown_props.typography.table_header_bg = to_bamboo_color(palette.elevated);
-                    assistant_turn.child(markdown::view(ui, markdown_props));
-                } else if (is_streaming) {
-                    assistant_turn.child(text("Drafting...")
-                                             .text_size(13.5f)
-                                             .text_color(to_bamboo_color(palette.text_3))
-                                             .text_selectable(false));
-                }
-
-                if (message.status == MessageStatus::Stopped) {
-                    assistant_turn.child(text("Response stopped")
-                                             .text_size(12.0f)
-                                             .text_color(to_bamboo_color(palette.text_3))
-                                             .text_selectable(false));
-                } else if (message.status == MessageStatus::Error) {
-                    assistant_turn.child(text("Response interrupted by an error")
-                                             .text_size(12.0f)
-                                             .text_color(to_bamboo_color(palette.danger))
-                                             .text_selectable(false));
-                }
-
-                if (!grouped_reply.sources.empty()) {
-                    const std::string source_section_id =
-                        message.id.empty() ? ("turn_" + std::to_string(reply_index)) : message.id;
-                    assistant_turn.child(render_source_cards_section(
-                        ui, source_section_id, grouped_reply.sources, palette));
-                }
-
-                timeline_content.child(assistant_turn);
-            }
-        }
-
-        if (view_model.chat_streaming) {
-            std::string status_phrase;
-            if (view_model.active_tool_phrase.has_value() &&
-                !view_model.active_tool_phrase->empty()) {
-                status_phrase = *view_model.active_tool_phrase;
-            } else if (!has_streaming_message) {
-                status_phrase = "Thinking...";
-            } else {
-                status_phrase = "Streaming response...";
+        if (message.role == Role::User) {
+            Element user_row = div().flex_col().items_end().full_width().pb(bottom_spacing);
+            Element user_bubble = div()
+                                      .max_w(px(kChatLayoutConfig.user_bubble_max_width))
+                                      .px(16.0f)
+                                      .py(10.0f)
+                                      .rounded(kChatLayoutConfig.user_bubble_radius)
+                                      .bg(to_bamboo_color(palette.active));
+            user_bubble.child(text(message.content)
+                                  .text_size(16.0f)
+                                  .leading(1.55f)
+                                  .text_color(to_bamboo_color(palette.text))
+                                  .text_wrap(TextWrap::Wrap)
+                                  .text_selectable(true));
+            user_row.child(user_bubble);
+            user_row.child(render_message_actions(ui, message, palette));
+            timeline_content.child(user_row);
+        } else {
+            const bool is_streaming = (message.status == MessageStatus::Streaming);
+            if (is_streaming) {
+                has_streaming_message = true;
             }
 
-            Element streaming_indicator = div()
-                                              .flex()
-                                              .items_center()
-                                              .gap(8.0f)
-                                              .px(12.0f)
-                                              .py(8.0f)
-                                              .rounded(metrics::kRadiusMd)
-                                              .bg(to_bamboo_color(palette.elevated))
-                                              .border(1.0f, to_bamboo_color(palette.border_soft));
-            streaming_indicator.child(div()
-                                          .size(px(8.0f), px(8.0f))
-                                          .rounded_full()
-                                          .bg(to_bamboo_color(palette.status_running)));
-            streaming_indicator.child(text(status_phrase)
-                                          .text_size(13.0f)
-                                          .text_color(to_bamboo_color(palette.text_2))
-                                          .text_selectable(false));
-            timeline_content.child(streaming_indicator);
+            Element assistant_row = div().flex_col().full_width().pb(bottom_spacing);
+
+            if (!message.content.empty()) {
+                markdown::ViewProps markdown_props;
+                markdown_props.source = message.content;
+                markdown_props.key = "cowriter_chat_markdown_" +
+                                     (message.id.empty() ? std::to_string(reply_index)
+                                                         : message.id);
+                markdown_props.selectable = true;
+                markdown_props.streaming = is_streaming;
+                markdown_props.streaming_caret = markdown::StreamingCaretMode::Block;
+                markdown_props.streaming_color = to_bamboo_color(palette.text_3);
+                markdown_props.scroll = false;
+                markdown_props.copy_button = true;
+                markdown_props.highlight = true;
+                markdown_props.typography.size = 16.0f;
+                markdown_props.typography.line_height = 1.68f;
+                markdown_props.typography.block_gap = 15.0f;
+                markdown_props.typography.heading_scale = {1.4f, 1.2f, 1.05f, 1.0f, 0.96f, 0.92f};
+                markdown_props.typography.heading_weight = FontWeight::Bold;
+                markdown_props.typography.font_family = std::string(metrics::kProseFont);
+                markdown_props.typography.code_scale = 0.86f;
+                markdown_props.typography.text = to_bamboo_color(palette.text);
+                markdown_props.typography.muted = to_bamboo_color(palette.text_3);
+                markdown_props.typography.heading = to_bamboo_color(palette.text);
+                markdown_props.typography.link = to_bamboo_color(palette.accent);
+                markdown_props.typography.border = to_bamboo_color(palette.border);
+                markdown_props.typography.code_bg = to_bamboo_color(palette.sidebar);
+                markdown_props.typography.quote_bar = to_bamboo_color(palette.field_border);
+                markdown_props.typography.table_header_bg = to_bamboo_color(palette.hover);
+                assistant_row.child(markdown::view(ui, markdown_props));
+            } else if (is_streaming) {
+                assistant_row.child(build_typing_indicator("Drafting", palette));
+            }
+
+            if (message.status == MessageStatus::Stopped) {
+                assistant_row.child(div()
+                                        .pt(8.0f)
+                                        .child(text("Response stopped")
+                                                   .text_size(11.0f)
+                                                   .text_color(to_bamboo_color(palette.text_3))
+                                                   .text_selectable(false)));
+            } else if (message.status == MessageStatus::Error) {
+                assistant_row.child(div()
+                                        .pt(8.0f)
+                                        .child(text("Response interrupted by an error")
+                                                   .text_size(11.0f)
+                                                   .text_color(to_bamboo_color(palette.danger))
+                                                   .text_selectable(false)));
+            }
+
+            if (!is_streaming) {
+                assistant_row.child(render_message_actions(ui, message, palette));
+            }
+
+            timeline_content.child(assistant_row);
+
+            if (has_sources) {
+                const std::string source_section_id =
+                    message.id.empty() ? ("turn_" + std::to_string(reply_index)) : message.id;
+                timeline_content.child(div()
+                                           .full_width()
+                                           .pb(kChatLayoutConfig.timeline_message_gap)
+                                           .child(render_sources_strip(
+                                               ui,
+                                               source_section_id,
+                                               grouped_reply.sources,
+                                               palette)));
+            }
+        }
+    }
+
+    if (view_model.chat_streaming) {
+        if (view_model.active_tool_phrase.has_value() && !view_model.active_tool_phrase->empty()) {
+            Element activity_line =
+                div().flex().items_center().gap(9.0f).min_h(px(28.0f)).pb(34.0f);
+            activity_line.child(div()
+                                    .size(px(7.0f), px(7.0f))
+                                    .rounded_full()
+                                    .bg(to_bamboo_color(palette.status_running))
+                                    .shrink(0.0f));
+            activity_line.child(text(*view_model.active_tool_phrase)
+                                    .text_size(13.0f)
+                                    .text_color(to_bamboo_color(palette.text_3))
+                                    .text_selectable(false));
+            timeline_content.child(activity_line);
+        } else if (!has_streaming_message) {
+            timeline_content.child(
+                div().pb(34.0f).child(build_typing_indicator("Thinking", palette)));
         }
     }
 
@@ -1234,20 +1200,51 @@ bamboo::Element ChatView::render_composer_footer(
                          .flex_col()
                          .full_width()
                          .px(kChatLayoutConfig.footer_padding_x)
-                         .py(kChatLayoutConfig.footer_padding_y)
-                         .shrink(0.0f)
-                         .bg(to_bamboo_color(palette.bg));
+                         .pt(kChatLayoutConfig.footer_padding_top)
+                         .pb(kChatLayoutConfig.footer_padding_bottom)
+                         .shrink(0.0f);
+
+    Element footer_inner = div()
+                               .flex_col()
+                               .full_width()
+                               .max_w(px(kChatLayoutConfig.timeline_max_width))
+                               .margin_auto_x();
+
+    const bool needs_model = view_model.model_choices.empty();
+    if (needs_model) {
+        Element model_notice =
+            div().flex().items_center().justify_center().gap(4.0f).pb(8.0f);
+        Element settings_link = text("Choose a chat model in Settings")
+                                    .text_size(12.5f)
+                                    .text_color(to_bamboo_color(palette.accent))
+                                    .cursor(Cursor::Hand)
+                                    .on_click([&state_reference, &ui]() {
+                                        {
+                                            std::lock_guard<std::mutex> lock(state_reference.mu);
+                                            state_reference.settings_open = true;
+                                        }
+                                        ui.request_repaint();
+                                    });
+        model_notice.child(settings_link);
+        model_notice.child(text("to start chatting.")
+                               .text_size(12.5f)
+                               .text_color(to_bamboo_color(palette.text_3))
+                               .text_selectable(false));
+        footer_inner.child(model_notice);
+    }
 
     Element composer_card = div()
-                                .flex_col()
+                                .flex()
+                                .items_end()
+                                .gap(8.0f)
                                 .full_width()
-                                .max_w(px(kChatLayoutConfig.timeline_max_width))
-                                .margin_auto_x()
-                                .p(10.0f)
-                                .gap(10.0f)
-                                .rounded(metrics::kRadiusLg)
+                                .pl(12.0f)
+                                .pr(8.0f)
+                                .py(8.0f)
+                                .rounded(kChatLayoutConfig.composer_radius)
                                 .border(1.0f, to_bamboo_color(palette.border))
-                                .bg(to_bamboo_color(palette.elevated));
+                                .bg(to_bamboo_color(palette.elevated))
+                                .shadow(make_soft_shadow(palette, 14.0f, 42.0f));
 
     const int compose_round = ui.state().get_int(kChatLayoutConfig.compose_round_state_key, 0);
     multilineinput::MultilineInputProps composer_input_props;
@@ -1259,17 +1256,17 @@ bamboo::Element ChatView::render_composer_footer(
     composer_input_props.size = 14.5f;
     composer_input_props.height = kChatLayoutConfig.composer_height;
     composer_input_props.min_height = kChatLayoutConfig.composer_min_height;
-    composer_input_props.padding_x = 10.0f;
-    composer_input_props.radius = metrics::kRadiusMd;
-    composer_input_props.border_width = 1.0f;
-    composer_input_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
-    composer_input_props.background = TextUtils::format_hex_rgb(palette.field_bg.rgb);
+    composer_input_props.padding_x = 4.0f;
+    composer_input_props.radius = 0.0f;
+    composer_input_props.border = 0.0f;
+    composer_input_props.border_width = 0.0f;
+    composer_input_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
     composer_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     composer_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
     composer_input_props.disabled = !view_model.has_project || view_model.chat_streaming;
 
     Element composer_input = multilineinput::build(composer_input_props);
-    composer_input.full_width();
+    composer_input.grow(1.0f).basis(px(0.0f));
     composer_input.on_text_change([&state_reference, &ui](const std::string& draft_text) {
         {
             std::lock_guard<std::mutex> lock(state_reference.mu);
@@ -1279,41 +1276,346 @@ bamboo::Element ChatView::render_composer_footer(
     });
     composer_card.child(composer_input);
 
-    Element action_row = div().flex().items_center().justify_between().full_width().gap(10.0f);
-    if (view_model.model_choices.empty()) {
-        action_row.child(text("No AI provider connected — configure one in Settings.")
-                             .text_size(12.0f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .text_selectable(false));
-    } else {
-        const std::size_t active_index = view_model.active_model_index.value_or(0);
-        action_row.child(text("Using " + view_model.model_choices[active_index].display_label)
-                             .text_size(12.0f)
-                             .text_color(to_bamboo_color(palette.text_3))
-                             .ellipsis()
-                             .text_selectable(false));
-    }
-
     if (view_model.chat_streaming) {
-        Element stop_button = build_compact_button("Stop", palette, false, true, false, false);
-        stop_button.on_click(
-            [&ui, &state_reference]() { ChatView(state_reference).dispatch_stop_streaming(ui); });
-        action_row.child(stop_button);
+        Element stop_button = div()
+                                  .size(px(kChatLayoutConfig.composer_button_size),
+                                        px(kChatLayoutConfig.composer_button_size))
+                                  .flex()
+                                  .items_center()
+                                  .justify_center()
+                                  .rounded_full()
+                                  .bg(to_bamboo_color(palette.text))
+                                  .shrink(0.0f)
+                                  .cursor(Cursor::Hand)
+                                  .on_click([&ui, &state_reference]() {
+                                      ChatView(state_reference).dispatch_stop_streaming(ui);
+                                  });
+        stop_button.child(div()
+                              .size(px(9.0f), px(9.0f))
+                              .rounded(2.0f)
+                              .bg(to_bamboo_color(palette.bg)));
+        composer_card.child(stop_button);
     } else {
         const bool can_send = view_model.has_project &&
                               TextUtils::has_non_whitespace(view_model.chat_draft) &&
-                              !view_model.model_choices.empty();
-        Element send_button = build_compact_button("Send", palette, true, false, false, !can_send);
+                              !needs_model;
+        Element send_button = div()
+                                  .size(px(kChatLayoutConfig.composer_button_size),
+                                        px(kChatLayoutConfig.composer_button_size))
+                                  .flex()
+                                  .items_center()
+                                  .justify_center()
+                                  .rounded_full()
+                                  .bg(to_bamboo_color(can_send ? palette.text : palette.active))
+                                  .shrink(0.0f);
         if (can_send) {
-            send_button.on_click(
-                [&ui, &state_reference]() { ChatView(state_reference).dispatch_send_message(ui); });
+            send_button.cursor(Cursor::Hand);
+            send_button.on_click([&ui, &state_reference]() {
+                ChatView(state_reference).dispatch_send_message(ui);
+            });
         }
-        action_row.child(send_button);
+        send_button.child(svg_icon(
+            chat_icons::kSend,
+            15.0f,
+            to_bamboo_color(can_send ? palette.bg : palette.text_3)));
+        composer_card.child(send_button);
     }
 
-    composer_card.child(action_row);
-    footer.child(composer_card);
+    footer_inner.child(composer_card);
+    footer.child(footer_inner);
     return footer;
+}
+
+bamboo::Element ChatView::render_stats_panel(bamboo::Ui& ui, const ViewModel& view_model) const {
+    using namespace bamboo;
+    const Palette& palette = view_model.palette;
+    AppState& state_reference = app_state_;
+
+    Element wrapper = div()
+                          .flex()
+                          .w(px(kChatLayoutConfig.stats_panel_width))
+                          .h(pct(100.0f))
+                          .shrink(0.0f);
+    wrapper.child(div()
+                      .w(px(1.0f))
+                      .h(pct(100.0f))
+                      .bg(to_bamboo_color(palette.border_alpha()))
+                      .shrink(0.0f));
+
+    Element panel = div()
+                        .flex_col()
+                        .grow(1.0f)
+                        .basis(px(0.0f))
+                        .h(pct(100.0f))
+                        .bg(to_bamboo_color(mix_rgb(palette.sidebar, palette.bg, 0.7f)));
+
+    Element panel_header = div()
+                               .flex()
+                               .items_center()
+                               .justify_between()
+                               .h(px(kChatLayoutConfig.stats_header_height))
+                               .pl(16.0f)
+                               .pr(10.0f)
+                               .shrink(0.0f);
+    panel_header.child(text("This chat")
+                           .text_size(13.0f)
+                           .font_weight(FontWeight::SemiBold)
+                           .text_color(to_bamboo_color(palette.text))
+                           .text_selectable(false));
+
+    Element header_actions = div().flex().items_center().gap(2.0f).shrink(0.0f);
+    if (!view_model.project_id.empty()) {
+        const std::string target_project_id = view_model.project_id;
+        Element refresh_button = div()
+                                     .size(px(28.0f), px(28.0f))
+                                     .flex()
+                                     .items_center()
+                                     .justify_center()
+                                     .rounded(8.0f)
+                                     .cursor(Cursor::Hand)
+                                     .on_click([&ui, &state_reference, target_project_id]() {
+                                         ChatView(state_reference)
+                                             .dispatch_refresh_stats(ui, target_project_id);
+                                     });
+        Style refresh_hover;
+        refresh_hover.bg = to_bamboo_color(palette.hover);
+        refresh_button.hover_style(refresh_hover);
+        refresh_button.child(
+            svg_icon(icons::kRefresh, 14.0f, to_bamboo_color(palette.text_3)));
+        header_actions.child(refresh_button);
+    }
+
+    Element close_button = div()
+                               .size(px(28.0f), px(28.0f))
+                               .flex()
+                               .items_center()
+                               .justify_center()
+                               .rounded(8.0f)
+                               .cursor(Cursor::Hand)
+                               .on_click([&state_reference, &ui]() {
+                                   if (const auto chat_controller =
+                                           state_reference.chat_controller) {
+                                       chat_controller->set_show_stats(false);
+                                   }
+                                   {
+                                       std::lock_guard<std::mutex> lock(state_reference.mu);
+                                       state_reference.show_chat_stats = false;
+                                   }
+                                   ui.request_repaint();
+                               });
+    Style close_hover;
+    close_hover.bg = to_bamboo_color(palette.hover);
+    close_button.hover_style(close_hover);
+    close_button.child(svg_icon(icons::kClose, 14.0f, to_bamboo_color(palette.text_3)));
+    header_actions.child(close_button);
+    panel_header.child(header_actions);
+    panel.child(panel_header);
+
+    ScrollOptions scroll_options;
+    scroll_options.enabled = true;
+    scroll_options.axis = ScrollAxis::Vertical;
+    scroll_options.mode = ScrollbarMode::Auto;
+
+    Element panel_body = div()
+                             .flex_col()
+                             .grow(1.0f)
+                             .basis(px(0.0f))
+                             .full_width()
+                             .px(10.0f)
+                             .pb(24.0f)
+                             .scroll_options(scroll_options)
+                             .scroll_key(kChatLayoutConfig.stats_scroll_key);
+
+    // Totals hero card
+    Element totals_card = div()
+                              .flex_col()
+                              .full_width()
+                              .p(14.0f)
+                              .rounded(14.0f)
+                              .border(1.0f, to_bamboo_color(palette.border_alpha()))
+                              .bg(to_bamboo_color(palette.elevated));
+    totals_card.child(text("TOKENS USED")
+                          .text_size(10.0f)
+                          .font_weight(FontWeight::SemiBold)
+                          .text_color(to_bamboo_color(palette.text_3))
+                          .text_selectable(false));
+
+    if (!view_model.project_stats.has_value()) {
+        totals_card.child(div()
+                              .pt(4.0f)
+                              .child(text("…")
+                                         .text_size(26.0f)
+                                         .text_color(to_bamboo_color(palette.text_3))
+                                         .text_selectable(false)));
+        panel_body.child(div().full_width().pb(18.0f).child(totals_card));
+        panel.child(panel_body);
+        wrapper.child(panel);
+        return wrapper;
+    }
+
+    const ConversationStats& conversation_stats = *view_model.project_stats;
+    totals_card.child(div()
+                          .pt(4.0f)
+                          .pb(2.0f)
+                          .child(text(conversation::format_token_count(
+                                     conversation_stats.total_tokens))
+                                     .text_size(26.0f)
+                                     .font_weight(FontWeight::SemiBold)
+                                     .text_color(to_bamboo_color(palette.text))));
+    totals_card.child(
+        text(conversation::format_token_count(conversation_stats.prompt_tokens) + " in · " +
+             conversation::format_token_count(conversation_stats.completion_tokens) + " out")
+            .text_size(12.5f)
+            .text_color(to_bamboo_color(palette.text_3))
+            .text_selectable(false));
+    if (conversation_stats.untracked_replies > 0) {
+        const std::uint64_t untracked = conversation_stats.untracked_replies;
+        totals_card.child(div()
+                              .pt(10.0f)
+                              .child(text("Not counted for " + std::to_string(untracked) +
+                                          " earlier " +
+                                          (untracked == 1 ? "reply" : "replies") +
+                                          ", sent before token use was recorded.")
+                                         .text_size(11.5f)
+                                         .text_color(to_bamboo_color(palette.text_3))
+                                         .text_wrap(TextWrap::Wrap)));
+    }
+    panel_body.child(div().full_width().pb(18.0f).child(totals_card));
+
+    // By model section
+    Element model_section = div().flex_col().full_width().pb(18.0f);
+    model_section.child(build_stats_eyebrow("BY MODEL", palette));
+    if (conversation_stats.models.empty()) {
+        model_section.child(div()
+                                .px(6.0f)
+                                .py(4.0f)
+                                .child(text("No replies yet.")
+                                           .text_size(12.5f)
+                                           .text_color(to_bamboo_color(palette.text_3))
+                                           .text_selectable(false)));
+    } else {
+        Element model_list = div().flex_col().gap(2.0f);
+        for (const auto& model_stat : conversation_stats.models) {
+            const std::string model_title = model_stat.model.value_or("Earlier replies");
+            const std::string provider_subtitle =
+                model_stat.model.has_value() ? model_stat.provider.value_or("")
+                                             : "model not recorded";
+            const std::string row_key = "cowriter.chat.stats_model." + model_title;
+            const bool is_open = ui.state().get_bool(row_key, false);
+
+            Element row_container = div().flex_col();
+            Element row_header = div()
+                                     .flex()
+                                     .items_center()
+                                     .gap(6.0f)
+                                     .min_h(px(34.0f))
+                                     .pl(4.0f)
+                                     .pr(8.0f)
+                                     .py(6.0f)
+                                     .rounded(9.0f)
+                                     .cursor(Cursor::Hand)
+                                     .on_click([&ui, row_key, is_open]() {
+                                         ui.state().set_bool(row_key, !is_open);
+                                         ui.request_repaint();
+                                     });
+            if (is_open) {
+                row_header.bg(to_bamboo_color(palette.hover));
+            }
+            Style row_hover;
+            row_hover.bg = to_bamboo_color(palette.hover);
+            row_header.hover_style(row_hover);
+
+            row_header.child(svg_icon(
+                is_open ? chat_icons::kChevronDown : icons::kChevronRight,
+                14.0f,
+                to_bamboo_color(palette.text_3)));
+
+            Element label_column = div().flex_col().grow(1.0f).basis(px(0.0f));
+            label_column.child(text(model_title)
+                                   .text_size(12.5f)
+                                   .text_color(to_bamboo_color(palette.text))
+                                   .ellipsis());
+            if (!provider_subtitle.empty()) {
+                label_column.child(text(provider_subtitle)
+                                       .text_size(10.5f)
+                                       .text_color(to_bamboo_color(palette.text_3))
+                                       .ellipsis());
+            }
+            row_header.child(label_column);
+
+            const std::string token_badge =
+                model_stat.calls > 0
+                    ? (conversation::format_token_count(model_stat.total_tokens) + " tok")
+                    : "—";
+            row_header.child(text(token_badge)
+                                 .text_size(12.0f)
+                                 .text_color(to_bamboo_color(palette.text_3))
+                                 .shrink(0.0f));
+            row_container.child(row_header);
+
+            if (is_open) {
+                Element row_body = div().flex_col().gap(4.0f).pt(4.0f).pr(8.0f).pb(8.0f).pl(24.0f);
+                if (model_stat.calls > 0) {
+                    row_body.child(
+                        text(conversation::format_token_count(model_stat.prompt_tokens) +
+                             " in · " +
+                             conversation::format_token_count(model_stat.completion_tokens) +
+                             " out · " + std::to_string(model_stat.calls) +
+                             (model_stat.calls == 1 ? " call" : " calls"))
+                            .text_size(11.5f)
+                            .text_color(to_bamboo_color(palette.text_3)));
+                }
+                row_container.child(row_body);
+            }
+            model_list.child(row_container);
+        }
+        model_section.child(model_list);
+    }
+    panel_body.child(model_section);
+
+    // Tools used section
+    Element tools_section = div().flex_col().full_width().pb(18.0f);
+    tools_section.child(build_stats_eyebrow("TOOLS USED", palette));
+    if (conversation_stats.tools.empty()) {
+        tools_section.child(div()
+                                .px(6.0f)
+                                .py(4.0f)
+                                .child(text("No tools used yet.")
+                                           .text_size(12.5f)
+                                           .text_color(to_bamboo_color(palette.text_3))
+                                           .text_selectable(false)));
+    } else {
+        Element tools_list = div().flex_col().gap(2.0f);
+        for (const auto& [tool_name, invocation_count] : conversation_stats.tools) {
+            Element tool_row = div()
+                                   .flex()
+                                   .items_center()
+                                   .gap(6.0f)
+                                   .min_h(px(32.0f))
+                                   .px(8.0f)
+                                   .py(5.0f)
+                                   .rounded(9.0f);
+            tool_row.child(
+                svg_icon(chat_icons::kTool, 13.0f, to_bamboo_color(palette.text_3)));
+            tool_row.child(text(tool_name)
+                               .text_size(11.5f)
+                               .text_color(to_bamboo_color(palette.text_2))
+                               .grow(1.0f)
+                               .basis(px(0.0f))
+                               .ellipsis());
+            tool_row.child(text(std::to_string(invocation_count) + "×")
+                               .text_size(12.0f)
+                               .text_color(to_bamboo_color(palette.text_3))
+                               .shrink(0.0f));
+            tools_list.child(tool_row);
+        }
+        tools_section.child(tools_list);
+    }
+    panel_body.child(tools_section);
+
+    panel.child(panel_body);
+    wrapper.child(panel);
+    return wrapper;
 }
 
 bamboo::Element ChatView::render(bamboo::Ui& ui) {
@@ -1322,8 +1624,6 @@ bamboo::Element ChatView::render(bamboo::Ui& ui) {
     const auto chat_controller = app_state_.chat_controller;
     const auto provider_controller = app_state_.provider_controller;
 
-    // If connections exist in AppState (e.g. loaded by shell.cpp) but models haven't been loaded
-    // yet, trigger a one-time background provider refresh through ProviderController.
     if (provider_controller && !provider_controller->has_loaded()) {
         bool should_hydrate_models = false;
         {
@@ -1353,26 +1653,21 @@ bamboo::Element ChatView::render(bamboo::Ui& ui) {
         ui.state().get_string(kChatLayoutConfig.confirm_project_state_key, "");
     if (last_confirmed_project_id != view_model.project_id) {
         ui.state().set_string(kChatLayoutConfig.confirm_project_state_key, view_model.project_id);
-        ui.state().set_bool(kChatLayoutConfig.confirm_clear_state_key, false);
+        ui.state().set_bool(kChatLayoutConfig.confirm_delete_state_key, false);
     }
-    const bool confirming_clear =
-        ui.state().get_bool(kChatLayoutConfig.confirm_clear_state_key, false);
+    const bool confirming_delete =
+        ui.state().get_bool(kChatLayoutConfig.confirm_delete_state_key, false);
 
     Element root = div().flex().size_full().bg(to_bamboo_color(palette.bg));
     Element main_column = div().flex_col().grow(1.0f).basis(px(0.0f)).h(pct(100.0f));
-
-    main_column.child(render_header_strip(ui, view_model, confirming_clear));
-    main_column.child(
-        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
     if (view_model.error_message.has_value() && !view_model.error_message->empty()) {
         main_column.child(render_error_banner(ui, view_model));
     }
 
     main_column.child(render_timeline(ui, view_model));
-    main_column.child(
-        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
     main_column.child(render_composer_footer(ui, view_model));
+    main_column.child(render_floating_toolbar(ui, view_model, confirming_delete));
 
     root.child(main_column);
 

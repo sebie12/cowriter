@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,11 +43,13 @@ private:
     };
 
     ViewModel build_view_model() const;
-    bamboo::Element render_header_strip(
-        bamboo::Ui& ui, const ViewModel& view_model, bool confirming_clear) const;
+    bamboo::Element render_floating_toolbar(
+        bamboo::Ui& ui, const ViewModel& view_model, bool confirming_delete) const;
     bamboo::Element render_error_banner(bamboo::Ui& ui, const ViewModel& view_model) const;
     bamboo::Element render_timeline(bamboo::Ui& ui, const ViewModel& view_model) const;
-    bamboo::Element render_source_cards_section(
+    bamboo::Element render_message_actions(
+        bamboo::Ui& ui, const Message& message, const Palette& palette) const;
+    bamboo::Element render_sources_strip(
         bamboo::Ui& ui,
         const std::string& message_id,
         const std::vector<conversation::SourceCard>& source_cards,
