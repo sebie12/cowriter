@@ -79,9 +79,17 @@ public:
     virtual ApiResult<ProofreadResult> proofread_draft(
         const ProofreadRequest& request) const = 0;
 
-    // Citations
+    // Citations & corroboration
     virtual ApiResult<std::vector<Citation>> list_citations(
         const std::string& project_id) const = 0;
+    virtual ApiResult<Citation> create_citation(
+        const std::string& project_id, const NewCitationInput& input) const = 0;
+    virtual EmptyResult delete_citation(
+        const std::string& project_id, std::int64_t citation_id) const = 0;
+    virtual ApiResult<CitationImportResult> import_essay_citations(
+        const std::string& project_id) const = 0;
+    virtual ApiResult<CorroborationResult> corroborate_draft(
+        const ProofreadRequest& request) const = 0;
 
     // Providers & models
     virtual ApiResult<std::vector<SupportedProvider>> list_supported_providers() const = 0;

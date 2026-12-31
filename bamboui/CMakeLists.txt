@@ -24,10 +24,16 @@ add_library(cowriter_core STATIC
     src/core/sources.cpp
     src/core/providers.cpp
     src/core/theme.cpp
+    src/core/custom_theme.cpp
+    src/core/prepare_math.cpp
+    src/controllers/chat_controller.cpp
+    src/controllers/provider_controller.cpp
     src/controllers/document_controller.cpp
     src/controllers/instructions_controller.cpp
     src/controllers/project_modal_controller.cpp
     src/controllers/work_controller.cpp
+    src/controllers/citations_controller.cpp
+    src/controllers/latex_controller.cpp
 )
 
 target_include_directories(cowriter_core
@@ -97,6 +103,7 @@ if(COWRITER_BUILD_GUI)
         src/ui/instructions_view.cpp
         src/ui/project_modal_view.cpp
         src/ui/work_view.cpp
+        src/ui/citations_view.cpp
     )
 
     target_include_directories(cowriter_bamboui
@@ -134,6 +141,10 @@ if(COWRITER_BUILD_TESTS)
         tests/test_instructions_controller.cpp
         tests/test_project_modal_controller.cpp
         tests/test_work_controller.cpp
+        tests/test_citations_controller.cpp
+        tests/test_chat_provider_controllers.cpp
+        tests/test_custom_theme_math.cpp
+        tests/test_latex_controller.cpp
     )
 
     target_link_libraries(cowriter_tests

@@ -13,6 +13,7 @@
 
 #include "core/prefs.hpp"
 #include "ui/chat_view.hpp"
+#include "ui/citations_view.hpp"
 #include "ui/documents_view.hpp"
 #include "ui/instructions_view.hpp"
 #include "ui/landing.hpp"
@@ -82,34 +83,6 @@ void ensure_initial_load(AppState& state, bamboo::Ui& ui) {
     }
     if (should_load) {
         trigger_refresh(state, ui, true);
-    }
-}
-
-const char* wave2_tab_icon(WorkspaceTab tab) {
-    switch (tab) {
-        case WorkspaceTab::Work: return icons::kPen;
-        case WorkspaceTab::Documents: return icons::kFile;
-        case WorkspaceTab::Memories: return icons::kNotebook;
-        case WorkspaceTab::Instructions: return icons::kBrief;
-        case WorkspaceTab::Citations: return icons::kCite;
-        default: return icons::kProjects;
-    }
-}
-
-const char* wave2_tab_description(WorkspaceTab tab) {
-    switch (tab) {
-        case WorkspaceTab::Work:
-            return "Draft and refine your manuscript alongside live LaTeX compilation and inline source checks.";
-        case WorkspaceTab::Documents:
-            return "Upload, index, and search the PDFs and papers that ground your research.";
-        case WorkspaceTab::Memories:
-            return "Review persistent notes and project context carried across writing sessions.";
-        case WorkspaceTab::Instructions:
-            return "Configure writing tone, academic level, and custom prompt instructions for this project.";
-        case WorkspaceTab::Citations:
-            return "Inspect verified passages, claims, and BibTeX references tied to your source library.";
-        default:
-            return "This workspace view is being ported to BamboUI in the next wave.";
     }
 }
 
@@ -440,127 +413,6 @@ bamboo::Element build_error_banner(
     });
     banner.child(dismiss_button);
     return banner;
-}
-
-bamboo::Element build_wave2_placeholder(
-    bamboo::Ui& ui,
-    AppState& state,
-    const Palette& palette,
-    WorkspaceTab tab,
-    const std::optional<std::string>& project_title) {
-    using namespace bamboo;
-
-    Element wrapper = div()
-                          .flex_col()
-                          .items_center()
-                          .justify_center()
-                          .size_full()
-                          .p_8()
-                          .bg(to_bamboo_color(palette.bg));
-
-    Element card = div()
-                       .flex_col()
-                       .w(pct(100.0f))
-                       .max_w(px(460.0f))
-                       .p_6()
-                       .gap_4()
-                       .rounded(metrics::kRadiusCard)
-                       .bg(to_bamboo_color(palette.elevated))
-                       .border(1.0f, to_bamboo_color(palette.border_soft))
-                       .shadow_md();
-
-    Element top_row = div().flex().items_center().justify_between().gap(12.0f);
-    Element icon_badge = div()
-                             .size(px(38.0f), px(38.0f))
-                             .rounded(metrics::kRadiusMd)
-                             .bg(to_bamboo_color(palette.accent_surface()))
-                             .border(1.0f, to_bamboo_color(palette.border_soft))
-                             .flex()
-                             .items_center()
-                             .justify_center()
-                             .shrink(0.0f);
-    icon_badge.child(svg_icon(wave2_tab_icon(tab), 18.0f, to_bamboo_color(palette.accent)));
-    top_row.child(icon_badge);
-
-    Element wave_pill = div()
-                            .px(9.0f)
-                            .py(3.0f)
-                            .rounded_full()
-                            .bg(to_bamboo_color(palette.hover))
-                            .border(1.0f, to_bamboo_color(palette.border_soft));
-    wave_pill.child(
-        ui_label("Wave 2", 11.5f, to_bamboo_color(palette.text_2), FontWeight::Medium));
-    top_row.child(wave_pill);
-    card.child(top_row);
-
-    Element body = div().flex_col().gap(6.0f);
-    body.child(ui_label(
-        workspace_tab_label(tab), 19.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    body.child(
-        ui_label(wave2_tab_description(tab), 13.5f, to_bamboo_color(palette.text_2)).leading(1.45f));
-    if (project_title.has_value()) {
-        Element project_chip = div()
-                                   .flex()
-                                   .items_center()
-                                   .gap(6.0f)
-                                   .px(10.0f)
-                                   .py(5.0f)
-                                   .rounded(metrics::kRadiusControl)
-                                   .bg(to_bamboo_color(palette.bg))
-                                   .border(1.0f, to_bamboo_color(palette.border_soft));
-        project_chip.style().margin.top = 4.0f;
-        project_chip.child(svg_icon(icons::kFolder, 13.0f, to_bamboo_color(palette.text_3)));
-        project_chip.child(
-            ui_label(*project_title, 12.5f, to_bamboo_color(palette.text_2), FontWeight::Medium)
-                .ellipsis());
-        body.child(project_chip);
-    }
-    card.child(body);
-
-    Element action_row = div().flex().items_center().gap(8.0f);
-    if (project_title.has_value()) {
-        Element chat_button = div()
-                                  .flex()
-                                  .items_center()
-                                  .justify_center()
-                                  .gap(7.0f)
-                                  .h(px(34.0f))
-                                  .px(14.0f)
-                                  .rounded(metrics::kRadiusControl)
-                                  .bg(to_bamboo_color(palette.accent))
-                                  .cursor(Cursor::Hand);
-        Style chat_hover_style = chat_button.style();
-        chat_hover_style.bg = to_bamboo_color(palette.focus);
-        chat_button.hover_style(chat_hover_style);
-        chat_button.child(svg_icon(icons::kChat, 14.0f, to_bamboo_color(palette.accent_ink)));
-        chat_button.child(ui_label(
-            "Return to Chat", 13.0f, to_bamboo_color(palette.accent_ink), FontWeight::SemiBold));
-        chat_button.on_click(
-            [&state, &ui]() { select_workspace_tab(state, ui, WorkspaceTab::Chat); });
-        action_row.child(chat_button);
-    }
-
-    Element home_button = div()
-                              .flex()
-                              .items_center()
-                              .justify_center()
-                              .h(px(34.0f))
-                              .px(12.0f)
-                              .rounded(metrics::kRadiusControl)
-                              .bg(to_bamboo_color(palette.bg))
-                              .border(1.0f, to_bamboo_color(palette.border))
-                              .cursor(Cursor::Hand);
-    Style home_hover_style = home_button.style();
-    home_hover_style.bg = to_bamboo_color(palette.hover);
-    home_button.hover_style(home_hover_style);
-    home_button.child(
-        ui_label("All projects", 13.0f, to_bamboo_color(palette.text_2), FontWeight::Medium));
-    home_button.on_click([&state, &ui]() { open_landing(state, ui); });
-    action_row.child(home_button);
-
-    card.child(action_row);
-    wrapper.child(card);
-    return wrapper;
 }
 
 }  // namespace
@@ -990,8 +842,7 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
             content_pane.child(InstructionsView(state).render(ui));
             break;
         case WorkspaceTab::Citations:
-            content_pane.child(
-                build_wave2_placeholder(ui, state, palette, effective_tab, project_title));
+            content_pane.child(CitationsView(state).render(ui));
             break;
     }
 

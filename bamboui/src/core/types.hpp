@@ -305,6 +305,41 @@ struct Citation {
     std::optional<std::string> cite_key;
     std::optional<std::string> bib_file;
     bool bib_registered = false;
+
+    bool operator==(const Citation&) const = default;
+};
+
+struct NewCitationInput {
+    std::int64_t document_id = 0;
+    std::string claim;
+    std::optional<std::string> passage;
+    std::optional<std::int64_t> chunk_id;
+    std::optional<std::int64_t> page;
+};
+
+struct UnmatchedCite {
+    std::string key;
+    std::optional<std::string> title;
+    bool in_bibliography = false;
+
+    bool operator==(const UnmatchedCite&) const = default;
+};
+
+struct CitationImportResult {
+    std::string essay_file;
+    std::size_t imported = 0;
+    std::size_t already_imported = 0;
+    std::vector<UnmatchedCite> unmatched;
+
+    bool operator==(const CitationImportResult&) const = default;
+};
+
+struct CorroborationResult {
+    std::vector<ProofreadIssue> issues;
+    std::size_t claims_checked = 0;
+    std::optional<std::string> note;
+
+    bool operator==(const CorroborationResult&) const = default;
 };
 
 struct HistoryMessage {

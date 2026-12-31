@@ -45,6 +45,28 @@ public:
         on_save_draft;
     std::function<ApiResult<ProofreadResult>(const ProofreadRequest&)> on_proofread_draft;
 
+    std::function<ApiResult<std::vector<Citation>>(const std::string&)> on_list_citations;
+    std::function<ApiResult<Citation>(const std::string&, const NewCitationInput&)> on_create_citation;
+    std::function<EmptyResult(const std::string&, std::int64_t)> on_delete_citation;
+    std::function<ApiResult<CitationImportResult>(const std::string&)> on_import_essay_citations;
+    std::function<ApiResult<CorroborationResult>(const ProofreadRequest&)> on_corroborate_draft;
+
+    std::function<EmptyResult(
+        const ChatRequest&,
+        const std::function<void(const ChatStreamEvent&)>&,
+        const std::atomic<bool>*)>
+        on_stream_chat;
+    std::function<EmptyResult(const std::string&)> on_delete_conversation;
+    std::function<ApiResult<ConversationStats>(const std::string&)> on_get_conversation_stats;
+
+    std::function<ApiResult<std::vector<SupportedProvider>>()> on_list_supported_providers;
+    std::function<ApiResult<std::vector<ProviderConnection>>()> on_list_connections;
+    std::function<ApiResult<std::vector<ProviderModel>>(std::int64_t)> on_list_models;
+    std::function<ApiResult<ConnectResult>(const ConnectProviderInput&)> on_connect_provider;
+    std::function<EmptyResult(std::int64_t)> on_disconnect_provider;
+    std::function<ApiResult<OAuthConnectionStatus>(const std::string&, const std::string&)>
+        on_poll_oauth_status;
+
     const std::string& base_url() const override { return fake_base_url; }
 
     ApiResult<std::vector<Project>> list_projects() const override {
@@ -63,10 +85,13 @@ public:
     EmptyResult mark_project_opened(const std::string&) const override {
         return EmptyResult::success();
     }
-    EmptyResult delete_conversation(const std::string&) const override {
+    EmptyResult delete_conversation(const std::string& project_id) const override {
+        if (on_delete_conversation) return on_delete_conversation(project_id);
         return EmptyResult::success();
     }
-    ApiResult<ConversationStats> get_conversation_stats(const std::string&) const override {
+    ApiResult<ConversationStats> get_conversation_stats(
+        const std::string& project_id) const override {
+        if (on_get_conversation_stats) return on_get_conversation_stats(project_id);
         return ApiResult<ConversationStats>::success(ConversationStats{});
     }
     ApiResult<ProjectSettingsSuggestion> suggest_project_settings(
@@ -76,9 +101,10 @@ public:
             500, "unconfigured suggest_project_settings");
     }
     EmptyResult stream_chat(
-        const ChatRequest&,
-        const std::function<void(const ChatStreamEvent&)>&,
-        const std::atomic<bool>*) const override {
+        const ChatRequest& request,
+        const std::function<void(const ChatStreamEvent&)>& on_event,
+        const std::atomic<bool>* cancel_flag) const override {
+        if (on_stream_chat) return on_stream_chat(request, on_event, cancel_flag);
         return EmptyResult::success();
     }
     ApiResult<std::vector<PromptSection>> list_prompt_sections() const override {
@@ -156,26 +182,53 @@ public:
         if (on_proofread_draft) return on_proofread_draft(request);
         return ApiResult<ProofreadResult>::success(ProofreadResult{});
     }
-    ApiResult<std::vector<Citation>> list_citations(const std::string&) const override {
+    ApiResult<std::vector<Citation>> list_citations(const std::string& project_id) const override {
+        if (on_list_citations) return on_list_citations(project_id);
         return ApiResult<std::vector<Citation>>::success({});
     }
+    ApiResult<Citation> create_citation(
+        const std::string& project_id, const NewCitationInput& input) const override {
+        if (on_create_citation) return on_create_citation(project_id, input);
+        return ApiResult<Citation>::failure(500, "unconfigured create_citation");
+    }
+    EmptyResult delete_citation(
+        const std::string& project_id, std::int64_t citation_id) const override {
+        if (on_delete_citation) return on_delete_citation(project_id, citation_id);
+        return EmptyResult::success();
+    }
+    ApiResult<CitationImportResult> import_essay_citations(
+        const std::string& project_id) const override {
+        if (on_import_essay_citations) return on_import_essay_citations(project_id);
+        return ApiResult<CitationImportResult>::failure(500, "unconfigured import_essay_citations");
+    }
+    ApiResult<CorroborationResult> corroborate_draft(
+        const ProofreadRequest& request) const override {
+        if (on_corroborate_draft) return on_corroborate_draft(request);
+        return ApiResult<CorroborationResult>::success(CorroborationResult{});
+    }
     ApiResult<std::vector<SupportedProvider>> list_supported_providers() const override {
+        if (on_list_supported_providers) return on_list_supported_providers();
         return ApiResult<std::vector<SupportedProvider>>::success({});
     }
     ApiResult<std::vector<ProviderConnection>> list_connections() const override {
+        if (on_list_connections) return on_list_connections();
         return ApiResult<std::vector<ProviderConnection>>::success({});
     }
-    ApiResult<std::vector<ProviderModel>> list_models(std::int64_t) const override {
+    ApiResult<std::vector<ProviderModel>> list_models(std::int64_t connection_id) const override {
+        if (on_list_models) return on_list_models(connection_id);
         return ApiResult<std::vector<ProviderModel>>::success({});
     }
-    ApiResult<ConnectResult> connect_provider(const ConnectProviderInput&) const override {
+    ApiResult<ConnectResult> connect_provider(const ConnectProviderInput& input) const override {
+        if (on_connect_provider) return on_connect_provider(input);
         return ApiResult<ConnectResult>::failure(500, "unconfigured connect_provider");
     }
-    EmptyResult disconnect_provider(std::int64_t) const override {
+    EmptyResult disconnect_provider(std::int64_t connection_id) const override {
+        if (on_disconnect_provider) return on_disconnect_provider(connection_id);
         return EmptyResult::success();
     }
     ApiResult<OAuthConnectionStatus> poll_oauth_status(
-        const std::string&, const std::string&) const override {
+        const std::string& provider_id, const std::string& attempt_id) const override {
+        if (on_poll_oauth_status) return on_poll_oauth_status(provider_id, attempt_id);
         return ApiResult<OAuthConnectionStatus>::failure(500, "unconfigured poll_oauth_status");
     }
 };

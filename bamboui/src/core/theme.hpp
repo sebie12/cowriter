@@ -7,6 +7,8 @@ namespace cowriter {
 struct RgbHex {
     std::uint32_t rgb = 0;
     std::uint8_t alpha = 255;
+
+    bool operator==(const RgbHex&) const = default;
 };
 
 struct IssuePalette {

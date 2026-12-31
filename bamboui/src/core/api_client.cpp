@@ -1145,4 +1145,161 @@ ApiResult<std::vector<Citation>> CowriterApi::list_citations(const std::string& 
     return ApiResult<std::vector<Citation>>::success(std::move(citations));
 }
 
+ApiResult<Citation> CowriterApi::create_citation(
+    const std::string& project_id, const NewCitationInput& input) const {
+    const std::string url =
+        base_url_ + "/api/projects/" + encode_uri_component(project_id) + "/citations";
+    nlohmann::json request_body = {
+        {"document_id", input.document_id},
+        {"claim", input.claim},
+        {"passage", input.passage ? nlohmann::json(*input.passage) : nlohmann::json(nullptr)},
+        {"chunk_id", input.chunk_id ? nlohmann::json(*input.chunk_id) : nlohmann::json(nullptr)},
+        {"page", input.page ? nlohmann::json(*input.page) : nlohmann::json(nullptr)},
+    };
+    auto json_response = request_json(url, "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<Citation>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<Citation>::failure(502, "Backend returned an invalid citation.");
+    }
+    return ApiResult<Citation>::success(normalize::normalize_citation(*json_response.value));
+}
+
+EmptyResult CowriterApi::delete_citation(
+    const std::string& project_id, std::int64_t citation_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/citations/" + std::to_string(citation_id);
+    return request_empty(url, "DELETE");
+}
+
+ApiResult<CitationImportResult> CowriterApi::import_essay_citations(
+    const std::string& project_id) const {
+    const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
+                            "/citations/import-essay";
+    auto json_response = request_json(url, "POST", "{}");
+    if (!json_response.ok()) {
+        return ApiResult<CitationImportResult>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<CitationImportResult>::failure(
+            502, "Backend returned an invalid citation import response.");
+    }
+    const auto& payload = *json_response.value;
+    CitationImportResult import_result;
+    if (payload.contains("essay_file") && payload["essay_file"].is_string()) {
+        import_result.essay_file = payload["essay_file"].get<std::string>();
+    }
+    if (payload.contains("imported") && payload["imported"].is_array()) {
+        import_result.imported = payload["imported"].size();
+    } else if (payload.contains("imported") && payload["imported"].is_number_unsigned()) {
+        import_result.imported = payload["imported"].get<std::size_t>();
+    }
+    if (payload.contains("already_imported") && payload["already_imported"].is_number_unsigned()) {
+        import_result.already_imported = payload["already_imported"].get<std::size_t>();
+    }
+    if (payload.contains("unmatched") && payload["unmatched"].is_array()) {
+        for (const auto& entry : payload["unmatched"]) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            UnmatchedCite unmatched;
+            if (entry.contains("key") && entry["key"].is_string()) {
+                unmatched.key = entry["key"].get<std::string>();
+            }
+            if (entry.contains("title") && entry["title"].is_string()) {
+                unmatched.title = entry["title"].get<std::string>();
+            }
+            if (entry.contains("reason") && entry["reason"].is_string()) {
+                unmatched.in_bibliography = (entry["reason"].get<std::string>() == "not_uploaded");
+            }
+            import_result.unmatched.push_back(std::move(unmatched));
+        }
+    }
+    return ApiResult<CitationImportResult>::success(std::move(import_result));
+}
+
+ApiResult<CorroborationResult> CowriterApi::corroborate_draft(
+    const ProofreadRequest& request) const {
+    const std::string url =
+        base_url_ + "/api/projects/" + encode_uri_component(request.project_id) + "/corroborate";
+    nlohmann::json request_body = {
+        {"connection_id", request.connection_id},
+        {"provider", request.provider},
+        {"model", request.model},
+        {"text", request.text},
+    };
+    auto json_response = request_json(url, "POST", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<CorroborationResult>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<CorroborationResult>::failure(
+            502, "Backend returned an invalid corroboration response.");
+    }
+    const auto& payload = *json_response.value;
+    CorroborationResult result;
+    if (payload.contains("claims_checked") && payload["claims_checked"].is_number_unsigned()) {
+        result.claims_checked = payload["claims_checked"].get<std::size_t>();
+    }
+    if (payload.contains("note") && payload["note"].is_string()) {
+        result.note = payload["note"].get<std::string>();
+    }
+    if (payload.contains("findings") && payload["findings"].is_array()) {
+        for (const auto& finding : payload["findings"]) {
+            if (!finding.is_object()) {
+                continue;
+            }
+            ProofreadIssue issue;
+            const std::string verdict_text =
+                (finding.contains("verdict") && finding["verdict"].is_string())
+                    ? finding["verdict"].get<std::string>()
+                    : "";
+            const bool is_supported = (verdict_text == "supports");
+            issue.kind = is_supported ? IssueType::Source : IssueType::Claim;
+            if (finding.contains("id") && finding["id"].is_string()) {
+                issue.id = finding["id"].get<std::string>();
+            }
+            if (finding.contains("start") && finding["start"].is_number_unsigned()) {
+                issue.start = finding["start"].get<std::size_t>();
+            }
+            if (finding.contains("end") && finding["end"].is_number_unsigned()) {
+                issue.end = finding["end"].get<std::size_t>();
+            }
+            if (finding.contains("quote") && finding["quote"].is_string()) {
+                issue.quote = finding["quote"].get<std::string>();
+            }
+            if (finding.contains("explanation") && finding["explanation"].is_string()) {
+                issue.explanation = finding["explanation"].get<std::string>();
+            }
+            IssueSource source_info;
+            source_info.verdict = is_supported ? Verdict::Supports : Verdict::Contradicts;
+            if (finding.contains("document_id") && finding["document_id"].is_number_integer()) {
+                source_info.document_id = finding["document_id"].get<std::int64_t>();
+            }
+            if (finding.contains("filename") && finding["filename"].is_string()) {
+                source_info.filename = finding["filename"].get<std::string>();
+            }
+            if (finding.contains("chunk_id") && finding["chunk_id"].is_number_integer()) {
+                source_info.chunk_id = finding["chunk_id"].get<std::int64_t>();
+            }
+            if (finding.contains("page") && finding["page"].is_number_integer()) {
+                source_info.page = finding["page"].get<std::int64_t>();
+            }
+            if (finding.contains("passage") && finding["passage"].is_string()) {
+                source_info.passage = finding["passage"].get<std::string>();
+            }
+            if (finding.contains("number") && finding["number"].is_number_integer()) {
+                source_info.number = finding["number"].get<std::int64_t>();
+            }
+            issue.source = std::move(source_info);
+            result.issues.push_back(std::move(issue));
+        }
+    }
+    return ApiResult<CorroborationResult>::success(std::move(result));
+}
+
 }  // namespace cowriter

@@ -67,27 +67,6 @@ std::string build_suggestion_note(const ProjectSettingsSuggestion& suggestion) {
 
 }  // namespace
 
-ProjectSettings default_project_settings() {
-    return ProjectSettings{
-        .tone = "Academic",
-        .writing_style = "Formal",
-        .academic_level = "Masters",
-        .language = "English",
-        .essay_type = "Argumentative",
-        .additional_instructions = "",
-    };
-}
-
-std::size_t utf8_codepoint_count(std::string_view text) {
-    std::size_t codepoint_count = 0;
-    for (unsigned char byte : text) {
-        if ((byte & 0xC0u) != 0x80u) {
-            ++codepoint_count;
-        }
-    }
-    return codepoint_count;
-}
-
 std::string truncate_utf8_codepoints(std::string_view text, std::size_t max_codepoints) {
     if (max_codepoints == 0 || text.empty()) {
         return {};

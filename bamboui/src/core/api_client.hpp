@@ -79,8 +79,16 @@ public:
         const std::string& project_id, const std::optional<nlohmann::json>& draft) const override;
     ApiResult<ProofreadResult> proofread_draft(const ProofreadRequest& request) const override;
 
-    // Citations
+    // Citations & corroboration
     ApiResult<std::vector<Citation>> list_citations(const std::string& project_id) const override;
+    ApiResult<Citation> create_citation(
+        const std::string& project_id, const NewCitationInput& input) const override;
+    EmptyResult delete_citation(
+        const std::string& project_id, std::int64_t citation_id) const override;
+    ApiResult<CitationImportResult> import_essay_citations(
+        const std::string& project_id) const override;
+    ApiResult<CorroborationResult> corroborate_draft(
+        const ProofreadRequest& request) const override;
 
     // Providers & models
     ApiResult<std::vector<SupportedProvider>> list_supported_providers() const override;
