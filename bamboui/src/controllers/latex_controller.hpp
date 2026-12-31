@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/project_fs.hpp"
+
 namespace cowriter {
 
 struct LatexWorkspaceConfig {
@@ -59,10 +61,12 @@ struct LatexSyntaxToken {
 
 struct LatexWorkspaceSnapshot {
     std::optional<std::filesystem::path> root_folder;
+    std::vector<project_fs::FileTreeNode> file_tree;
     std::vector<std::string> tex_files;
     std::vector<std::string> bib_files;
     std::optional<std::string> active_tex_file;
     std::string source_text;
+    bool is_dirty = false;
     std::vector<LatexSectionEntry> sections;
     std::vector<BibEntry> bibliography;
     std::optional<std::string> error_message;
@@ -84,9 +88,18 @@ public:
 
     bool load_project_folder(const std::filesystem::path& folder_path);
     bool open_tex_file(const std::string& relative_path);
+    bool save_active_file();
+    bool create_file(const std::string& relative_path);
+    bool rename_entry(
+        const std::string& old_relative_path, const std::string& new_relative_path);
+    bool delete_entry(const std::string& relative_path);
+    std::vector<project_fs::QuickOpenEntry> search_files(
+        std::string_view query, std::size_t max_results = 50) const;
+
     void set_source_text(std::string updated_source);
     bool update_line(std::size_t line_number, std::string_view updated_line);
 
+    bool is_dirty() const;
     std::size_t line_count() const;
     std::vector<LatexSyntaxToken> tokenized_line(std::size_t line_number) const;
     std::uint64_t source_revision() const;
@@ -114,6 +127,8 @@ private:
     };
 
     void hydrate_source_locked(std::string loaded_source);
+    void refresh_tree_locked();
+    void refresh_bibliography_locked();
     void reparse_sections_locked();
     void apply_source_update_locked(std::string updated_source);
     void patch_line_cache_locked(
@@ -125,10 +140,14 @@ private:
 
     mutable std::mutex mutex_;
     std::optional<std::filesystem::path> root_folder_;
+    std::vector<project_fs::FileTreeNode> file_tree_;
+    project_fs::ProjectFileIndex file_index_;
     std::vector<std::string> tex_files_;
     std::vector<std::string> bib_files_;
     std::optional<std::string> active_tex_file_;
     std::string source_text_;
+    std::string saved_source_text_;
+    bool is_dirty_ = false;
     std::vector<LatexSectionEntry> sections_;
     std::vector<BibEntry> bibliography_;
     std::optional<std::string> error_message_;

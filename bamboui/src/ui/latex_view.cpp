@@ -1,6 +1,7 @@
 #include "ui/latex_view.hpp"
 
 #include <bamboo/components/button/ButtonApi.hpp>
+#include <bamboo/components/input/InputApi.hpp>
 #include <bamboo/components/multilineinput/MultiLineInputApi.hpp>
 #include <bamboo/components/resize/ResizeApi.hpp>
 
@@ -11,7 +12,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "core/project_fs.hpp"
 #include "core/text_utils.hpp"
 #include "ui/shell.hpp"
 
@@ -41,11 +44,20 @@ struct LatexLayoutConfig {
     const char* diagnostics_notice_key = "cowriter.latex.diagnostics_notice";
     const char* show_bib_state_key = "cowriter.latex.show_bibliography";
     const char* show_outline_state_key = "cowriter.latex.show_outline";
+    const char* quick_open_query_key = "cowriter.latex.quick_open_query";
+    const char* collapsed_dir_prefix_key = "cowriter.latex.collapsed_dir:";
+    const char* show_create_file_key = "cowriter.latex.show_create_file";
+    const char* create_file_path_key = "cowriter.latex.create_file_path";
+    const char* rename_target_path_key = "cowriter.latex.rename_target_path";
+    const char* rename_input_value_key = "cowriter.latex.rename_input_value";
+    const char* pending_delete_path_key = "cowriter.latex.pending_delete_path";
     float default_sidebar_ratio = 0.25f;
     float min_sidebar_width = 210.0f;
     float min_editor_pane_width = 320.0f;
     float split_handle_thickness = 6.0f;
     float split_line_thickness = 1.0f;
+    float tree_indent_step = 12.0f;
+    std::size_t max_quick_open_results = 40;
 };
 
 inline constexpr LatexLayoutConfig kLatexLayoutConfig{};
@@ -115,25 +127,6 @@ bamboo::Element build_count_pill(
                        .shrink(0.0f);
     pill.child(ui_label(label, 10.5f, to_bamboo_color(text_color), FontWeight::Medium));
     return pill;
-}
-
-bamboo::Element build_section_heading(
-    const std::string& title,
-    std::size_t item_count,
-    const Palette& palette) {
-    using namespace bamboo;
-    Element heading_row = div()
-                              .flex()
-                              .items_center()
-                              .justify_between()
-                              .full_width()
-                              .px(6.0f)
-                              .py(3.0f)
-                              .shrink(0.0f);
-    heading_row.child(ui_label(
-        title, 10.5f, to_bamboo_color(palette.text_3), FontWeight::SemiBold));
-    heading_row.child(build_count_pill(std::to_string(item_count), palette));
-    return heading_row;
 }
 
 std::string build_section_indent_prefix(int section_level) {
@@ -336,6 +329,27 @@ bamboo::Element LatexView::render_toolbar(
     file_title.font_family("monospace");
     left_cluster.child(file_title);
 
+    if (workspace_snapshot.active_tex_file.has_value() && workspace_snapshot.is_dirty) {
+        Element dirty_badge = div()
+                                  .flex()
+                                  .items_center()
+                                  .gap(5.0f)
+                                  .px(7.0f)
+                                  .py(2.0f)
+                                  .rounded_full()
+                                  .bg(to_bamboo_color(palette.accent_surface()))
+                                  .border(1.0f, to_bamboo_color(with_alpha(palette.accent, 60)))
+                                  .shrink(0.0f);
+        dirty_badge.child(div()
+                              .size(px(6.0f), px(6.0f))
+                              .rounded_full()
+                              .bg(to_bamboo_color(palette.accent))
+                              .shrink(0.0f));
+        dirty_badge.child(ui_label(
+            "Unsaved", 10.5f, to_bamboo_color(palette.accent), FontWeight::Medium));
+        left_cluster.child(dirty_badge);
+    }
+
     left_cluster.child(build_count_pill(
         std::to_string(line_count) + (line_count == 1 ? " line" : " lines"), palette));
     left_cluster.child(build_count_pill(
@@ -352,6 +366,21 @@ bamboo::Element LatexView::render_toolbar(
 
     Element right_cluster = div().flex().items_center().gap(8.0f).shrink(0.0f);
 
+    const bool has_active_file = workspace_snapshot.active_tex_file.has_value();
+    const bool can_save = has_active_file && workspace_snapshot.is_dirty;
+    Element save_button = build_latex_button("Save", palette, false, !can_save);
+    if (can_save) {
+        save_button.on_click([&ui, latex_controller, active_file_label]() {
+            if (latex_controller->save_active_file()) {
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Saved " + active_file_label);
+            }
+            ui.request_repaint();
+        });
+    }
+    right_cluster.child(save_button);
+
     Element refresh_button = build_latex_button("Refresh", palette, false, false);
     refresh_button.on_click([&ui, latex_controller, project_folder]() {
         latex_controller->load_project_folder(project_folder);
@@ -365,7 +394,6 @@ bamboo::Element LatexView::render_toolbar(
     });
     right_cluster.child(refresh_button);
 
-    const bool has_active_file = workspace_snapshot.active_tex_file.has_value();
     Element build_button = build_latex_button("Build", palette, true, !has_active_file);
     if (has_active_file) {
         build_button.on_click([&ui,
@@ -390,6 +418,141 @@ bamboo::Element LatexView::render_toolbar(
     return toolbar;
 }
 
+bamboo::Element LatexView::render_tree_nodes(
+    bamboo::Ui& ui,
+    const std::shared_ptr<LatexController>& latex_controller,
+    const std::vector<project_fs::FileTreeNode>& nodes,
+    const std::optional<std::string>& active_file_path,
+    std::size_t depth,
+    const Palette& palette) const {
+    using namespace bamboo;
+
+    Element container = div().flex_col().gap(2.0f).full_width().shrink(0.0f);
+    const float indent_px = static_cast<float>(depth) * kLatexLayoutConfig.tree_indent_step;
+
+    for (const project_fs::FileTreeNode& node : nodes) {
+        if (node.kind == project_fs::EntryKind::Directory) {
+            const std::string collapse_key =
+                std::string(kLatexLayoutConfig.collapsed_dir_prefix_key) + node.relative_path;
+            const bool is_collapsed = ui.state().get_bool(collapse_key, false);
+
+            Element dir_row = div()
+                                  .flex()
+                                  .items_center()
+                                  .gap(6.0f)
+                                  .full_width()
+                                  .pl(8.0f + indent_px)
+                                  .pr(8.0f)
+                                  .py(4.0f)
+                                  .rounded(metrics::kRadiusSm)
+                                  .cursor(Cursor::Hand)
+                                  .shrink(0.0f);
+            Style hover_style = dir_row.style();
+            hover_style.bg = to_bamboo_color(palette.hover);
+            dir_row.hover_style(hover_style);
+
+            dir_row.child(ui_label(
+                is_collapsed ? ">" : "v",
+                10.0f,
+                to_bamboo_color(palette.text_3),
+                FontWeight::SemiBold));
+            Element dir_label = ui_label(
+                node.name + "/",
+                12.0f,
+                to_bamboo_color(palette.text_2),
+                FontWeight::Medium);
+            dir_label.font_family("monospace");
+            dir_row.child(dir_label);
+
+            dir_row.on_click([&ui, collapse_key, is_collapsed]() {
+                ui.state().set_bool(collapse_key, !is_collapsed);
+                ui.request_repaint();
+            });
+            container.child(dir_row);
+
+            if (!is_collapsed && !node.children.empty()) {
+                container.child(render_tree_nodes(
+                    ui,
+                    latex_controller,
+                    node.children,
+                    active_file_path,
+                    depth + 1,
+                    palette));
+            }
+            continue;
+        }
+
+        const bool is_active =
+            active_file_path.has_value() && *active_file_path == node.relative_path;
+        const bool is_editable = project_fs::is_text_editable(node.relative_path);
+        const bool is_bib_file =
+            TextUtils::to_lower_ascii(std::filesystem::path(node.name).extension().string()) ==
+            ".bib";
+
+        Element file_row = div()
+                               .flex()
+                               .items_center()
+                               .justify_between()
+                               .gap(6.0f)
+                               .full_width()
+                               .pl(8.0f + indent_px)
+                               .pr(8.0f)
+                               .py(4.5f)
+                               .rounded(metrics::kRadiusSm)
+                               .bg(to_bamboo_color(is_active ? palette.active : palette.sidebar))
+                               .border(
+                                   1.0f,
+                                   to_bamboo_color(is_active ? palette.accent : palette.sidebar))
+                               .cursor(Cursor::Hand)
+                               .shrink(0.0f);
+        Style hover_style = file_row.style();
+        hover_style.bg = to_bamboo_color(palette.hover);
+        file_row.hover_style(hover_style);
+
+        Element left_part = div().flex().items_center().gap(6.0f).grow(1.0f).basis(px(0.0f));
+        const char* icon_path = is_bib_file ? icons::kCite : icons::kFile;
+        const RgbHex icon_color = is_active
+                                      ? palette.accent
+                                      : (is_bib_file ? palette.source.ink : palette.text_3);
+        left_part.child(svg_icon(icon_path, 12.0f, to_bamboo_color(icon_color)));
+        Element label = ui_label(
+            node.name,
+            12.0f,
+            to_bamboo_color(is_active ? palette.text : (is_editable ? palette.text_2 : palette.text_3)),
+            is_active ? FontWeight::SemiBold : FontWeight::Regular);
+        label.font_family("monospace");
+        left_part.child(label);
+        file_row.child(left_part);
+
+        if (is_bib_file) {
+            file_row.child(build_count_pill("bib", palette));
+        }
+
+        const std::string relative_path = node.relative_path;
+        file_row.on_click([&ui, latex_controller, relative_path, is_editable]() {
+            if (!is_editable) {
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Cannot open binary/non-editable file: " + relative_path);
+                ui.request_repaint();
+                return;
+            }
+            if (latex_controller->open_tex_file(relative_path)) {
+                ui.state().set_string(
+                    kLatexLayoutConfig.editor_reload_epoch_key,
+                    std::to_string(latex_controller->source_revision()));
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Opened " + relative_path);
+                ui.request_repaint();
+            }
+        });
+        container.child(file_row);
+    }
+
+    return container;
+}
+
 bamboo::Element LatexView::render_sidebar_pane(
     bamboo::Ui& ui,
     const std::shared_ptr<LatexController>& latex_controller,
@@ -401,6 +564,18 @@ bamboo::Element LatexView::render_sidebar_pane(
         ui.state().get_bool(kLatexLayoutConfig.show_outline_state_key, true);
     const bool show_bibliography =
         ui.state().get_bool(kLatexLayoutConfig.show_bib_state_key, true);
+    const std::string quick_open_query =
+        ui.state().get_string(kLatexLayoutConfig.quick_open_query_key, "");
+    const bool show_create_file =
+        ui.state().get_bool(kLatexLayoutConfig.show_create_file_key, false);
+    const std::string create_file_path =
+        ui.state().get_string(kLatexLayoutConfig.create_file_path_key, "");
+    const std::string rename_target_path =
+        ui.state().get_string(kLatexLayoutConfig.rename_target_path_key, "");
+    const std::string rename_input_value =
+        ui.state().get_string(kLatexLayoutConfig.rename_input_value_key, "");
+    const std::string pending_delete_path =
+        ui.state().get_string(kLatexLayoutConfig.pending_delete_path_key, "");
 
     ScrollOptions sidebar_scroll;
     sidebar_scroll.enabled = true;
@@ -419,91 +594,378 @@ bamboo::Element LatexView::render_sidebar_pane(
                           .scroll_options(sidebar_scroll)
                           .scroll_key(kLatexLayoutConfig.sidebar_scroll_key);
 
-    // ── Files section (.tex and .bib) ───────────────────────────────────────
-    Element files_group = div().flex_col().gap(4.0f).full_width().shrink(0.0f);
+    // ── Quick-open search input ─────────────────────────────────────────────
+    Element quick_open_section = div().flex_col().gap(6.0f).full_width().shrink(0.0f);
+    field::InputProps search_props;
+    search_props.name = "cowriter_latex_quick_open";
+    search_props.value = quick_open_query;
+    search_props.placeholder = "Quick open file...";
+    search_props.size = 12.0f;
+    search_props.height = 30.0f;
+    search_props.padding_x = 10.0f;
+    search_props.radius = metrics::kRadiusControl;
+    search_props.border_width = 1.0f;
+    search_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+    search_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+    search_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    search_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+    Element search_input = field::build(search_props);
+    search_input.full_width();
+    search_input.on_text_change([&ui](const std::string& next_query) {
+        ui.state().set_string(kLatexLayoutConfig.quick_open_query_key, next_query);
+        ui.request_repaint();
+    });
+    quick_open_section.child(search_input);
+
+    const bool has_search_query = TextUtils::has_non_whitespace(quick_open_query);
+    if (has_search_query) {
+        const std::vector<project_fs::QuickOpenEntry> matches = latex_controller->search_files(
+            TextUtils::trim_view(quick_open_query), kLatexLayoutConfig.max_quick_open_results);
+        Element search_header = div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .full_width()
+                                    .px(4.0f);
+        search_header.child(ui_label(
+            "SEARCH RESULTS", 10.5f, to_bamboo_color(palette.text_3), FontWeight::SemiBold));
+        search_header.child(build_count_pill(std::to_string(matches.size()), palette));
+        quick_open_section.child(search_header);
+
+        if (matches.empty()) {
+            quick_open_section.child(
+                div()
+                    .px(8.0f)
+                    .py(6.0f)
+                    .child(ui_label(
+                        "No matching files.", 11.5f, to_bamboo_color(palette.text_3))));
+        } else {
+            for (const project_fs::QuickOpenEntry& match_entry : matches) {
+                const bool is_editable = project_fs::is_text_editable(match_entry.relative_path);
+                const bool is_active =
+                    workspace_snapshot.active_tex_file.has_value() &&
+                    *workspace_snapshot.active_tex_file == match_entry.relative_path;
+
+                Element result_row = div()
+                                         .flex_col()
+                                         .gap(1.0f)
+                                         .full_width()
+                                         .px(8.0f)
+                                         .py(5.0f)
+                                         .rounded(metrics::kRadiusSm)
+                                         .bg(to_bamboo_color(
+                                             is_active ? palette.active : palette.elevated))
+                                         .border(
+                                             1.0f,
+                                             to_bamboo_color(
+                                                 is_active ? palette.accent : palette.border_soft))
+                                         .cursor(Cursor::Hand)
+                                         .shrink(0.0f);
+                Style hover_style = result_row.style();
+                hover_style.bg = to_bamboo_color(palette.hover);
+                result_row.hover_style(hover_style);
+
+                Element name_label = ui_label(
+                    match_entry.name,
+                    12.0f,
+                    to_bamboo_color(is_editable ? palette.text : palette.text_3),
+                    is_active ? FontWeight::SemiBold : FontWeight::Medium);
+                name_label.font_family("monospace");
+                result_row.child(name_label);
+
+                Element path_label = ui_label(
+                    match_entry.relative_path,
+                    10.5f,
+                    to_bamboo_color(palette.text_3));
+                path_label.font_family("monospace");
+                result_row.child(path_label);
+
+                const std::string target_path = match_entry.relative_path;
+                result_row.on_click([&ui, latex_controller, target_path, is_editable]() {
+                    if (!is_editable) {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.diagnostics_notice_key,
+                            "Cannot open binary/non-editable file: " + target_path);
+                        ui.request_repaint();
+                        return;
+                    }
+                    if (latex_controller->open_tex_file(target_path)) {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.editor_reload_epoch_key,
+                            std::to_string(latex_controller->source_revision()));
+                        ui.state().set_string(
+                            kLatexLayoutConfig.quick_open_query_key, "");
+                        ui.state().set_string(
+                            kLatexLayoutConfig.diagnostics_notice_key,
+                            "Opened " + target_path);
+                        ui.request_repaint();
+                    }
+                });
+                quick_open_section.child(result_row);
+            }
+        }
+    }
+    sidebar.child(quick_open_section);
+
+    // ── Files section (hierarchical tree + inline CRUD) ─────────────────────
+    Element files_group = div().flex_col().gap(6.0f).full_width().shrink(0.0f);
     const std::size_t total_file_count =
         workspace_snapshot.tex_files.size() + workspace_snapshot.bib_files.size();
-    files_group.child(build_section_heading("FILES", total_file_count, palette));
 
-    if (total_file_count == 0) {
-        files_group.child(
-            div()
-                .px(8.0f)
-                .py(6.0f)
-                .child(ui_label(
-                    "No .tex or .bib files found.",
-                    11.5f,
-                    to_bamboo_color(palette.text_3))));
-    } else {
-        for (const auto& tex_path : workspace_snapshot.tex_files) {
-            const bool is_active =
-                workspace_snapshot.active_tex_file.has_value() &&
-                *workspace_snapshot.active_tex_file == tex_path;
-            Element file_row = div()
+    Element files_header_row = div()
                                    .flex()
                                    .items_center()
+                                   .justify_between()
                                    .gap(6.0f)
                                    .full_width()
-                                   .px(8.0f)
-                                   .py(5.0f)
-                                   .rounded(metrics::kRadiusSm)
-                                   .bg(to_bamboo_color(
-                                       is_active ? palette.active : palette.sidebar))
-                                   .border(
-                                       1.0f,
-                                       to_bamboo_color(
-                                           is_active ? palette.accent : palette.sidebar))
-                                   .cursor(Cursor::Hand)
+                                   .px(4.0f)
                                    .shrink(0.0f);
-            Style hover_style = file_row.style();
-            hover_style.bg = to_bamboo_color(palette.hover);
-            file_row.hover_style(hover_style);
+    Element files_title_cluster = div().flex().items_center().gap(6.0f);
+    files_title_cluster.child(ui_label(
+        "FILES", 10.5f, to_bamboo_color(palette.text_3), FontWeight::SemiBold));
+    files_title_cluster.child(build_count_pill(std::to_string(total_file_count), palette));
+    files_header_row.child(files_title_cluster);
 
-            file_row.child(svg_icon(
-                icons::kFile,
-                12.5f,
-                to_bamboo_color(is_active ? palette.accent : palette.text_3)));
-            Element label = ui_label(
-                tex_path,
-                12.0f,
-                to_bamboo_color(is_active ? palette.text : palette.text_2),
-                is_active ? FontWeight::SemiBold : FontWeight::Regular);
-            label.font_family("monospace");
-            file_row.child(label);
+    Element new_file_button = build_latex_button(
+        show_create_file ? "Close" : "+ New",
+        palette,
+        false,
+        false,
+        kLatexLayoutConfig.compact_button_height);
+    new_file_button.on_click([&ui, show_create_file]() {
+        ui.state().set_bool(kLatexLayoutConfig.show_create_file_key, !show_create_file);
+        if (!show_create_file) {
+            ui.state().set_string(kLatexLayoutConfig.rename_target_path_key, "");
+            ui.state().set_string(kLatexLayoutConfig.pending_delete_path_key, "");
+        }
+        ui.request_repaint();
+    });
+    files_header_row.child(new_file_button);
+    files_group.child(files_header_row);
 
-            file_row.on_click([&ui, latex_controller, tex_path]() {
-                if (latex_controller->open_tex_file(tex_path)) {
+    // Inline create-file form
+    if (show_create_file) {
+        Element create_card = div()
+                                  .flex_col()
+                                  .gap(6.0f)
+                                  .full_width()
+                                  .p(8.0f)
+                                  .rounded(metrics::kRadiusSm)
+                                  .bg(to_bamboo_color(palette.elevated))
+                                  .border(1.0f, to_bamboo_color(palette.border_soft))
+                                  .shrink(0.0f);
+        field::InputProps create_input_props;
+        create_input_props.name = "cowriter_latex_create_file";
+        create_input_props.value = create_file_path;
+        create_input_props.placeholder = "chapters/new.tex";
+        create_input_props.size = 11.5f;
+        create_input_props.height = 28.0f;
+        create_input_props.padding_x = 8.0f;
+        create_input_props.radius = metrics::kRadiusControl;
+        create_input_props.border_width = 1.0f;
+        create_input_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        create_input_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
+        create_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        create_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+        Element create_input = field::build(create_input_props);
+        create_input.full_width();
+        create_input.on_text_change([&ui](const std::string& next_path) {
+            ui.state().set_string(kLatexLayoutConfig.create_file_path_key, next_path);
+            ui.request_repaint();
+        });
+        create_card.child(create_input);
+
+        Element create_actions = div().flex().items_center().justify_end().gap(6.0f);
+        Element cancel_create_button = build_latex_button(
+            "Cancel", palette, false, false, kLatexLayoutConfig.compact_button_height);
+        cancel_create_button.on_click([&ui]() {
+            ui.state().set_bool(kLatexLayoutConfig.show_create_file_key, false);
+            ui.state().set_string(kLatexLayoutConfig.create_file_path_key, "");
+            ui.request_repaint();
+        });
+        const bool can_create = TextUtils::has_non_whitespace(create_file_path);
+        Element confirm_create_button = build_latex_button(
+            "Create", palette, true, !can_create, kLatexLayoutConfig.compact_button_height);
+        if (can_create) {
+            confirm_create_button.on_click([&ui, latex_controller, create_file_path]() {
+                const std::string trimmed_path = TextUtils::trim(create_file_path);
+                if (latex_controller->create_file(trimmed_path)) {
+                    ui.state().set_bool(kLatexLayoutConfig.show_create_file_key, false);
+                    ui.state().set_string(kLatexLayoutConfig.create_file_path_key, "");
                     ui.state().set_string(
                         kLatexLayoutConfig.editor_reload_epoch_key,
                         std::to_string(latex_controller->source_revision()));
                     ui.state().set_string(
                         kLatexLayoutConfig.diagnostics_notice_key,
-                        "Opened " + tex_path);
-                    ui.request_repaint();
+                        "Created " + trimmed_path);
                 }
+                ui.request_repaint();
             });
-            files_group.child(file_row);
         }
+        create_actions.child(cancel_create_button);
+        create_actions.child(confirm_create_button);
+        create_card.child(create_actions);
+        files_group.child(create_card);
+    }
 
-        for (const auto& bib_path : workspace_snapshot.bib_files) {
-            Element bib_row = div()
-                                  .flex()
-                                  .items_center()
-                                  .justify_between()
+    // Active-file Rename / Delete action strip
+    if (workspace_snapshot.active_tex_file.has_value()) {
+        const std::string active_path = *workspace_snapshot.active_tex_file;
+        Element action_strip = div()
+                                   .flex()
+                                   .items_center()
+                                   .gap(6.0f)
+                                   .full_width()
+                                   .px(4.0f)
+                                   .shrink(0.0f);
+        Element rename_button = build_latex_button(
+            "Rename", palette, false, false, kLatexLayoutConfig.compact_button_height);
+        rename_button.on_click([&ui, active_path]() {
+            ui.state().set_string(kLatexLayoutConfig.rename_target_path_key, active_path);
+            ui.state().set_string(kLatexLayoutConfig.rename_input_value_key, active_path);
+            ui.state().set_string(kLatexLayoutConfig.pending_delete_path_key, "");
+            ui.state().set_bool(kLatexLayoutConfig.show_create_file_key, false);
+            ui.request_repaint();
+        });
+        Element delete_button = build_latex_button(
+            "Delete", palette, false, false, kLatexLayoutConfig.compact_button_height);
+        delete_button.on_click([&ui, active_path]() {
+            ui.state().set_string(kLatexLayoutConfig.pending_delete_path_key, active_path);
+            ui.state().set_string(kLatexLayoutConfig.rename_target_path_key, "");
+            ui.state().set_bool(kLatexLayoutConfig.show_create_file_key, false);
+            ui.request_repaint();
+        });
+        action_strip.child(rename_button);
+        action_strip.child(delete_button);
+        files_group.child(action_strip);
+    }
+
+    // Inline rename form
+    if (!rename_target_path.empty()) {
+        Element rename_card = div()
+                                  .flex_col()
                                   .gap(6.0f)
                                   .full_width()
-                                  .px(8.0f)
-                                  .py(4.0f)
+                                  .p(8.0f)
                                   .rounded(metrics::kRadiusSm)
+                                  .bg(to_bamboo_color(palette.elevated))
+                                  .border(1.0f, to_bamboo_color(palette.border_soft))
                                   .shrink(0.0f);
-            Element bib_left = div().flex().items_center().gap(6.0f).grow(1.0f).basis(px(0.0f));
-            bib_left.child(svg_icon(icons::kCite, 12.0f, to_bamboo_color(palette.source.ink)));
-            Element bib_label = ui_label(bib_path, 11.5f, to_bamboo_color(palette.text_2));
-            bib_label.font_family("monospace");
-            bib_left.child(bib_label);
-            bib_row.child(bib_left);
-            bib_row.child(build_count_pill("bib", palette));
-            files_group.child(bib_row);
+        field::InputProps rename_input_props;
+        rename_input_props.name = "cowriter_latex_rename_file";
+        rename_input_props.value = rename_input_value;
+        rename_input_props.placeholder = "New relative path...";
+        rename_input_props.size = 11.5f;
+        rename_input_props.height = 28.0f;
+        rename_input_props.padding_x = 8.0f;
+        rename_input_props.radius = metrics::kRadiusControl;
+        rename_input_props.border_width = 1.0f;
+        rename_input_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        rename_input_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
+        rename_input_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        rename_input_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+        Element rename_input = field::build(rename_input_props);
+        rename_input.full_width();
+        rename_input.on_text_change([&ui](const std::string& next_name) {
+            ui.state().set_string(kLatexLayoutConfig.rename_input_value_key, next_name);
+            ui.request_repaint();
+        });
+        rename_card.child(rename_input);
+
+        Element rename_actions = div().flex().items_center().justify_end().gap(6.0f);
+        Element cancel_rename_button = build_latex_button(
+            "Cancel", palette, false, false, kLatexLayoutConfig.compact_button_height);
+        cancel_rename_button.on_click([&ui]() {
+            ui.state().set_string(kLatexLayoutConfig.rename_target_path_key, "");
+            ui.state().set_string(kLatexLayoutConfig.rename_input_value_key, "");
+            ui.request_repaint();
+        });
+        const bool can_rename = TextUtils::has_non_whitespace(rename_input_value);
+        Element apply_rename_button = build_latex_button(
+            "Apply", palette, true, !can_rename, kLatexLayoutConfig.compact_button_height);
+        if (can_rename) {
+            apply_rename_button.on_click(
+                [&ui, latex_controller, rename_target_path, rename_input_value]() {
+                    const std::string trimmed_destination = TextUtils::trim(rename_input_value);
+                    if (latex_controller->rename_entry(rename_target_path, trimmed_destination)) {
+                        ui.state().set_string(kLatexLayoutConfig.rename_target_path_key, "");
+                        ui.state().set_string(kLatexLayoutConfig.rename_input_value_key, "");
+                        ui.state().set_string(
+                            kLatexLayoutConfig.editor_reload_epoch_key,
+                            std::to_string(latex_controller->source_revision()));
+                        ui.state().set_string(
+                            kLatexLayoutConfig.diagnostics_notice_key,
+                            "Renamed to " + trimmed_destination);
+                    }
+                    ui.request_repaint();
+                });
+        }
+        rename_actions.child(cancel_rename_button);
+        rename_actions.child(apply_rename_button);
+        rename_card.child(rename_actions);
+        files_group.child(rename_card);
+    }
+
+    // Inline delete confirmation
+    if (!pending_delete_path.empty()) {
+        Element confirm_card = div()
+                                   .flex_col()
+                                   .gap(6.0f)
+                                   .full_width()
+                                   .p(8.0f)
+                                   .rounded(metrics::kRadiusSm)
+                                   .bg(to_bamboo_color(palette.danger_surface))
+                                   .border(1.0f, to_bamboo_color(palette.danger))
+                                   .shrink(0.0f);
+        confirm_card.child(text("Delete \"" + pending_delete_path + "\"?")
+                               .text_size(11.5f)
+                               .text_color(to_bamboo_color(palette.danger))
+                               .text_wrap(TextWrap::Wrap));
+        Element confirm_actions = div().flex().items_center().justify_end().gap(6.0f);
+        Element cancel_delete_button = build_latex_button(
+            "Cancel", palette, false, false, kLatexLayoutConfig.compact_button_height);
+        cancel_delete_button.on_click([&ui]() {
+            ui.state().set_string(kLatexLayoutConfig.pending_delete_path_key, "");
+            ui.request_repaint();
+        });
+        Element confirm_delete_button = build_latex_button(
+            "Confirm", palette, true, false, kLatexLayoutConfig.compact_button_height);
+        confirm_delete_button.on_click([&ui, latex_controller, pending_delete_path]() {
+            if (latex_controller->delete_entry(pending_delete_path)) {
+                ui.state().set_string(kLatexLayoutConfig.pending_delete_path_key, "");
+                ui.state().set_string(
+                    kLatexLayoutConfig.editor_reload_epoch_key,
+                    std::to_string(latex_controller->source_revision()));
+                ui.state().set_string(
+                    kLatexLayoutConfig.diagnostics_notice_key,
+                    "Deleted " + pending_delete_path);
+            }
+            ui.request_repaint();
+        });
+        confirm_actions.child(cancel_delete_button);
+        confirm_actions.child(confirm_delete_button);
+        confirm_card.child(confirm_actions);
+        files_group.child(confirm_card);
+    }
+
+    if (!has_search_query) {
+        if (workspace_snapshot.file_tree.empty()) {
+            files_group.child(
+                div()
+                    .px(8.0f)
+                    .py(6.0f)
+                    .child(ui_label(
+                        "No files found.",
+                        11.5f,
+                        to_bamboo_color(palette.text_3))));
+        } else {
+            files_group.child(render_tree_nodes(
+                ui,
+                latex_controller,
+                workspace_snapshot.file_tree,
+                workspace_snapshot.active_tex_file,
+                0,
+                palette));
         }
     }
     sidebar.child(files_group);
