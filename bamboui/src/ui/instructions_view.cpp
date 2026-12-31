@@ -1,5 +1,7 @@
 #include "ui/instructions_view.hpp"
 
+#include "core/text_utils.hpp"
+
 #include <bamboo/components/button/ButtonApi.hpp>
 #include <bamboo/components/input/InputApi.hpp>
 #include <bamboo/components/multilineinput/MultiLineInputApi.hpp>
@@ -61,26 +63,10 @@ inline constexpr InstructionsLayoutConfig kLayout{};
 inline constexpr InstructionsTypographyConfig kTypography{};
 
 std::string format_hex_color(RgbHex color_value) {
-    char hex_buffer[16];
-    std::snprintf(hex_buffer, sizeof(hex_buffer), "#%06x", color_value.rgb & 0xFFFFFFu);
-    return std::string(hex_buffer);
+    return TextUtils::format_hex_rgb(color_value.rgb);
 }
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           (text[start_offset] == ' ' || text[start_offset] == '\t' ||
-            text[start_offset] == '\n' || text[start_offset] == '\r')) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           (text[end_offset - 1] == ' ' || text[end_offset - 1] == '\t' ||
-            text[end_offset - 1] == '\n' || text[end_offset - 1] == '\r')) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
 void arm_controller_poll(bamboo::Ui& ui, const std::string& poll_key) {
     if (ui.state().get_bool(poll_key, false)) {

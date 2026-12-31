@@ -6,23 +6,13 @@
 #include <thread>
 #include <utility>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
 std::string format_grouped_number(std::size_t number) {
     const std::string raw_digits = std::to_string(number);
@@ -68,22 +58,7 @@ std::string build_suggestion_note(const ProjectSettingsSuggestion& suggestion) {
 }  // namespace
 
 std::string truncate_utf8_codepoints(std::string_view text, std::size_t max_codepoints) {
-    if (max_codepoints == 0 || text.empty()) {
-        return {};
-    }
-    std::size_t seen_codepoints = 0;
-    std::size_t byte_index = 0;
-    while (byte_index < text.size()) {
-        const auto byte = static_cast<unsigned char>(text[byte_index]);
-        if ((byte & 0xC0u) != 0x80u) {
-            if (seen_codepoints == max_codepoints) {
-                break;
-            }
-            ++seen_codepoints;
-        }
-        ++byte_index;
-    }
-    return std::string(text.substr(0, byte_index));
+    return TextUtils::truncate_utf8(text, max_codepoints);
 }
 
 std::optional<CharacterCountDisplay> format_character_count(
