@@ -1,13 +1,1809 @@
 #include "controllers/latex_controller.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <utility>
+
+#include "core/text_utils.hpp"
+
 namespace cowriter {
 
-std::vector<LatexSectionEntry> LatexController::parse_sections(std::string_view) { return {}; }
-std::vector<BibEntry> LatexController::parse_bibtex(std::string_view) { return {}; }
-std::vector<LatexSyntaxToken> LatexController::tokenize_line(std::string_view) { return {}; }
-bool LatexController::load_project_folder(const std::filesystem::path&) { return false; }
-bool LatexController::open_tex_file(const std::string&) { return false; }
-void LatexController::set_source_text(std::string) {}
+namespace {
+
+struct LatexParserRules {
+    std::array<std::string_view, 7> ignored_directories = {
+        ".git",
+        "build",
+        "node_modules",
+        "target",
+        ".venv",
+        "__pycache__",
+        "dist",
+    };
+    std::array<std::string_view, 3> ignored_bib_entry_types = {
+        "comment",
+        "string",
+        "preamble",
+    };
+    std::array<std::string_view, 9> heading_formatting_commands = {
+        "textbf",
+        "textit",
+        "emph",
+        "texttt",
+        "textrm",
+        "textsc",
+        "underline",
+        "text",
+        "mathrm",
+    };
+    std::array<std::string_view, 6> section_structural_commands = {
+        "section",
+        "subsection",
+        "subsubsection",
+        "label",
+        "begin",
+        "end",
+    };
+};
+
+inline constexpr LatexParserRules kLatexParserRules{};
+
+struct DelimitedSpan {
+    std::size_t content_start = 0;
+    std::size_t content_end = 0;
+    std::size_t next_offset = 0;
+};
+
+struct MainTexCandidate {
+    std::string relative_path;
+    bool has_begin_document = false;
+    std::uintmax_t file_size = 0;
+    std::size_t directory_depth = 0;
+};
+
+struct SectionByteSpan {
+    std::size_t start_offset = 0;
+    std::size_t end_offset = 0;
+};
+
+struct ParsedSectionsDetail {
+    std::vector<LatexSectionEntry> sections;
+    std::size_t body_start_offset = 0;
+    bool has_unclosed_command = false;
+    std::vector<SectionByteSpan> section_command_ranges;
+    std::vector<SectionByteSpan> multiline_structural_ranges;
+};
+
+bool is_ascii_alpha(char character) {
+    return std::isalpha(static_cast<unsigned char>(character)) != 0;
+}
+
+bool is_ascii_alnum(char character) {
+    return std::isalnum(static_cast<unsigned char>(character)) != 0;
+}
+
+bool is_ascii_digit(char character) {
+    return std::isdigit(static_cast<unsigned char>(character)) != 0;
+}
+
+std::size_t utf8_codepoint_length(std::string_view text, std::size_t byte_offset) {
+    if (byte_offset >= text.size()) {
+        return 0;
+    }
+    const unsigned char leading_byte = static_cast<unsigned char>(text[byte_offset]);
+    std::size_t expected_length = 1;
+    if ((leading_byte & 0x80u) == 0x00u) {
+        expected_length = 1;
+    } else if ((leading_byte & 0xE0u) == 0xC0u) {
+        expected_length = 2;
+    } else if ((leading_byte & 0xF0u) == 0xE0u) {
+        expected_length = 3;
+    } else if ((leading_byte & 0xF8u) == 0xF0u) {
+        expected_length = 4;
+    }
+    return std::min(expected_length, text.size() - byte_offset);
+}
+
+std::size_t skip_whitespace_and_comments(std::string_view latex_source, std::size_t cursor_offset) {
+    while (cursor_offset < latex_source.size()) {
+        const char current_char = latex_source[cursor_offset];
+        if (TextUtils::is_ascii_whitespace(current_char)) {
+            ++cursor_offset;
+        } else if (current_char == '%') {
+            while (cursor_offset < latex_source.size() && latex_source[cursor_offset] != '\n') {
+                ++cursor_offset;
+            }
+        } else {
+            break;
+        }
+    }
+    return cursor_offset;
+}
+
+std::optional<DelimitedSpan> parse_delimited_argument(
+    std::string_view latex_source,
+    std::size_t start_offset,
+    char open_delimiter,
+    char close_delimiter) {
+    if (start_offset >= latex_source.size() || latex_source[start_offset] != open_delimiter) {
+        return std::nullopt;
+    }
+
+    std::size_t delimiter_depth = 0;
+    std::size_t brace_depth = 0;
+    std::size_t scan_offset = start_offset;
+
+    while (scan_offset < latex_source.size()) {
+        const char current_char = latex_source[scan_offset];
+        if (current_char == '\\') {
+            if (scan_offset + 1 < latex_source.size() && latex_source[scan_offset + 1] != '\n') {
+                scan_offset += 2;
+            } else {
+                ++scan_offset;
+            }
+            continue;
+        }
+        if (current_char == '%') {
+            while (scan_offset < latex_source.size() && latex_source[scan_offset] != '\n') {
+                ++scan_offset;
+            }
+            continue;
+        }
+
+        if (open_delimiter != '{' && current_char == '{') {
+            ++brace_depth;
+        } else if (open_delimiter != '{' && current_char == '}' && brace_depth > 0) {
+            --brace_depth;
+        } else if (brace_depth == 0 && current_char == open_delimiter) {
+            ++delimiter_depth;
+        } else if (brace_depth == 0 && current_char == close_delimiter) {
+            --delimiter_depth;
+            if (delimiter_depth == 0) {
+                return DelimitedSpan{
+                    .content_start = start_offset + 1,
+                    .content_end = scan_offset,
+                    .next_offset = scan_offset + 1,
+                };
+            }
+        }
+        ++scan_offset;
+    }
+
+    return std::nullopt;
+}
+
+std::optional<int> section_level_for_command(std::string_view command_name) {
+    if (command_name == "section") {
+        return kLatexWorkspaceConfig.section_level;
+    }
+    if (command_name == "subsection") {
+        return kLatexWorkspaceConfig.subsection_level;
+    }
+    if (command_name == "subsubsection") {
+        return kLatexWorkspaceConfig.subsubsection_level;
+    }
+    return std::nullopt;
+}
+
+bool is_heading_formatting_command(std::string_view command_name) {
+    return std::any_of(
+        kLatexParserRules.heading_formatting_commands.begin(),
+        kLatexParserRules.heading_formatting_commands.end(),
+        [command_name](std::string_view known_command) { return known_command == command_name; });
+}
+
+bool is_section_structural_command(std::string_view command_name) {
+    return std::any_of(
+        kLatexParserRules.section_structural_commands.begin(),
+        kLatexParserRules.section_structural_commands.end(),
+        [command_name](std::string_view structural_command) {
+            return structural_command == command_name;
+        });
+}
+
+bool span_contains_newline(std::string_view text, std::size_t start_offset, std::size_t end_offset) {
+    const std::size_t clamped_end = std::min(end_offset, text.size());
+    if (start_offset >= clamped_end) {
+        return false;
+    }
+    return text.substr(start_offset, clamped_end - start_offset).find('\n') != std::string_view::npos;
+}
+
+std::size_t count_newlines_in_span(std::string_view text) {
+    return static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+}
+
+std::string clean_heading_title(std::string_view raw_title) {
+    std::string cleaned;
+    cleaned.reserve(raw_title.size());
+    std::size_t scan_offset = 0;
+
+    while (scan_offset < raw_title.size()) {
+        const char current_char = raw_title[scan_offset];
+        if (current_char == '%') {
+            while (scan_offset < raw_title.size() && raw_title[scan_offset] != '\n') {
+                ++scan_offset;
+            }
+            cleaned.push_back(' ');
+            continue;
+        }
+        if (current_char == '\\') {
+            if (scan_offset + 1 < raw_title.size() && raw_title[scan_offset + 1] == '\\') {
+                cleaned.push_back(' ');
+                scan_offset += 2;
+                continue;
+            }
+            if (scan_offset + 1 < raw_title.size() && !is_ascii_alpha(raw_title[scan_offset + 1])) {
+                const char escaped_char = raw_title[scan_offset + 1];
+                if (escaped_char == '%' || escaped_char == '&' || escaped_char == '_' ||
+                    escaped_char == '#' || escaped_char == '$' || escaped_char == '{' ||
+                    escaped_char == '}') {
+                    cleaned.push_back(escaped_char);
+                } else {
+                    cleaned.push_back(' ');
+                }
+                scan_offset += 2;
+                continue;
+            }
+
+            const std::size_t name_start = scan_offset + 1;
+            std::size_t name_end = name_start;
+            while (name_end < raw_title.size() && is_ascii_alpha(raw_title[name_end])) {
+                ++name_end;
+            }
+            const std::string_view command_name = raw_title.substr(name_start, name_end - name_start);
+            scan_offset = name_end;
+            while (scan_offset < raw_title.size() && raw_title[scan_offset] == ' ') {
+                ++scan_offset;
+            }
+            if (is_heading_formatting_command(command_name)) {
+                continue;
+            }
+            if (scan_offset < raw_title.size() && raw_title[scan_offset] == '{') {
+                continue;
+            }
+            if (command_name == "LaTeX") {
+                cleaned.append("LaTeX");
+            } else if (command_name == "TeX") {
+                cleaned.append("TeX");
+            } else {
+                cleaned.push_back(' ');
+            }
+            continue;
+        }
+        if (current_char == '{' || current_char == '}') {
+            ++scan_offset;
+            continue;
+        }
+        if (current_char == '~' || TextUtils::is_ascii_whitespace(current_char)) {
+            cleaned.push_back(' ');
+            ++scan_offset;
+            continue;
+        }
+        cleaned.push_back(current_char);
+        ++scan_offset;
+    }
+
+    return TextUtils::collapse_whitespace(cleaned);
+}
+
+std::size_t find_document_body_start(std::string_view latex_source) {
+    std::size_t scan_offset = 0;
+    bool in_comment = false;
+
+    while (scan_offset < latex_source.size()) {
+        const char current_char = latex_source[scan_offset];
+        if (in_comment) {
+            if (current_char == '\n') {
+                in_comment = false;
+            }
+            ++scan_offset;
+            continue;
+        }
+        if (current_char == '%') {
+            in_comment = true;
+            ++scan_offset;
+            continue;
+        }
+        if (current_char == '\\') {
+            const std::size_t name_start = scan_offset + 1;
+            if (name_start < latex_source.size() && is_ascii_alpha(latex_source[name_start])) {
+                std::size_t name_end = name_start;
+                while (name_end < latex_source.size() && is_ascii_alpha(latex_source[name_end])) {
+                    ++name_end;
+                }
+                const std::string_view command_name =
+                    latex_source.substr(name_start, name_end - name_start);
+                if (command_name == "begin") {
+                    const std::size_t brace_offset =
+                        skip_whitespace_and_comments(latex_source, name_end);
+                    const auto argument_span =
+                        parse_delimited_argument(latex_source, brace_offset, '{', '}');
+                    if (argument_span.has_value()) {
+                        const std::string environment_name = TextUtils::collapse_whitespace(
+                            latex_source.substr(
+                                argument_span->content_start,
+                                argument_span->content_end - argument_span->content_start));
+                        if (environment_name == "document") {
+                            return argument_span->next_offset;
+                        }
+                    }
+                }
+                scan_offset = name_end;
+                continue;
+            }
+            if (scan_offset + 1 < latex_source.size() && latex_source[scan_offset + 1] != '\n') {
+                scan_offset += 2;
+            } else {
+                ++scan_offset;
+            }
+            continue;
+        }
+        ++scan_offset;
+    }
+
+    return 0;
+}
+
+std::size_t line_number_at_offset(
+    std::string_view source_text,
+    std::size_t target_offset,
+    std::size_t& tracked_offset,
+    std::size_t& tracked_line) {
+    const std::size_t clamped_target = std::min(target_offset, source_text.size());
+    while (tracked_offset < clamped_target) {
+        if (source_text[tracked_offset] == '\n') {
+            ++tracked_line;
+        }
+        ++tracked_offset;
+    }
+    return tracked_line;
+}
+
+ParsedSectionsDetail parse_sections_detailed(std::string_view latex_source) {
+    ParsedSectionsDetail detail;
+    detail.body_start_offset = find_document_body_start(latex_source);
+
+    std::size_t scan_offset = detail.body_start_offset;
+    std::size_t tracked_offset = 0;
+    std::size_t tracked_line = 1;
+    bool in_comment = false;
+    std::size_t nested_environment_depth = 0;
+    std::size_t last_section_environment_depth = 0;
+
+    while (scan_offset < latex_source.size()) {
+        const char current_char = latex_source[scan_offset];
+        if (in_comment) {
+            if (current_char == '\n') {
+                in_comment = false;
+            }
+            ++scan_offset;
+            continue;
+        }
+        if (current_char == '%') {
+            in_comment = true;
+            ++scan_offset;
+            continue;
+        }
+        if (current_char != '\\') {
+            ++scan_offset;
+            continue;
+        }
+
+        const std::size_t command_start = scan_offset;
+        const std::size_t name_start = scan_offset + 1;
+        if (name_start >= latex_source.size() || !is_ascii_alpha(latex_source[name_start])) {
+            if (name_start < latex_source.size() && latex_source[name_start] != '\n') {
+                scan_offset += 2;
+            } else {
+                ++scan_offset;
+            }
+            continue;
+        }
+
+        std::size_t name_end = name_start;
+        while (name_end < latex_source.size() && is_ascii_alpha(latex_source[name_end])) {
+            ++name_end;
+        }
+        const std::string_view command_name =
+            latex_source.substr(name_start, name_end - name_start);
+
+        if (command_name == "begin" || command_name == "end") {
+            const std::size_t brace_offset = skip_whitespace_and_comments(latex_source, name_end);
+            const auto argument_span =
+                parse_delimited_argument(latex_source, brace_offset, '{', '}');
+            if (argument_span.has_value()) {
+                if (span_contains_newline(latex_source, command_start, argument_span->next_offset)) {
+                    detail.multiline_structural_ranges.push_back(SectionByteSpan{
+                        .start_offset = command_start,
+                        .end_offset = argument_span->next_offset,
+                    });
+                }
+                const std::string environment_name = TextUtils::collapse_whitespace(
+                    latex_source.substr(
+                        argument_span->content_start,
+                        argument_span->content_end - argument_span->content_start));
+                if (environment_name != "document") {
+                    if (command_name == "begin") {
+                        ++nested_environment_depth;
+                    } else if (nested_environment_depth > 0) {
+                        --nested_environment_depth;
+                    }
+                }
+                scan_offset = argument_span->next_offset;
+                continue;
+            }
+            detail.has_unclosed_command = true;
+            scan_offset = name_end;
+            continue;
+        }
+
+        if (command_name == "label") {
+            const std::size_t brace_offset = skip_whitespace_and_comments(latex_source, name_end);
+            const auto argument_span =
+                parse_delimited_argument(latex_source, brace_offset, '{', '}');
+            if (argument_span.has_value()) {
+                if (span_contains_newline(latex_source, command_start, argument_span->next_offset)) {
+                    detail.multiline_structural_ranges.push_back(SectionByteSpan{
+                        .start_offset = command_start,
+                        .end_offset = argument_span->next_offset,
+                    });
+                }
+                const std::string label_key = TextUtils::collapse_whitespace(
+                    latex_source.substr(
+                        argument_span->content_start,
+                        argument_span->content_end - argument_span->content_start));
+                if (!label_key.empty() && !detail.sections.empty() &&
+                    !detail.sections.back().label.has_value() &&
+                    nested_environment_depth == last_section_environment_depth) {
+                    detail.sections.back().label = label_key;
+                }
+                scan_offset = argument_span->next_offset;
+                continue;
+            }
+            detail.has_unclosed_command = true;
+            scan_offset = name_end;
+            continue;
+        }
+
+        const auto section_level = section_level_for_command(command_name);
+        if (section_level.has_value()) {
+            std::size_t cursor_offset = name_end;
+            if (cursor_offset < latex_source.size() && latex_source[cursor_offset] == '*') {
+                ++cursor_offset;
+            }
+            cursor_offset = skip_whitespace_and_comments(latex_source, cursor_offset);
+
+            if (cursor_offset < latex_source.size() && latex_source[cursor_offset] == '[') {
+                const auto optional_title_span =
+                    parse_delimited_argument(latex_source, cursor_offset, '[', ']');
+                if (optional_title_span.has_value()) {
+                    cursor_offset =
+                        skip_whitespace_and_comments(latex_source, optional_title_span->next_offset);
+                } else {
+                    detail.has_unclosed_command = true;
+                }
+            }
+
+            const auto title_span =
+                parse_delimited_argument(latex_source, cursor_offset, '{', '}');
+            if (title_span.has_value()) {
+                if (span_contains_newline(latex_source, command_start, title_span->next_offset)) {
+                    detail.multiline_structural_ranges.push_back(SectionByteSpan{
+                        .start_offset = command_start,
+                        .end_offset = title_span->next_offset,
+                    });
+                }
+                const std::string cleaned_title = clean_heading_title(
+                    latex_source.substr(
+                        title_span->content_start,
+                        title_span->content_end - title_span->content_start));
+                if (!cleaned_title.empty()) {
+                    const std::size_t heading_line = line_number_at_offset(
+                        latex_source, command_start, tracked_offset, tracked_line);
+                    detail.sections.push_back(LatexSectionEntry{
+                        .level = *section_level,
+                        .title = cleaned_title,
+                        .label = std::nullopt,
+                        .line_number = heading_line,
+                    });
+                    detail.section_command_ranges.push_back(SectionByteSpan{
+                        .start_offset = command_start,
+                        .end_offset = title_span->next_offset,
+                    });
+                    last_section_environment_depth = nested_environment_depth;
+                }
+                scan_offset = title_span->next_offset;
+                continue;
+            }
+            detail.has_unclosed_command = true;
+        }
+
+        scan_offset = name_end;
+    }
+
+    return detail;
+}
+
+bool single_line_may_affect_sections(std::string_view line_text) {
+    int brace_balance = 0;
+    int bracket_balance = 0;
+    std::size_t scan_offset = 0;
+
+    while (scan_offset < line_text.size()) {
+        const char current_char = line_text[scan_offset];
+        if (current_char == '%') {
+            break;
+        }
+        if (current_char == '\\') {
+            if (scan_offset + 1 >= line_text.size()) {
+                return true;
+            }
+            const char next_char = line_text[scan_offset + 1];
+            if (is_ascii_alpha(next_char)) {
+                std::size_t name_end = scan_offset + 1;
+                while (name_end < line_text.size() && is_ascii_alpha(line_text[name_end])) {
+                    ++name_end;
+                }
+                const std::string_view command_name =
+                    line_text.substr(scan_offset + 1, name_end - (scan_offset + 1));
+                if (is_section_structural_command(command_name)) {
+                    return true;
+                }
+                scan_offset = name_end;
+                continue;
+            }
+            scan_offset += 2;
+            continue;
+        }
+        if (current_char == '{') {
+            ++brace_balance;
+        } else if (current_char == '}') {
+            --brace_balance;
+            if (brace_balance < 0) {
+                return true;
+            }
+        } else if (current_char == '[') {
+            ++bracket_balance;
+        } else if (current_char == ']') {
+            --bracket_balance;
+            if (bracket_balance < 0) {
+                return true;
+            }
+        }
+        ++scan_offset;
+    }
+
+    return brace_balance != 0 || bracket_balance != 0;
+}
+
+bool text_lines_may_affect_sections(std::string_view lines_span) {
+    std::size_t line_start = 0;
+    while (line_start <= lines_span.size()) {
+        const std::size_t newline_offset = lines_span.find('\n', line_start);
+        const std::size_t line_end =
+            (newline_offset == std::string_view::npos) ? lines_span.size() : newline_offset;
+        if (single_line_may_affect_sections(lines_span.substr(line_start, line_end - line_start))) {
+            return true;
+        }
+        if (newline_offset == std::string_view::npos) {
+            break;
+        }
+        line_start = newline_offset + 1;
+    }
+    return false;
+}
+
+std::size_t find_enclosing_line_start(std::string_view source_text, std::size_t offset) {
+    std::size_t line_start = std::min(offset, source_text.size());
+    while (line_start > 0 && source_text[line_start - 1] != '\n') {
+        --line_start;
+    }
+    return line_start;
+}
+
+std::size_t find_enclosing_line_end(std::string_view source_text, std::size_t offset) {
+    std::size_t line_end = std::min(offset, source_text.size());
+    while (line_end < source_text.size() && source_text[line_end] != '\n') {
+        ++line_end;
+    }
+    return line_end;
+}
+
+std::size_t apply_signed_delta(std::size_t base_value, std::ptrdiff_t signed_delta) {
+    if (signed_delta >= 0) {
+        return base_value + static_cast<std::size_t>(signed_delta);
+    }
+    const std::size_t negative_magnitude = static_cast<std::size_t>(-signed_delta);
+    return (base_value >= negative_magnitude) ? (base_value - negative_magnitude) : 0;
+}
+
+bool is_ignored_bib_entry_type(std::string_view entry_type_lower) {
+    return std::any_of(
+        kLatexParserRules.ignored_bib_entry_types.begin(),
+        kLatexParserRules.ignored_bib_entry_types.end(),
+        [entry_type_lower](std::string_view ignored_type) {
+            return ignored_type == entry_type_lower;
+        });
+}
+
+std::string clean_bib_field_value(std::string_view raw_value) {
+    std::string stripped;
+    stripped.reserve(raw_value.size());
+    for (char character : raw_value) {
+        if (character != '{' && character != '}') {
+            stripped.push_back(character);
+        }
+    }
+    return TextUtils::collapse_whitespace(stripped);
+}
+
+std::pair<std::string, std::size_t> read_bib_value_atom(
+    std::string_view entry_body,
+    std::size_t start_offset) {
+    if (start_offset >= entry_body.size()) {
+        return {"", start_offset};
+    }
+
+    const char opener = entry_body[start_offset];
+    if (opener == '{') {
+        std::size_t brace_depth = 0;
+        std::size_t scan_offset = start_offset;
+        while (scan_offset < entry_body.size()) {
+            if (entry_body[scan_offset] == '\\' && scan_offset + 1 < entry_body.size()) {
+                scan_offset += 2;
+                continue;
+            }
+            if (entry_body[scan_offset] == '{') {
+                ++brace_depth;
+            } else if (entry_body[scan_offset] == '}') {
+                --brace_depth;
+                if (brace_depth == 0) {
+                    return {
+                        std::string(
+                            entry_body.substr(start_offset + 1, scan_offset - (start_offset + 1))),
+                        scan_offset + 1,
+                    };
+                }
+            }
+            ++scan_offset;
+        }
+        return {std::string(entry_body.substr(start_offset + 1)), entry_body.size()};
+    }
+
+    if (opener == '"') {
+        std::size_t brace_depth = 0;
+        std::size_t scan_offset = start_offset + 1;
+        while (scan_offset < entry_body.size()) {
+            if (entry_body[scan_offset] == '\\' && scan_offset + 1 < entry_body.size()) {
+                scan_offset += 2;
+                continue;
+            }
+            if (entry_body[scan_offset] == '{') {
+                ++brace_depth;
+            } else if (entry_body[scan_offset] == '}' && brace_depth > 0) {
+                --brace_depth;
+            } else if (entry_body[scan_offset] == '"' && brace_depth == 0) {
+                return {
+                    std::string(
+                        entry_body.substr(start_offset + 1, scan_offset - (start_offset + 1))),
+                    scan_offset + 1,
+                };
+            }
+            ++scan_offset;
+        }
+        return {std::string(entry_body.substr(start_offset + 1)), entry_body.size()};
+    }
+
+    std::size_t end_offset = start_offset;
+    while (end_offset < entry_body.size() && entry_body[end_offset] != ',' &&
+           entry_body[end_offset] != '}' && entry_body[end_offset] != ')' &&
+           entry_body[end_offset] != '#' &&
+           !TextUtils::is_ascii_whitespace(entry_body[end_offset])) {
+        ++end_offset;
+    }
+    return {std::string(entry_body.substr(start_offset, end_offset - start_offset)), end_offset};
+}
+
+std::pair<std::string, std::size_t> read_bib_field_value(
+    std::string_view entry_body,
+    std::size_t start_offset) {
+    auto [combined_value, cursor_offset] = read_bib_value_atom(entry_body, start_offset);
+    while (cursor_offset < entry_body.size()) {
+        std::size_t probe_offset = cursor_offset;
+        while (probe_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[probe_offset])) {
+            ++probe_offset;
+        }
+        if (probe_offset >= entry_body.size() || entry_body[probe_offset] != '#') {
+            break;
+        }
+        ++probe_offset;
+        while (probe_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[probe_offset])) {
+            ++probe_offset;
+        }
+        auto [next_atom, after_atom] = read_bib_value_atom(entry_body, probe_offset);
+        combined_value.append(next_atom);
+        cursor_offset = after_atom;
+    }
+    return {combined_value, cursor_offset};
+}
+
+std::optional<std::string> extract_four_digit_year(std::string_view field_value) {
+    const std::size_t required_digits = kLatexWorkspaceConfig.year_digit_count;
+    if (field_value.size() < required_digits) {
+        return std::nullopt;
+    }
+    for (std::size_t start_offset = 0; start_offset + required_digits <= field_value.size();
+         ++start_offset) {
+        bool all_digits = true;
+        for (std::size_t digit_offset = 0; digit_offset < required_digits; ++digit_offset) {
+            if (!is_ascii_digit(field_value[start_offset + digit_offset])) {
+                all_digits = false;
+                break;
+            }
+        }
+        if (all_digits) {
+            return std::string(field_value.substr(start_offset, required_digits));
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<std::pair<std::string, std::string>> parse_bib_entry_fields(
+    std::string_view entry_body) {
+    std::vector<std::pair<std::string, std::string>> parsed_fields;
+    std::size_t cursor_offset = 0;
+
+    while (cursor_offset < entry_body.size()) {
+        while (cursor_offset < entry_body.size() &&
+               (TextUtils::is_ascii_whitespace(entry_body[cursor_offset]) ||
+                entry_body[cursor_offset] == ',')) {
+            ++cursor_offset;
+        }
+        if (cursor_offset >= entry_body.size()) {
+            break;
+        }
+        if (entry_body[cursor_offset] == '%') {
+            while (cursor_offset < entry_body.size() && entry_body[cursor_offset] != '\n') {
+                ++cursor_offset;
+            }
+            continue;
+        }
+
+        const std::size_t field_name_start = cursor_offset;
+        while (cursor_offset < entry_body.size() &&
+               (is_ascii_alnum(entry_body[cursor_offset]) || entry_body[cursor_offset] == '_' ||
+                entry_body[cursor_offset] == '-')) {
+            ++cursor_offset;
+        }
+        if (cursor_offset == field_name_start) {
+            while (cursor_offset < entry_body.size() && entry_body[cursor_offset] != ',') {
+                ++cursor_offset;
+            }
+            continue;
+        }
+
+        const std::string field_name = TextUtils::to_lower_ascii(
+            entry_body.substr(field_name_start, cursor_offset - field_name_start));
+
+        while (cursor_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[cursor_offset])) {
+            ++cursor_offset;
+        }
+        if (cursor_offset >= entry_body.size() || entry_body[cursor_offset] != '=') {
+            while (cursor_offset < entry_body.size() && entry_body[cursor_offset] != ',') {
+                ++cursor_offset;
+            }
+            continue;
+        }
+        ++cursor_offset;
+
+        while (cursor_offset < entry_body.size() &&
+               TextUtils::is_ascii_whitespace(entry_body[cursor_offset])) {
+            ++cursor_offset;
+        }
+
+        auto [raw_field_value, next_offset] = read_bib_field_value(entry_body, cursor_offset);
+        cursor_offset = next_offset;
+        parsed_fields.emplace_back(field_name, clean_bib_field_value(raw_field_value));
+    }
+
+    return parsed_fields;
+}
+
+void append_token(
+    std::vector<LatexSyntaxToken>& tokens,
+    LatexTokenKind token_kind,
+    std::size_t start_offset,
+    std::size_t token_length) {
+    if (token_length == 0) {
+        return;
+    }
+    if (token_kind == LatexTokenKind::PlainText && !tokens.empty() &&
+        tokens.back().kind == LatexTokenKind::PlainText &&
+        tokens.back().start + tokens.back().length == start_offset) {
+        tokens.back().length += token_length;
+        return;
+    }
+    tokens.push_back(LatexSyntaxToken{
+        .kind = token_kind,
+        .start = start_offset,
+        .length = token_length,
+    });
+}
+
+bool is_ignored_directory_name(std::string_view directory_name) {
+    if (directory_name.empty() || directory_name.front() == '.') {
+        return true;
+    }
+    return std::any_of(
+        kLatexParserRules.ignored_directories.begin(),
+        kLatexParserRules.ignored_directories.end(),
+        [directory_name](std::string_view ignored_name) {
+            return ignored_name == directory_name;
+        });
+}
+
+bool has_extension_case_insensitive(
+    const std::filesystem::path& file_path,
+    std::string_view expected_extension) {
+    return TextUtils::equals_ignore_case_ascii(file_path.extension().string(), expected_extension);
+}
+
+bool is_strictly_inside_directory(
+    const std::filesystem::path& canonical_root,
+    const std::filesystem::path& canonical_candidate) {
+    const std::filesystem::path normalized_root = canonical_root.lexically_normal();
+    const std::filesystem::path normalized_candidate = canonical_candidate.lexically_normal();
+
+    auto root_component = normalized_root.begin();
+    auto candidate_component = normalized_candidate.begin();
+    for (; root_component != normalized_root.end(); ++root_component, ++candidate_component) {
+        if (candidate_component == normalized_candidate.end() ||
+            *candidate_component != *root_component) {
+            return false;
+        }
+    }
+    return candidate_component != normalized_candidate.end();
+}
+
+bool validate_relative_subpath(
+    std::string_view relative_path_text,
+    std::filesystem::path& cleaned_relative_out,
+    std::string& error_out) {
+    if (relative_path_text.empty() || relative_path_text.find('\0') != std::string_view::npos) {
+        error_out = "Relative file path cannot be empty or contain NUL characters.";
+        return false;
+    }
+    if (relative_path_text.front() == '/' || relative_path_text.front() == '\\') {
+        error_out = "File path must be relative to the project folder.";
+        return false;
+    }
+
+    const std::filesystem::path raw_path(relative_path_text);
+    if (raw_path.is_absolute() || raw_path.has_root_name() || raw_path.has_root_directory()) {
+        error_out = "File path must be relative to the project folder.";
+        return false;
+    }
+
+    std::filesystem::path cleaned_path;
+    for (const auto& component : raw_path) {
+        const std::string component_text = component.string();
+        if (component_text.empty() || component_text == ".") {
+            continue;
+        }
+        if (component_text == "..") {
+            error_out = "Path traversal outside the project folder is not allowed.";
+            return false;
+        }
+        cleaned_path /= component;
+    }
+
+    if (cleaned_path.empty()) {
+        error_out = "Relative file path is empty.";
+        return false;
+    }
+
+    cleaned_relative_out = std::move(cleaned_path);
+    return true;
+}
+
+bool read_utf8_text_file(
+    const std::filesystem::path& file_path,
+    std::string& content_out,
+    std::string& error_out) {
+    std::error_code error_code;
+    if (!std::filesystem::is_regular_file(file_path, error_code) || error_code) {
+        error_out = "Target path is not a regular file: " + file_path.filename().string();
+        return false;
+    }
+
+    const std::uintmax_t file_size = std::filesystem::file_size(file_path, error_code);
+    if (error_code) {
+        error_out = "Could not inspect file size: " + file_path.filename().string();
+        return false;
+    }
+    if (file_size > kLatexWorkspaceConfig.max_file_bytes) {
+        error_out = "File exceeds the maximum editable LaTeX size limit.";
+        return false;
+    }
+
+    std::ifstream input_stream(file_path, std::ios::binary);
+    if (!input_stream.is_open()) {
+        error_out = "Could not open file for reading: " + file_path.filename().string();
+        return false;
+    }
+
+    std::string loaded_bytes(static_cast<std::size_t>(file_size), '\0');
+    if (file_size > 0) {
+        input_stream.read(loaded_bytes.data(), static_cast<std::streamsize>(file_size));
+        if (!input_stream && !input_stream.eof()) {
+            error_out = "Failed while reading file: " + file_path.filename().string();
+            return false;
+        }
+        loaded_bytes.resize(static_cast<std::size_t>(input_stream.gcount()));
+    }
+
+    if (loaded_bytes.find('\0') != std::string::npos) {
+        error_out = "Binary file cannot be loaded as LaTeX text.";
+        return false;
+    }
+
+    content_out = std::move(loaded_bytes);
+    return true;
+}
+
+bool contains_uncommented_begin_document(std::string_view latex_source) {
+    return find_document_body_start(latex_source) > 0;
+}
+
+void scan_workspace_directory(
+    const std::filesystem::path& canonical_root,
+    const std::filesystem::path& current_directory,
+    std::size_t current_depth,
+    std::vector<std::string>& tex_files_out,
+    std::vector<std::string>& bib_files_out) {
+    if (current_depth > kLatexWorkspaceConfig.max_scan_depth) {
+        return;
+    }
+
+    std::error_code error_code;
+    std::filesystem::directory_iterator directory_iterator(
+        current_directory,
+        std::filesystem::directory_options::skip_permission_denied,
+        error_code);
+    if (error_code) {
+        return;
+    }
+
+    for (const auto& directory_entry : directory_iterator) {
+        std::error_code entry_error;
+        const std::filesystem::file_status symlink_status =
+            directory_entry.symlink_status(entry_error);
+        if (entry_error || std::filesystem::is_symlink(symlink_status)) {
+            continue;
+        }
+
+        const std::filesystem::path entry_path = directory_entry.path();
+        const std::string entry_name = entry_path.filename().string();
+
+        if (std::filesystem::is_directory(symlink_status)) {
+            if (is_ignored_directory_name(entry_name)) {
+                continue;
+            }
+            scan_workspace_directory(
+                canonical_root, entry_path, current_depth + 1, tex_files_out, bib_files_out);
+            continue;
+        }
+
+        if (!std::filesystem::is_regular_file(symlink_status)) {
+            continue;
+        }
+
+        const bool is_tex_file = has_extension_case_insensitive(entry_path, ".tex");
+        const bool is_bib_file = has_extension_case_insensitive(entry_path, ".bib");
+        if (!is_tex_file && !is_bib_file) {
+            continue;
+        }
+
+        const std::filesystem::path canonical_entry =
+            std::filesystem::canonical(entry_path, entry_error);
+        if (entry_error || !is_strictly_inside_directory(canonical_root, canonical_entry)) {
+            continue;
+        }
+
+        const std::filesystem::path relative_entry =
+            std::filesystem::relative(canonical_entry, canonical_root, entry_error);
+        if (entry_error || relative_entry.empty()) {
+            continue;
+        }
+
+        const std::string generic_relative_path = relative_entry.generic_string();
+        if (is_tex_file) {
+            tex_files_out.push_back(generic_relative_path);
+        } else {
+            bib_files_out.push_back(generic_relative_path);
+        }
+    }
+}
+
+void sort_relative_paths(std::vector<std::string>& relative_paths) {
+    std::sort(
+        relative_paths.begin(),
+        relative_paths.end(),
+        [](const std::string& left_path, const std::string& right_path) {
+            const std::size_t shared_length = std::min(left_path.size(), right_path.size());
+            for (std::size_t char_index = 0; char_index < shared_length; ++char_index) {
+                const char left_lower = TextUtils::to_lower_ascii_char(left_path[char_index]);
+                const char right_lower = TextUtils::to_lower_ascii_char(right_path[char_index]);
+                if (left_lower != right_lower) {
+                    return left_lower < right_lower;
+                }
+            }
+            if (left_path.size() != right_path.size()) {
+                return left_path.size() < right_path.size();
+            }
+            return left_path < right_path;
+        });
+}
+
+std::size_t count_path_slashes(std::string_view relative_path) {
+    return static_cast<std::size_t>(std::count(relative_path.begin(), relative_path.end(), '/'));
+}
+
+}  // namespace
+
+std::vector<LatexSectionEntry> LatexController::parse_sections(std::string_view latex_source) {
+    return parse_sections_detailed(latex_source).sections;
+}
+
+std::vector<BibEntry> LatexController::parse_bibtex(std::string_view bib_source) {
+    std::vector<BibEntry> entries;
+    std::size_t scan_offset = 0;
+
+    while (scan_offset < bib_source.size()) {
+        if (bib_source[scan_offset] == '%') {
+            while (scan_offset < bib_source.size() && bib_source[scan_offset] != '\n') {
+                ++scan_offset;
+            }
+            continue;
+        }
+        if (bib_source[scan_offset] != '@') {
+            ++scan_offset;
+            continue;
+        }
+
+        ++scan_offset;
+        while (scan_offset < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[scan_offset])) {
+            ++scan_offset;
+        }
+
+        const std::size_t type_start = scan_offset;
+        while (scan_offset < bib_source.size() && is_ascii_alpha(bib_source[scan_offset])) {
+            ++scan_offset;
+        }
+        if (scan_offset == type_start) {
+            continue;
+        }
+        const std::string entry_type =
+            TextUtils::to_lower_ascii(bib_source.substr(type_start, scan_offset - type_start));
+
+        while (scan_offset < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[scan_offset])) {
+            ++scan_offset;
+        }
+        if (scan_offset >= bib_source.size() ||
+            (bib_source[scan_offset] != '{' && bib_source[scan_offset] != '(')) {
+            continue;
+        }
+
+        const std::size_t open_offset = scan_offset;
+        const char open_delimiter = bib_source[open_offset];
+        const char close_delimiter = (open_delimiter == '{') ? '}' : ')';
+
+        std::size_t key_cursor = open_offset + 1;
+        while (key_cursor < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[key_cursor])) {
+            ++key_cursor;
+        }
+        const std::size_t key_start = key_cursor;
+        while (key_cursor < bib_source.size() && bib_source[key_cursor] != ',' &&
+               bib_source[key_cursor] != close_delimiter &&
+               !TextUtils::is_ascii_whitespace(bib_source[key_cursor])) {
+            ++key_cursor;
+        }
+        const std::string cite_key(bib_source.substr(key_start, key_cursor - key_start));
+
+        while (key_cursor < bib_source.size() &&
+               TextUtils::is_ascii_whitespace(bib_source[key_cursor])) {
+            ++key_cursor;
+        }
+        const bool has_key_comma =
+            (key_cursor < bib_source.size() && bib_source[key_cursor] == ',');
+
+        std::size_t brace_depth = (open_delimiter == '{') ? 1U : 0U;
+        std::size_t paren_depth = (open_delimiter == '(') ? 1U : 0U;
+        bool in_quotes = false;
+        std::size_t entry_scan = open_offset + 1;
+
+        while (entry_scan < bib_source.size() && (brace_depth > 0 || paren_depth > 0)) {
+            const char current_char = bib_source[entry_scan];
+            if (current_char == '\\' && entry_scan + 1 < bib_source.size()) {
+                entry_scan += 2;
+                continue;
+            }
+            if (current_char == '"' && brace_depth == (open_delimiter == '{' ? 1U : 0U)) {
+                in_quotes = !in_quotes;
+                ++entry_scan;
+                continue;
+            }
+            if (current_char == '{') {
+                ++brace_depth;
+            } else if (current_char == '}' && brace_depth > 0) {
+                --brace_depth;
+            } else if (!in_quotes && open_delimiter == '(' && brace_depth == 0) {
+                if (current_char == '(') {
+                    ++paren_depth;
+                } else if (current_char == ')' && paren_depth > 0) {
+                    --paren_depth;
+                }
+            }
+            ++entry_scan;
+        }
+
+        const bool closed_cleanly = (brace_depth == 0 && paren_depth == 0);
+        const std::size_t entry_end = closed_cleanly ? (entry_scan - 1) : bib_source.size();
+        scan_offset = entry_scan;
+
+        if (!has_key_comma || cite_key.empty() || is_ignored_bib_entry_type(entry_type)) {
+            continue;
+        }
+
+        const std::size_t fields_start = key_cursor + 1;
+        if (fields_start > entry_end) {
+            continue;
+        }
+
+        const auto parsed_fields =
+            parse_bib_entry_fields(bib_source.substr(fields_start, entry_end - fields_start));
+
+        BibEntry entry;
+        entry.entry_type = entry_type;
+        entry.cite_key = cite_key;
+
+        std::optional<std::string> fallback_date_year;
+        for (const auto& [field_name, field_value] : parsed_fields) {
+            if (field_value.empty()) {
+                continue;
+            }
+            if (field_name == "title" && !entry.title.has_value()) {
+                entry.title = field_value;
+            } else if (field_name == "author" && !entry.author.has_value()) {
+                entry.author = field_value;
+            } else if (field_name == "year" && !entry.year.has_value()) {
+                entry.year = field_value;
+            } else if (field_name == "date" && !fallback_date_year.has_value()) {
+                fallback_date_year = extract_four_digit_year(field_value);
+            }
+        }
+
+        if (!entry.year.has_value() && fallback_date_year.has_value()) {
+            entry.year = std::move(fallback_date_year);
+        }
+
+        entries.push_back(std::move(entry));
+    }
+
+    return entries;
+}
+
+std::vector<LatexSyntaxToken> LatexController::tokenize_line(std::string_view line_text) {
+    std::vector<LatexSyntaxToken> tokens;
+    std::size_t cursor_offset = 0;
+
+    while (cursor_offset < line_text.size()) {
+        const char current_char = line_text[cursor_offset];
+
+        if (current_char == '%') {
+            append_token(
+                tokens,
+                LatexTokenKind::Comment,
+                cursor_offset,
+                line_text.size() - cursor_offset);
+            break;
+        }
+
+        if (current_char == '$') {
+            if (cursor_offset + 1 < line_text.size() && line_text[cursor_offset + 1] == '$') {
+                append_token(tokens, LatexTokenKind::MathDelimiter, cursor_offset, 2);
+                cursor_offset += 2;
+            } else {
+                append_token(tokens, LatexTokenKind::MathDelimiter, cursor_offset, 1);
+                ++cursor_offset;
+            }
+            continue;
+        }
+
+        if (current_char == '{' || current_char == '}' || current_char == '[' ||
+            current_char == ']') {
+            append_token(tokens, LatexTokenKind::Brace, cursor_offset, 1);
+            ++cursor_offset;
+            continue;
+        }
+
+        if (current_char == '\\') {
+            if (cursor_offset + 1 >= line_text.size()) {
+                append_token(tokens, LatexTokenKind::Command, cursor_offset, 1);
+                break;
+            }
+
+            const char next_char = line_text[cursor_offset + 1];
+            if (next_char == '(' || next_char == ')' || next_char == '[' || next_char == ']') {
+                append_token(tokens, LatexTokenKind::MathDelimiter, cursor_offset, 2);
+                cursor_offset += 2;
+                continue;
+            }
+
+            if (is_ascii_alpha(next_char) || next_char == '@') {
+                std::size_t command_end = cursor_offset + 2;
+                while (command_end < line_text.size() &&
+                       (is_ascii_alpha(line_text[command_end]) || line_text[command_end] == '@')) {
+                    ++command_end;
+                }
+                if (command_end < line_text.size() && line_text[command_end] == '*') {
+                    ++command_end;
+                }
+                append_token(
+                    tokens, LatexTokenKind::Command, cursor_offset, command_end - cursor_offset);
+                cursor_offset = command_end;
+                continue;
+            }
+
+            const std::size_t escaped_length = utf8_codepoint_length(line_text, cursor_offset + 1);
+            append_token(tokens, LatexTokenKind::Command, cursor_offset, 1 + escaped_length);
+            cursor_offset += 1 + escaped_length;
+            continue;
+        }
+
+        const std::size_t plain_step = utf8_codepoint_length(line_text, cursor_offset);
+        append_token(tokens, LatexTokenKind::PlainText, cursor_offset, plain_step);
+        cursor_offset += plain_step;
+    }
+
+    return tokens;
+}
+
+void LatexController::hydrate_source_locked(std::string loaded_source) {
+    source_text_ = std::move(loaded_source);
+    ++source_revision_;
+
+    line_cache_.clear();
+    if (!source_text_.empty()) {
+        std::size_t line_start = 0;
+        while (line_start <= source_text_.size()) {
+            const std::size_t newline_offset = source_text_.find('\n', line_start);
+            const std::size_t line_end =
+                (newline_offset == std::string::npos) ? source_text_.size() : newline_offset;
+            line_cache_.push_back(CachedLineEntry{
+                .start_offset = line_start,
+                .length = line_end - line_start,
+                .tokens = std::nullopt,
+            });
+            if (newline_offset == std::string::npos) {
+                break;
+            }
+            line_start = newline_offset + 1;
+        }
+    }
+
+    if (source_text_.empty()) {
+        sections_.clear();
+        section_metadata_ = SectionParseMetadata{};
+        return;
+    }
+
+    reparse_sections_locked();
+}
+
+void LatexController::reparse_sections_locked() {
+    ParsedSectionsDetail parsed_detail = parse_sections_detailed(source_text_);
+    ++section_parse_count_;
+    sections_ = std::move(parsed_detail.sections);
+    section_metadata_.body_start_offset = parsed_detail.body_start_offset;
+    section_metadata_.has_unclosed_command = parsed_detail.has_unclosed_command;
+
+    section_metadata_.section_command_ranges.clear();
+    section_metadata_.section_command_ranges.reserve(parsed_detail.section_command_ranges.size());
+    for (const SectionByteSpan& range : parsed_detail.section_command_ranges) {
+        section_metadata_.section_command_ranges.push_back(ByteRange{
+            .start_offset = range.start_offset,
+            .end_offset = range.end_offset,
+        });
+    }
+
+    section_metadata_.multiline_structural_ranges.clear();
+    section_metadata_.multiline_structural_ranges.reserve(
+        parsed_detail.multiline_structural_ranges.size());
+    for (const SectionByteSpan& range : parsed_detail.multiline_structural_ranges) {
+        section_metadata_.multiline_structural_ranges.push_back(ByteRange{
+            .start_offset = range.start_offset,
+            .end_offset = range.end_offset,
+        });
+    }
+}
+
+void LatexController::patch_line_cache_locked(
+    std::size_t old_line_start,
+    std::size_t old_line_end,
+    std::size_t new_line_start,
+    std::size_t new_line_end,
+    std::ptrdiff_t byte_delta) {
+    if (source_text_.empty()) {
+        line_cache_.clear();
+        return;
+    }
+
+    const auto first_entry = std::lower_bound(
+        line_cache_.begin(),
+        line_cache_.end(),
+        old_line_start,
+        [](const CachedLineEntry& entry, std::size_t target_offset) {
+            return entry.start_offset < target_offset;
+        });
+
+    auto last_entry = first_entry;
+    while (last_entry != line_cache_.end() &&
+           last_entry->start_offset + last_entry->length < old_line_end) {
+        ++last_entry;
+    }
+
+    if (first_entry == line_cache_.end() || last_entry == line_cache_.end() ||
+        first_entry->start_offset != old_line_start ||
+        last_entry->start_offset + last_entry->length != old_line_end) {
+        line_cache_.clear();
+        std::size_t line_start = 0;
+        while (line_start <= source_text_.size()) {
+            const std::size_t newline_offset = source_text_.find('\n', line_start);
+            const std::size_t line_end =
+                (newline_offset == std::string::npos) ? source_text_.size() : newline_offset;
+            line_cache_.push_back(CachedLineEntry{
+                .start_offset = line_start,
+                .length = line_end - line_start,
+                .tokens = std::nullopt,
+            });
+            if (newline_offset == std::string::npos) {
+                break;
+            }
+            line_start = newline_offset + 1;
+        }
+        return;
+    }
+
+    std::vector<CachedLineEntry> replacement_entries;
+    std::size_t cursor_offset = new_line_start;
+    while (cursor_offset <= new_line_end) {
+        const std::size_t newline_offset = source_text_.find('\n', cursor_offset);
+        const std::size_t segment_end =
+            (newline_offset == std::string::npos || newline_offset > new_line_end)
+                ? new_line_end
+                : newline_offset;
+        replacement_entries.push_back(CachedLineEntry{
+            .start_offset = cursor_offset,
+            .length = segment_end - cursor_offset,
+            .tokens = std::nullopt,
+        });
+        if (segment_end == new_line_end) {
+            break;
+        }
+        cursor_offset = segment_end + 1;
+    }
+
+    const std::size_t first_index = static_cast<std::size_t>(first_entry - line_cache_.begin());
+    const std::size_t after_last_index =
+        static_cast<std::size_t>(last_entry - line_cache_.begin()) + 1;
+
+    for (std::size_t trailing_index = after_last_index; trailing_index < line_cache_.size();
+         ++trailing_index) {
+        line_cache_[trailing_index].start_offset =
+            apply_signed_delta(line_cache_[trailing_index].start_offset, byte_delta);
+    }
+
+    line_cache_.erase(
+        line_cache_.begin() + static_cast<std::ptrdiff_t>(first_index),
+        line_cache_.begin() + static_cast<std::ptrdiff_t>(after_last_index));
+    line_cache_.insert(
+        line_cache_.begin() + static_cast<std::ptrdiff_t>(first_index),
+        std::make_move_iterator(replacement_entries.begin()),
+        std::make_move_iterator(replacement_entries.end()));
+}
+
+void LatexController::apply_source_update_locked(std::string updated_source) {
+    if (updated_source == source_text_) {
+        return;
+    }
+
+    if (source_text_.empty() || updated_source.empty()) {
+        hydrate_source_locked(std::move(updated_source));
+        return;
+    }
+
+    const std::size_t old_size = source_text_.size();
+    const std::size_t new_size = updated_source.size();
+    const std::size_t min_size = std::min(old_size, new_size);
+
+    std::size_t prefix_length = 0;
+    while (prefix_length < min_size && source_text_[prefix_length] == updated_source[prefix_length]) {
+        ++prefix_length;
+    }
+
+    std::size_t suffix_length = 0;
+    const std::size_t max_suffix_length = min_size - prefix_length;
+    while (suffix_length < max_suffix_length &&
+           source_text_[old_size - 1 - suffix_length] ==
+               updated_source[new_size - 1 - suffix_length]) {
+        ++suffix_length;
+    }
+
+    const std::size_t old_changed_end = old_size - suffix_length;
+    const std::size_t new_changed_end = new_size - suffix_length;
+
+    const std::size_t old_line_start = find_enclosing_line_start(source_text_, prefix_length);
+    const std::size_t old_line_end = find_enclosing_line_end(source_text_, old_changed_end);
+    const std::size_t new_line_start = find_enclosing_line_start(updated_source, prefix_length);
+    const std::size_t new_line_end = find_enclosing_line_end(updated_source, new_changed_end);
+
+    const std::string_view old_lines_span =
+        std::string_view(source_text_).substr(old_line_start, old_line_end - old_line_start);
+    const std::string_view new_lines_span =
+        std::string_view(updated_source).substr(new_line_start, new_line_end - new_line_start);
+
+    const std::ptrdiff_t byte_delta =
+        static_cast<std::ptrdiff_t>(new_size) - static_cast<std::ptrdiff_t>(old_size);
+    const std::ptrdiff_t line_delta =
+        static_cast<std::ptrdiff_t>(count_newlines_in_span(new_lines_span)) -
+        static_cast<std::ptrdiff_t>(count_newlines_in_span(old_lines_span));
+
+    bool overlaps_multiline_structural_span = false;
+    for (const ByteRange& structural_range : section_metadata_.multiline_structural_ranges) {
+        if (old_line_start < structural_range.end_offset &&
+            old_line_end >= structural_range.start_offset) {
+            overlaps_multiline_structural_span = true;
+            break;
+        }
+    }
+
+    const bool can_skip_section_reparse =
+        !section_metadata_.has_unclosed_command &&
+        old_line_start >= section_metadata_.body_start_offset &&
+        !overlaps_multiline_structural_span &&
+        !text_lines_may_affect_sections(old_lines_span) &&
+        !text_lines_may_affect_sections(new_lines_span);
+
+    source_text_ = std::move(updated_source);
+    ++source_revision_;
+    patch_line_cache_locked(old_line_start, old_line_end, new_line_start, new_line_end, byte_delta);
+
+    if (can_skip_section_reparse) {
+        for (std::size_t section_index = 0; section_index < sections_.size(); ++section_index) {
+            ByteRange& command_range = section_metadata_.section_command_ranges[section_index];
+            if (command_range.start_offset >= old_line_end) {
+                command_range.start_offset =
+                    apply_signed_delta(command_range.start_offset, byte_delta);
+                command_range.end_offset =
+                    apply_signed_delta(command_range.end_offset, byte_delta);
+                if (line_delta != 0) {
+                    sections_[section_index].line_number =
+                        apply_signed_delta(sections_[section_index].line_number, line_delta);
+                }
+            }
+        }
+        for (ByteRange& structural_range : section_metadata_.multiline_structural_ranges) {
+            if (structural_range.start_offset >= old_line_end) {
+                structural_range.start_offset =
+                    apply_signed_delta(structural_range.start_offset, byte_delta);
+                structural_range.end_offset =
+                    apply_signed_delta(structural_range.end_offset, byte_delta);
+            }
+        }
+        return;
+    }
+
+    reparse_sections_locked();
+}
+
+bool LatexController::load_project_folder(const std::filesystem::path& folder_path) {
+    std::error_code error_code;
+    const std::filesystem::path canonical_root =
+        std::filesystem::canonical(folder_path, error_code);
+    if (error_code || !std::filesystem::is_directory(canonical_root, error_code) || error_code) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        root_folder_.reset();
+        tex_files_.clear();
+        bib_files_.clear();
+        active_tex_file_.reset();
+        hydrate_source_locked("");
+        bibliography_.clear();
+        error_message_ = "Could not open LaTeX project folder: " + folder_path.string();
+        return false;
+    }
+
+    std::vector<std::string> discovered_tex_files;
+    std::vector<std::string> discovered_bib_files;
+    scan_workspace_directory(
+        canonical_root, canonical_root, 0, discovered_tex_files, discovered_bib_files);
+    sort_relative_paths(discovered_tex_files);
+    sort_relative_paths(discovered_bib_files);
+
+    std::vector<BibEntry> loaded_bibliography;
+    for (const std::string& bib_relative_path : discovered_bib_files) {
+        const std::filesystem::path bib_full_path = canonical_root / bib_relative_path;
+        std::string bib_content;
+        std::string read_error;
+        if (read_utf8_text_file(bib_full_path, bib_content, read_error)) {
+            auto parsed_entries = parse_bibtex(bib_content);
+            loaded_bibliography.insert(
+                loaded_bibliography.end(),
+                std::make_move_iterator(parsed_entries.begin()),
+                std::make_move_iterator(parsed_entries.end()));
+        }
+    }
+
+    std::optional<std::string> selected_main_tex;
+    std::string loaded_source_text;
+
+    if (!discovered_tex_files.empty()) {
+        std::optional<MainTexCandidate> best_candidate;
+        std::string best_source_text;
+
+        auto is_better_candidate = [](const MainTexCandidate& candidate,
+                                      const MainTexCandidate& current_best) {
+            if (candidate.has_begin_document != current_best.has_begin_document) {
+                return candidate.has_begin_document;
+            }
+            if (candidate.file_size != current_best.file_size) {
+                return candidate.file_size > current_best.file_size;
+            }
+            if (candidate.directory_depth != current_best.directory_depth) {
+                return candidate.directory_depth < current_best.directory_depth;
+            }
+            return candidate.relative_path < current_best.relative_path;
+        };
+
+        for (const std::string& tex_relative_path : discovered_tex_files) {
+            const std::filesystem::path tex_full_path = canonical_root / tex_relative_path;
+            std::error_code size_error;
+            const std::uintmax_t file_size = std::filesystem::file_size(tex_full_path, size_error);
+            if (size_error) {
+                continue;
+            }
+            std::string tex_content;
+            std::string read_error;
+            if (!read_utf8_text_file(tex_full_path, tex_content, read_error)) {
+                continue;
+            }
+            MainTexCandidate candidate{
+                .relative_path = tex_relative_path,
+                .has_begin_document = contains_uncommented_begin_document(tex_content),
+                .file_size = file_size,
+                .directory_depth = count_path_slashes(tex_relative_path),
+            };
+            if (!best_candidate.has_value() || is_better_candidate(candidate, *best_candidate)) {
+                best_candidate = std::move(candidate);
+                best_source_text = std::move(tex_content);
+            }
+        }
+
+        if (best_candidate.has_value()) {
+            selected_main_tex = best_candidate->relative_path;
+            loaded_source_text = std::move(best_source_text);
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    root_folder_ = canonical_root;
+    tex_files_ = std::move(discovered_tex_files);
+    bib_files_ = std::move(discovered_bib_files);
+    active_tex_file_ = std::move(selected_main_tex);
+    hydrate_source_locked(std::move(loaded_source_text));
+    bibliography_ = std::move(loaded_bibliography);
+    error_message_.reset();
+    return true;
+}
+
+bool LatexController::open_tex_file(const std::string& relative_path) {
+    std::optional<std::filesystem::path> current_root;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current_root = root_folder_;
+    }
+
+    if (!current_root.has_value()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "No LaTeX project folder is loaded.";
+        return false;
+    }
+
+    std::filesystem::path validated_relative_path;
+    std::string validation_error;
+    if (!validate_relative_subpath(relative_path, validated_relative_path, validation_error)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = std::move(validation_error);
+        return false;
+    }
+
+    std::error_code error_code;
+    const std::filesystem::path candidate_path = *current_root / validated_relative_path;
+    const std::filesystem::path canonical_candidate =
+        std::filesystem::canonical(candidate_path, error_code);
+    if (error_code) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "Could not resolve LaTeX file: " + relative_path;
+        return false;
+    }
+
+    if (!is_strictly_inside_directory(*current_root, canonical_candidate)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "Path escapes the loaded LaTeX project folder.";
+        return false;
+    }
+
+    std::string loaded_source;
+    std::string read_error;
+    if (!read_utf8_text_file(canonical_candidate, loaded_source, read_error)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = std::move(read_error);
+        return false;
+    }
+
+    const std::filesystem::path normalized_relative =
+        std::filesystem::relative(canonical_candidate, *current_root, error_code);
+    const std::string active_path_string =
+        (!error_code && !normalized_relative.empty())
+            ? normalized_relative.generic_string()
+            : validated_relative_path.generic_string();
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    active_tex_file_ = active_path_string;
+    hydrate_source_locked(std::move(loaded_source));
+    error_message_.reset();
+    return true;
+}
+
+void LatexController::set_source_text(std::string updated_source) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    apply_source_update_locked(std::move(updated_source));
+}
+
+bool LatexController::update_line(std::size_t line_number, std::string_view updated_line) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (line_number == 0 || line_number > line_cache_.size()) {
+        return false;
+    }
+
+    const std::size_t line_index = line_number - 1;
+    const CachedLineEntry& target_entry = line_cache_[line_index];
+    const std::string_view existing_line =
+        std::string_view(source_text_).substr(target_entry.start_offset, target_entry.length);
+    if (existing_line == updated_line) {
+        return true;
+    }
+
+    if (updated_line.find('\n') != std::string_view::npos) {
+        std::string rebuilt_source;
+        rebuilt_source.reserve(source_text_.size() - target_entry.length + updated_line.size());
+        rebuilt_source.append(source_text_, 0, target_entry.start_offset);
+        rebuilt_source.append(updated_line);
+        rebuilt_source.append(
+            source_text_,
+            target_entry.start_offset + target_entry.length,
+            std::string::npos);
+        apply_source_update_locked(std::move(rebuilt_source));
+        return true;
+    }
+
+    const std::size_t old_line_start = target_entry.start_offset;
+    const std::size_t old_line_end = target_entry.start_offset + target_entry.length;
+    const std::ptrdiff_t byte_delta =
+        static_cast<std::ptrdiff_t>(updated_line.size()) -
+        static_cast<std::ptrdiff_t>(target_entry.length);
+
+    bool overlaps_multiline_structural_span = false;
+    for (const ByteRange& structural_range : section_metadata_.multiline_structural_ranges) {
+        if (old_line_start < structural_range.end_offset &&
+            old_line_end >= structural_range.start_offset) {
+            overlaps_multiline_structural_span = true;
+            break;
+        }
+    }
+
+    const bool can_skip_section_reparse =
+        !section_metadata_.has_unclosed_command &&
+        old_line_start >= section_metadata_.body_start_offset &&
+        !overlaps_multiline_structural_span &&
+        !single_line_may_affect_sections(existing_line) &&
+        !single_line_may_affect_sections(updated_line);
+
+    source_text_.replace(old_line_start, target_entry.length, updated_line);
+    ++source_revision_;
+
+    line_cache_[line_index].length = updated_line.size();
+    line_cache_[line_index].tokens.reset();
+    if (byte_delta != 0) {
+        for (std::size_t trailing_index = line_index + 1; trailing_index < line_cache_.size();
+             ++trailing_index) {
+            line_cache_[trailing_index].start_offset =
+                apply_signed_delta(line_cache_[trailing_index].start_offset, byte_delta);
+        }
+    }
+
+    if (can_skip_section_reparse) {
+        if (byte_delta != 0) {
+            for (ByteRange& command_range : section_metadata_.section_command_ranges) {
+                if (command_range.start_offset >= old_line_end) {
+                    command_range.start_offset =
+                        apply_signed_delta(command_range.start_offset, byte_delta);
+                    command_range.end_offset =
+                        apply_signed_delta(command_range.end_offset, byte_delta);
+                }
+            }
+            for (ByteRange& structural_range : section_metadata_.multiline_structural_ranges) {
+                if (structural_range.start_offset >= old_line_end) {
+                    structural_range.start_offset =
+                        apply_signed_delta(structural_range.start_offset, byte_delta);
+                    structural_range.end_offset =
+                        apply_signed_delta(structural_range.end_offset, byte_delta);
+                }
+            }
+        }
+        return true;
+    }
+
+    reparse_sections_locked();
+    return true;
+}
+
+std::size_t LatexController::line_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return line_cache_.size();
+}
+
+std::vector<LatexSyntaxToken> LatexController::tokenized_line(std::size_t line_number) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (line_number == 0 || line_number > line_cache_.size()) {
+        return {};
+    }
+
+    CachedLineEntry& line_entry = line_cache_[line_number - 1];
+    if (!line_entry.tokens.has_value()) {
+        const std::string_view line_slice =
+            std::string_view(source_text_).substr(line_entry.start_offset, line_entry.length);
+        line_entry.tokens = tokenize_line(line_slice);
+        ++line_tokenize_count_;
+    }
+    return *line_entry.tokens;
+}
+
+std::uint64_t LatexController::source_revision() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return source_revision_;
+}
+
+std::uint64_t LatexController::section_parse_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return section_parse_count_;
+}
+
+std::uint64_t LatexController::line_tokenize_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return line_tokenize_count_;
+}
 
 LatexWorkspaceSnapshot LatexController::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
