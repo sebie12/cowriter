@@ -24,10 +24,21 @@ struct PendingDocumentDelete {
     std::uint64_t token = 0;
 };
 
+struct DocumentStatusCounts {
+    std::size_t total = 0;
+    std::size_t ready = 0;
+    std::size_t reading = 0;
+    std::size_t failed = 0;
+    std::size_t flattened = 0;
+};
+
 struct DocumentWorkspaceSnapshot {
     std::string project_id;
     std::vector<ProjectDocument> documents;
     std::vector<ProjectDocument> visible_documents;
+    DocumentStatusCounts status_counts;
+    std::map<std::int64_t, std::size_t> queue_positions;
+    std::map<std::int64_t, double> indexing_seconds_per_page;
     std::string filter_query;
     sources::SortOrder sort_order = sources::SortOrder::NewestFirst;
     std::optional<std::int64_t> selected_document_id;
@@ -54,6 +65,10 @@ struct DocumentWorkspaceSnapshot {
 class DocumentController : public std::enable_shared_from_this<DocumentController> {
 public:
     static constexpr std::chrono::seconds kUndoDeleteDelay{8};
+
+    static std::optional<std::string> format_time_left(
+        double pages_left, std::optional<double> seconds_per_page);
+    static std::string format_queue_status_label(std::size_t queue_position);
 
     explicit DocumentController(std::shared_ptr<IApiClient> api_client);
 
@@ -94,11 +109,19 @@ public:
 
 private:
     void clear_selection_details_locked();
+    void update_indexing_rates_locked(const std::vector<ProjectDocument>& documents);
     void bump_revision();
+
+    struct IndexingProgressSample {
+        std::chrono::steady_clock::time_point observed_at;
+        std::int64_t pages_done = 0;
+    };
 
     std::shared_ptr<IApiClient> api_client_;
     mutable std::mutex mutex_;
     std::map<std::string, std::vector<ProjectDocument>> documents_by_project_;
+    std::map<std::int64_t, IndexingProgressSample> indexing_samples_;
+    std::map<std::int64_t, double> indexing_seconds_per_page_;
     std::map<std::string, bool> loaded_projects_;
     std::set<std::string> initial_load_started_;
     std::set<std::string> active_refresh_projects_;

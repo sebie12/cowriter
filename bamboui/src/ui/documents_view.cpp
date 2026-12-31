@@ -52,6 +52,7 @@ struct DocumentsLayoutConfig {
     const char* confirm_delete_state_key = "cowriter.documents.confirm_delete_id";
     const char* pending_delete_token_state_key = "cowriter.documents.pending_delete_token";
     const char* sort_menu_open_state_key = "cowriter.documents.sort_menu_open";
+    const char* embedding_open_state_key = "cowriter.documents.embedding_open";
     const char* background_poll_state_key = "cowriter.documents.background_poll_armed";
     const char* indexing_poll_state_key = "cowriter.documents.indexing_poll_armed";
 };
@@ -67,33 +68,7 @@ enum class StatusFilterChoice {
     Flattened,
 };
 
-struct DocumentCounts {
-    std::size_t total = 0;
-    std::size_t ready = 0;
-    std::size_t reading = 0;
-    std::size_t failed = 0;
-    std::size_t flattened = 0;
-};
-
-DocumentCounts compute_document_counts(const std::vector<ProjectDocument>& documents) {
-    DocumentCounts counts;
-    counts.total = documents.size();
-    for (const auto& document : documents) {
-        if (document.index_status == DocumentIndexStatus::Ready) {
-            ++counts.ready;
-            if (sources::is_flattened(document)) {
-                ++counts.flattened;
-            }
-        } else if (sources::is_indexing(document)) {
-            ++counts.reading;
-        } else if (document.index_status == DocumentIndexStatus::Failed) {
-            ++counts.failed;
-        }
-    }
-    return counts;
-}
-
-std::string build_summary_lead(const DocumentCounts& counts) {
+std::string build_summary_lead(const DocumentStatusCounts& counts) {
     if (counts.total == 0) {
         return "Sources";
     }
@@ -103,6 +78,108 @@ std::string build_summary_lead(const DocumentCounts& counts) {
     }
     return std::to_string(counts.ready) + " of " + std::to_string(counts.total) + " " + noun +
            " ready";
+}
+
+std::string group_digits_with_commas(std::int64_t raw_value) {
+    const std::string digits = std::to_string(raw_value < 0 ? 0 : raw_value);
+    std::string grouped;
+    grouped.reserve(digits.size() + digits.size() / 3);
+    for (std::size_t index = 0; index < digits.size(); ++index) {
+        if (index > 0 && (digits.size() - index) % 3 == 0) {
+            grouped.push_back(',');
+        }
+        grouped.push_back(digits[index]);
+    }
+    return grouped;
+}
+
+std::string provider_display_name(const ProviderConnection& connection) {
+    if (connection.provider_id == "ollama") {
+        return "Ollama";
+    }
+    if (connection.provider_id == "openai") {
+        return "OpenAI";
+    }
+    if (connection.provider_id == "gemini") {
+        return "Google Gemini";
+    }
+    if (!connection.account_label.empty()) {
+        return connection.account_label;
+    }
+    return connection.provider_id;
+}
+
+bool is_local_connection(const ProviderConnection& connection) {
+    return connection.provider_id == "ollama" || connection.auth_type == "local";
+}
+
+bool model_supports_embedding(const ProviderModel& model) {
+    if (model.capabilities.has_value()) {
+        for (const auto& capability : *model.capabilities) {
+            if (capability == "embedding" || capability == "embeddings") {
+                return true;
+            }
+        }
+    }
+    return TextUtils::contains_ignore_case_ascii(model.id, "embed");
+}
+
+std::string status_filter_label(StatusFilterChoice filter_choice) {
+    switch (filter_choice) {
+        case StatusFilterChoice::All: return "All statuses";
+        case StatusFilterChoice::Reading: return "Being read";
+        case StatusFilterChoice::Failed: return "Couldn\xE2\x80\x99t be read";
+        case StatusFilterChoice::Flattened: return "Flattened tables";
+    }
+    return "All statuses";
+}
+
+StatusFilterChoice next_available_status_filter(
+    StatusFilterChoice current_filter, const DocumentStatusCounts& counts) {
+    const std::vector<StatusFilterChoice> options = [&counts]() {
+        std::vector<StatusFilterChoice> list{StatusFilterChoice::All};
+        if (counts.reading > 0) {
+            list.push_back(StatusFilterChoice::Reading);
+        }
+        if (counts.failed > 0) {
+            list.push_back(StatusFilterChoice::Failed);
+        }
+        if (counts.flattened > 0) {
+            list.push_back(StatusFilterChoice::Flattened);
+        }
+        return list;
+    }();
+    for (std::size_t index = 0; index < options.size(); ++index) {
+        if (options[index] == current_filter) {
+            return options[(index + 1) % options.size()];
+        }
+    }
+    return StatusFilterChoice::All;
+}
+
+std::string resolve_status_label_with_queue(
+    const ProjectDocument& document, const DocumentWorkspaceSnapshot& view_snapshot) {
+    if (document.index_status == DocumentIndexStatus::Pending) {
+        const auto queue_entry = view_snapshot.queue_positions.find(document.id);
+        if (queue_entry != view_snapshot.queue_positions.end()) {
+            return DocumentController::format_queue_status_label(queue_entry->second);
+        }
+    }
+    return sources::document_status_label(document);
+}
+
+std::optional<std::string> resolve_time_left_label(
+    const ProjectDocument& document, const DocumentWorkspaceSnapshot& view_snapshot) {
+    if (document.index_status != DocumentIndexStatus::Extracting ||
+        !document.page_count.has_value() || *document.page_count <= 0) {
+        return std::nullopt;
+    }
+    const auto rate_entry = view_snapshot.indexing_seconds_per_page.find(document.id);
+    if (rate_entry == view_snapshot.indexing_seconds_per_page.end()) {
+        return std::nullopt;
+    }
+    const double pages_remaining = static_cast<double>(*document.page_count - document.pages_done);
+    return DocumentController::format_time_left(pages_remaining, rate_entry->second);
 }
 
 StatusFilterChoice parse_status_filter(const std::string& raw_value) {
@@ -431,10 +508,13 @@ RgbHex status_accent_color(const ProjectDocument& document, const Palette& palet
     return palette.status_running;
 }
 
-bamboo::Element build_status_indicator(const ProjectDocument& document, const Palette& palette) {
+bamboo::Element build_status_indicator(
+    const ProjectDocument& document,
+    const DocumentWorkspaceSnapshot& view_snapshot,
+    const Palette& palette) {
     using namespace bamboo;
     const RgbHex tone_color = status_accent_color(document, palette);
-    const std::string status_label = sources::document_status_label(document);
+    const std::string status_label = resolve_status_label_with_queue(document, view_snapshot);
 
     Element indicator = div().flex().items_center().gap(5.0f).shrink(0.0f);
     if (document.index_status == DocumentIndexStatus::Failed) {
@@ -644,6 +724,9 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
     std::optional<std::string> selected_project_id;
     bool sidebar_collapsed = false;
     std::shared_ptr<DocumentController> controller;
+    std::shared_ptr<ProviderController> provider_controller;
+    std::vector<ProviderConnection> fallback_connections;
+    std::map<std::int64_t, std::vector<ProviderModel>> fallback_models;
 
     {
         std::lock_guard<std::mutex> lock(app_state_.mu);
@@ -651,6 +734,20 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
         selected_project_id = app_state_.selected_project_id;
         sidebar_collapsed = app_state_.sidebar_collapsed;
         controller = app_state_.document_controller;
+        provider_controller = app_state_.provider_controller;
+        fallback_connections = app_state_.connections;
+        fallback_models = app_state_.models_by_connection;
+    }
+
+    std::vector<ProviderConnection> connections = std::move(fallback_connections);
+    std::map<std::int64_t, std::vector<ProviderModel>> models_by_connection =
+        std::move(fallback_models);
+    if (provider_controller) {
+        const ProviderSnapshot provider_snapshot = provider_controller->snapshot();
+        if (provider_snapshot.has_loaded || !provider_snapshot.connections.empty()) {
+            connections = provider_snapshot.connections;
+            models_by_connection = provider_snapshot.models_by_connection;
+        }
     }
 
     if (!selected_project_id.has_value() || selected_project_id->empty() || !controller) {
@@ -689,7 +786,8 @@ bamboo::Element DocumentsView::render(bamboo::Ui& ui) {
     root.child(render_toolbar(ui, controller, view_snapshot, palette));
 
     if (!view_snapshot.documents.empty()) {
-        root.child(render_embedding_bar(view_snapshot, palette));
+        root.child(render_embedding_bar(
+            ui, view_snapshot, connections, models_by_connection, palette));
     }
 
     if ((view_snapshot.error_message.has_value() && !view_snapshot.error_message->empty()) ||
@@ -805,7 +903,7 @@ bamboo::Element DocumentsView::render_toolbar(
     const Palette& palette) const {
     using namespace bamboo;
 
-    const DocumentCounts counts = compute_document_counts(view_snapshot.documents);
+    const DocumentStatusCounts& counts = view_snapshot.status_counts;
     const std::string active_filter_raw =
         ui.state().get_string(kDocumentsLayoutConfig.status_filter_state_key, "all");
     StatusFilterChoice active_filter = parse_status_filter(active_filter_raw);
@@ -897,6 +995,41 @@ bamboo::Element DocumentsView::render_toolbar(
         });
         right_group.child(filter_box);
 
+        if (counts.reading > 0 || counts.failed > 0 || counts.flattened > 0) {
+            const StatusFilterChoice next_status_filter =
+                next_available_status_filter(active_filter, counts);
+            Element status_filter_trigger =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(6.0f)
+                    .h(px(kDocumentsLayoutConfig.filter_input_height))
+                    .px(10.0f)
+                    .rounded(metrics::kRadiusControl)
+                    .bg(to_bamboo_color(active_filter != StatusFilterChoice::All
+                                            ? palette.active
+                                            : palette.elevated))
+                    .border(1.0f, to_bamboo_color(palette.border))
+                    .cursor(Cursor::Hand)
+                    .shrink(0.0f)
+                    .child(ui_label(
+                        status_filter_label(active_filter),
+                        12.0f,
+                        to_bamboo_color(active_filter != StatusFilterChoice::All
+                                            ? palette.text
+                                            : palette.text_2),
+                        FontWeight::Medium))
+                    .child(svg_icon(
+                        icons::kChevronRight, 11.0f, to_bamboo_color(palette.text_3)));
+            status_filter_trigger.on_click([&ui, next_status_filter]() {
+                ui.state().set_string(
+                    kDocumentsLayoutConfig.status_filter_state_key,
+                    status_filter_key(next_status_filter));
+                ui.request_repaint();
+            });
+            right_group.child(status_filter_trigger);
+        }
+
         // Sort cycle/dropdown button matching GPUI's calm dropdown_button hierarchy.
         const bool sort_menu_open =
             ui.state().get_bool(kDocumentsLayoutConfig.sort_menu_open_state_key, false);
@@ -977,14 +1110,37 @@ bamboo::Element DocumentsView::render_toolbar(
 }
 
 bamboo::Element DocumentsView::render_embedding_bar(
-    const DocumentWorkspaceSnapshot& view_snapshot, const Palette& palette) const {
+    bamboo::Ui& ui,
+    const DocumentWorkspaceSnapshot& view_snapshot,
+    const std::vector<ProviderConnection>& connections,
+    const std::map<std::int64_t, std::vector<ProviderModel>>& models_by_connection,
+    const Palette& palette) const {
     using namespace bamboo;
 
-    std::string summary = "Off. Chat finds passages by their exact words only.";
+    std::string saved_where;
+    if (view_snapshot.has_embedding_status &&
+        view_snapshot.embedding_status.connection_id.has_value()) {
+        for (const auto& connection : connections) {
+            if (connection.id == *view_snapshot.embedding_status.connection_id) {
+                saved_where = is_local_connection(connection)
+                                  ? "on this computer"
+                                  : ("with " + provider_display_name(connection));
+                break;
+            }
+        }
+    }
+
+    const bool is_on = view_snapshot.has_embedding_status &&
+                       view_snapshot.embedding_status.state != EmbeddingState::Off;
+    const std::string where_suffix = saved_where.empty() ? "" : (" " + saved_where);
+
+    std::string summary = connections.empty()
+                              ? "Connect Ollama in Settings to turn it on."
+                              : "Off. Chat finds passages by their exact words only.";
     RgbHex summary_color = palette.text_3;
     bool is_embedding = false;
 
-    if (view_snapshot.has_embedding_status) {
+    if (view_snapshot.has_embedding_status && !connections.empty()) {
         const auto& status = view_snapshot.embedding_status;
         switch (status.state) {
             case EmbeddingState::Off:
@@ -994,15 +1150,17 @@ bamboo::Element DocumentsView::render_embedding_bar(
             case EmbeddingState::Embedding:
                 is_embedding = true;
                 if (status.embedded < status.total && status.total > 0) {
-                    summary = "Preparing " + std::to_string(status.embedded) + " of " +
-                              std::to_string(status.total) + " passages\xE2\x80\xA6";
+                    summary = "Preparing " + group_digits_with_commas(status.embedded) + " of " +
+                              group_digits_with_commas(status.total) + " passages" + where_suffix +
+                              "\xE2\x80\xA6";
                 } else {
                     summary = "Waiting for sources to be read\xE2\x80\xA6";
                 }
                 summary_color = palette.text_3;
                 break;
             case EmbeddingState::Ready:
-                summary = "On, for " + std::to_string(status.total) +
+                summary = "On" + (saved_where.empty() ? "" : (", " + saved_where)) + ", for " +
+                          group_digits_with_commas(status.total) +
                           (status.total == 1 ? " passage." : " passages.");
                 summary_color = palette.text_2;
                 break;
@@ -1013,9 +1171,12 @@ bamboo::Element DocumentsView::render_embedding_bar(
         }
     }
 
+    const bool panel_open =
+        !connections.empty() &&
+        ui.state().get_bool(kDocumentsLayoutConfig.embedding_open_state_key, false);
+
     Element bar = div()
-                      .flex()
-                      .items_center()
+                      .flex_col()
                       .gap(10.0f)
                       .full_width()
                       .px(14.0f)
@@ -1024,18 +1185,169 @@ bamboo::Element DocumentsView::render_embedding_bar(
                       .bg(to_bamboo_color(with_alpha(palette.elevated, 60)))
                       .border(1.0f, to_bamboo_color(palette.border_alpha()))
                       .shrink(0.0f);
-    bar.child(ui_label(
+
+    Element header_row = div().flex().items_center().wrap().gap(10.0f).full_width();
+    header_row.child(ui_label(
         "Search by meaning", 12.5f, to_bamboo_color(palette.text), FontWeight::SemiBold));
     if (is_embedding) {
-        bar.child(svg_icon(icons::kStatusRunning, 13.0f, to_bamboo_color(palette.status_running)));
+        header_row.child(
+            svg_icon(icons::kStatusRunning, 13.0f, to_bamboo_color(palette.status_running)));
     }
-    bar.child(text(summary)
-                  .text_size(12.5f)
-                  .text_color(to_bamboo_color(summary_color))
-                  .text_wrap(TextWrap::Wrap)
-                  .grow(1.0f)
-                  .basis(px(0.0f))
-                  .text_selectable(false));
+    header_row.child(text(summary)
+                         .text_size(12.5f)
+                         .text_color(to_bamboo_color(summary_color))
+                         .text_wrap(TextWrap::Wrap)
+                         .grow(1.0f)
+                         .basis(px(0.0f))
+                         .text_selectable(false));
+
+    if (view_snapshot.has_embedding_status && view_snapshot.embedding_status.model.has_value() &&
+        TextUtils::has_non_whitespace(*view_snapshot.embedding_status.model)) {
+        header_row.child(
+            div()
+                .px(8.0f)
+                .py(2.0f)
+                .rounded_full()
+                .bg(to_bamboo_color(palette.bg))
+                .border(1.0f, to_bamboo_color(palette.border_soft))
+                .shrink(0.0f)
+                .child(ui_label(
+                    TextUtils::trim(*view_snapshot.embedding_status.model),
+                    11.5f,
+                    to_bamboo_color(palette.text_2))
+                           .font_family("monospace")));
+    }
+
+    if (!connections.empty()) {
+        const std::string toggle_label = panel_open ? "Close" : (is_on ? "Change" : "Set up");
+        Element toggle_link = div()
+                                  .cursor(Cursor::Hand)
+                                  .shrink(0.0f)
+                                  .child(ui_label(
+                                      toggle_label,
+                                      12.5f,
+                                      to_bamboo_color(palette.accent),
+                                      FontWeight::Medium));
+        toggle_link.on_click([&ui, panel_open]() {
+            ui.state().set_bool(kDocumentsLayoutConfig.embedding_open_state_key, !panel_open);
+            ui.request_repaint();
+        });
+        header_row.child(toggle_link);
+    }
+
+    bar.child(header_row);
+
+    if (panel_open) {
+        Element details_col = div().flex_col().gap(8.0f).full_width();
+        details_col.child(
+            text("Finds passages that say the same thing in other words, or in another language, "
+                 "such as an English question about a Portuguese paper. Each passage is prepared "
+                 "once by an embedding model.")
+                .text_size(12.0f)
+                .leading(1.45f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_wrap(TextWrap::Wrap)
+                .text_selectable(false));
+
+        Element providers_col = div().flex_col().gap(6.0f).full_width();
+        for (const auto& connection : connections) {
+            const bool is_active_connection =
+                view_snapshot.has_embedding_status &&
+                view_snapshot.embedding_status.connection_id == connection.id;
+            std::vector<std::string> embedding_model_ids;
+            if (const auto models_entry = models_by_connection.find(connection.id);
+                models_entry != models_by_connection.end()) {
+                for (const auto& model : models_entry->second) {
+                    if (model_supports_embedding(model)) {
+                        embedding_model_ids.push_back(model.id);
+                    }
+                }
+            }
+
+            Element connection_row = div()
+                                         .flex()
+                                         .items_center()
+                                         .wrap()
+                                         .gap(8.0f)
+                                         .full_width()
+                                         .px(10.0f)
+                                         .py(6.0f)
+                                         .rounded(8.0f)
+                                         .bg(to_bamboo_color(
+                                             is_active_connection ? palette.active : palette.bg))
+                                         .border(1.0f,
+                                                 to_bamboo_color(is_active_connection
+                                                                     ? palette.border
+                                                                     : palette.border_soft));
+            const std::string connection_label =
+                provider_display_name(connection) +
+                (is_local_connection(connection) ? " (on this computer)" : " (online)");
+            connection_row.child(ui_label(
+                connection_label,
+                12.0f,
+                to_bamboo_color(is_active_connection ? palette.text : palette.text_2),
+                FontWeight::Medium));
+
+            if (!embedding_model_ids.empty()) {
+                for (const auto& model_id : embedding_model_ids) {
+                    const bool is_active_model =
+                        is_active_connection && view_snapshot.embedding_status.model == model_id;
+                    connection_row.child(
+                        div()
+                            .px(7.0f)
+                            .py(2.0f)
+                            .rounded(5.0f)
+                            .bg(to_bamboo_color(is_active_model
+                                                    ? with_alpha(palette.accent, 18)
+                                                    : palette.elevated))
+                            .border(1.0f,
+                                    to_bamboo_color(is_active_model ? palette.accent
+                                                                    : palette.border_soft))
+                            .child(ui_label(
+                                model_id,
+                                11.0f,
+                                to_bamboo_color(is_active_model ? palette.accent
+                                                                : palette.text_3))
+                                       .font_family("monospace")));
+                }
+            } else {
+                connection_row.child(ui_label(
+                    "No embedding models listed", 11.5f, to_bamboo_color(palette.text_3)));
+            }
+            providers_col.child(connection_row);
+        }
+        details_col.child(providers_col);
+
+        Element footer_row = div().flex().items_center().justify_between().gap(10.0f).full_width();
+        footer_row.child(
+            text("Changing the project\xE2\x80\x99s embedding model requires the embedding update "
+                 "endpoint on the client.")
+                .text_size(11.5f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_wrap(TextWrap::Wrap)
+                .grow(1.0f)
+                .basis(px(0.0f))
+                .text_selectable(false));
+        Element open_settings_button = build_styled_button(
+            "Open Settings",
+            palette,
+            kDocumentsLayoutConfig.compact_button_height,
+            false,
+            false,
+            false);
+        open_settings_button.on_click([this, &ui]() {
+            {
+                std::lock_guard<std::mutex> lock(app_state_.mu);
+                app_state_.active_tab = WorkspaceTab::Settings;
+            }
+            ui.request_repaint();
+        });
+        footer_row.child(open_settings_button);
+        details_col.child(footer_row);
+
+        bar.child(details_col);
+    }
+
     return bar;
 }
 
@@ -1323,7 +1635,7 @@ bamboo::Element DocumentsView::render_source_row(
                       .grow(1.0f)
                       .basis(px(0.0f))
                       .text_selectable(false));
-    top_row.child(build_status_indicator(document, palette));
+    top_row.child(build_status_indicator(document, view_snapshot, palette));
     row.child(top_row);
 
     if (subtitle.has_value() && !subtitle->empty()) {
@@ -1360,6 +1672,11 @@ bamboo::Element DocumentsView::render_source_row(
                                  .rounded_full()
                                  .bg(to_bamboo_color(palette.status_running)));
         row.child(div().full_width().pt(4.0f).child(progress_track));
+        if (const std::optional<std::string> time_left =
+                resolve_time_left_label(document, view_snapshot);
+            time_left.has_value()) {
+            row.child(ui_label(*time_left, 12.0f, to_bamboo_color(palette.text_3)));
+        }
     }
 
     if (document.index_status == DocumentIndexStatus::Failed) {
@@ -1426,7 +1743,7 @@ bamboo::Element DocumentsView::render_preview_pane(
                             .text_wrap(TextWrap::Wrap)
                             .text_selectable(false));
     }
-    title_col.child(build_status_indicator(selected_document, palette));
+    title_col.child(build_status_indicator(selected_document, view_snapshot, palette));
     header_row.child(title_col);
 
     Element close_button = div()
@@ -1560,7 +1877,7 @@ bamboo::Element DocumentsView::render_preview_pane(
     } else if (active_tab == "search" && is_ready) {
         pane.child(render_search_tab(ui, controller, view_snapshot, selected_document, palette));
     } else {
-        pane.child(render_details_tab(selected_document, palette));
+        pane.child(render_details_tab(view_snapshot, selected_document, palette));
     }
 
     return pane;
@@ -1817,7 +2134,9 @@ bamboo::Element DocumentsView::render_search_tab(
 }
 
 bamboo::Element DocumentsView::render_details_tab(
-    const ProjectDocument& selected_document, const Palette& palette) const {
+    const DocumentWorkspaceSnapshot& view_snapshot,
+    const ProjectDocument& selected_document,
+    const Palette& palette) const {
     using namespace bamboo;
 
     ScrollOptions details_scroll_options;
@@ -1858,11 +2177,26 @@ bamboo::Element DocumentsView::render_details_tab(
     }
 
     if (sources::is_indexing(selected_document)) {
+        std::string indexing_body = "Its pages and search open here once it has been read.";
+        if (const std::optional<std::string> time_left =
+                resolve_time_left_label(selected_document, view_snapshot);
+            time_left.has_value()) {
+            indexing_body += " Estimated time remaining: " + *time_left + ".";
+        }
         content.child(build_callout_box(
-            sources::document_status_label(selected_document),
-            "Its pages and search open here once it has been read.",
+            resolve_status_label_with_queue(selected_document, view_snapshot),
+            indexing_body,
             palette.status_running,
             palette));
+    }
+
+    if (selected_document.details_source == DetailsSource::File) {
+        content.child(text("Read from the file. Editing metadata requires the document details "
+                           "endpoint on the client.")
+                          .text_size(12.5f)
+                          .text_color(to_bamboo_color(palette.text_3))
+                          .text_wrap(TextWrap::Wrap)
+                          .text_selectable(false));
     }
 
     auto add_fact = [&](const std::string& label, const std::string& value) {
@@ -1924,6 +2258,12 @@ bamboo::Element DocumentsView::render_details_tab(
     }
     if (const auto how = extraction_method_label(selected_document); how.has_value()) {
         add_fact("How it was read", *how);
+    }
+    if (selected_document.details_source.has_value()) {
+        add_fact(
+            "Details source",
+            *selected_document.details_source == DetailsSource::User ? "Edited by you"
+                                                                     : "Read from the file");
     }
 
     viewport.child(content);

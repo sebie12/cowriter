@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -50,7 +51,91 @@ std::string document_display_name(const ProjectDocument& document) {
     return document.filename;
 }
 
+std::string format_ordinal(std::size_t position) {
+    const std::size_t remainder_hundred = position % 100;
+    const std::size_t remainder_ten = position % 10;
+    const char* suffix = "th";
+    if (remainder_hundred < 11 || remainder_hundred > 13) {
+        if (remainder_ten == 1) {
+            suffix = "st";
+        } else if (remainder_ten == 2) {
+            suffix = "nd";
+        } else if (remainder_ten == 3) {
+            suffix = "rd";
+        }
+    }
+    return std::to_string(position) + suffix;
+}
+
+DocumentStatusCounts compute_status_counts(const std::vector<ProjectDocument>& documents) {
+    DocumentStatusCounts counts;
+    counts.total = documents.size();
+    for (const auto& document : documents) {
+        if (document.index_status == DocumentIndexStatus::Ready) {
+            ++counts.ready;
+            if (sources::is_flattened(document)) {
+                ++counts.flattened;
+            }
+        } else if (sources::is_indexing(document)) {
+            ++counts.reading;
+        } else if (document.index_status == DocumentIndexStatus::Failed) {
+            ++counts.failed;
+        }
+    }
+    return counts;
+}
+
+std::map<std::int64_t, std::size_t> compute_queue_positions(
+    const std::vector<ProjectDocument>& documents) {
+    std::vector<const ProjectDocument*> pending_documents;
+    for (const auto& document : documents) {
+        if (document.index_status == DocumentIndexStatus::Pending) {
+            pending_documents.push_back(&document);
+        }
+    }
+    std::sort(
+        pending_documents.begin(),
+        pending_documents.end(),
+        [](const ProjectDocument* left_document, const ProjectDocument* right_document) {
+            if (left_document->created_at != right_document->created_at) {
+                return left_document->created_at < right_document->created_at;
+            }
+            return left_document->id < right_document->id;
+        });
+
+    std::map<std::int64_t, std::size_t> positions;
+    for (std::size_t index = 0; index < pending_documents.size(); ++index) {
+        positions[pending_documents[index]->id] = index + 1;
+    }
+    return positions;
+}
+
 }  // namespace
+
+std::optional<std::string> DocumentController::format_time_left(
+    double pages_left, std::optional<double> seconds_per_page) {
+    if (!seconds_per_page.has_value() || *seconds_per_page <= 0.0 || pages_left <= 0.0) {
+        return std::nullopt;
+    }
+    const double seconds_remaining = pages_left * *seconds_per_page;
+    if (seconds_remaining < 60.0) {
+        return "less than a minute left";
+    }
+    const double minutes_remaining = std::round(seconds_remaining / 60.0);
+    if (minutes_remaining < 90.0) {
+        return "about " + std::to_string(static_cast<std::int64_t>(minutes_remaining)) +
+               " min left";
+    }
+    const double hours_remaining = std::round(minutes_remaining / 60.0);
+    return "about " + std::to_string(static_cast<std::int64_t>(hours_remaining)) + " h left";
+}
+
+std::string DocumentController::format_queue_status_label(std::size_t queue_position) {
+    if (queue_position > 1) {
+        return "Queued, " + format_ordinal(queue_position) + " in line";
+    }
+    return "Queued";
+}
 
 DocumentController::DocumentController(std::shared_ptr<IApiClient> api_client)
     : api_client_(std::move(api_client)) {}
@@ -76,6 +161,14 @@ DocumentWorkspaceSnapshot DocumentController::snapshot(const std::string& projec
                     }),
                 view_snapshot.visible_documents.end());
             view_snapshot.pending_delete = pending_delete_;
+        }
+        view_snapshot.status_counts = compute_status_counts(documents_entry->second);
+        view_snapshot.queue_positions = compute_queue_positions(documents_entry->second);
+        for (const auto& document : documents_entry->second) {
+            const auto rate_entry = indexing_seconds_per_page_.find(document.id);
+            if (rate_entry != indexing_seconds_per_page_.end()) {
+                view_snapshot.indexing_seconds_per_page[document.id] = rate_entry->second;
+            }
         }
         view_snapshot.has_active_indexing = contains_active_indexing(documents_entry->second);
     }
@@ -270,6 +363,7 @@ void DocumentController::refresh_documents(const std::string& project_id) {
 
         if (documents_result.ok()) {
             documents_by_project_[project_id] = *documents_result.value;
+            update_indexing_rates_locked(documents_by_project_[project_id]);
             loaded_projects_[project_id] = true;
             error_message_.reset();
 
@@ -396,6 +490,8 @@ bool DocumentController::delete_document(
                         }),
                     project_documents.end());
             }
+            indexing_samples_.erase(document_id);
+            indexing_seconds_per_page_.erase(document_id);
 
             if (selected_project_id_ == project_id && selected_document_id_ == document_id) {
                 selected_document_id_.reset();
@@ -445,6 +541,8 @@ bool DocumentController::reindex_document(
         if (reindex_result.ok()) {
             const std::string reindexed_name = document_display_name(*reindex_result.value);
             upsert_document(documents_by_project_[project_id], *reindex_result.value);
+            indexing_samples_.erase(document_id);
+            indexing_seconds_per_page_.erase(document_id);
             if (selected_project_id_ == project_id && selected_document_id_ == document_id) {
                 selected_pages_.clear();
                 loaded_pages_document_id_.reset();
@@ -745,6 +843,51 @@ void DocumentController::clear_selection_details_locked() {
     last_search_query_.reset();
     search_error_message_.reset();
     searching_document_ = false;
+}
+
+void DocumentController::update_indexing_rates_locked(
+    const std::vector<ProjectDocument>& documents) {
+    const auto observed_at = std::chrono::steady_clock::now();
+    std::set<std::int64_t> active_extracting_ids;
+
+    for (const auto& document : documents) {
+        if (document.index_status != DocumentIndexStatus::Extracting) {
+            indexing_samples_.erase(document.id);
+            indexing_seconds_per_page_.erase(document.id);
+            continue;
+        }
+        active_extracting_ids.insert(document.id);
+
+        const auto sample_entry = indexing_samples_.find(document.id);
+        if (sample_entry != indexing_samples_.end() &&
+            document.pages_done >= sample_entry->second.pages_done) {
+            const std::int64_t pages_read = document.pages_done - sample_entry->second.pages_done;
+            if (pages_read >= 2) {
+                const double elapsed_seconds =
+                    std::chrono::duration<double>(observed_at - sample_entry->second.observed_at)
+                        .count();
+                if (elapsed_seconds > 0.0) {
+                    indexing_seconds_per_page_[document.id] =
+                        elapsed_seconds / static_cast<double>(pages_read);
+                }
+            }
+        } else {
+            indexing_samples_[document.id] = IndexingProgressSample{
+                observed_at,
+                document.pages_done,
+            };
+            indexing_seconds_per_page_.erase(document.id);
+        }
+    }
+
+    for (auto entry = indexing_samples_.begin(); entry != indexing_samples_.end();) {
+        if (active_extracting_ids.find(entry->first) == active_extracting_ids.end()) {
+            indexing_seconds_per_page_.erase(entry->first);
+            entry = indexing_samples_.erase(entry);
+        } else {
+            ++entry;
+        }
+    }
 }
 
 void DocumentController::bump_revision() {

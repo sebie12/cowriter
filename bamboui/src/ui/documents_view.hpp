@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <bamboo/bamboo.hpp>
 
@@ -23,7 +26,10 @@ private:
         const DocumentWorkspaceSnapshot& view_snapshot,
         const Palette& palette) const;
     bamboo::Element render_embedding_bar(
+        bamboo::Ui& ui,
         const DocumentWorkspaceSnapshot& view_snapshot,
+        const std::vector<ProviderConnection>& connections,
+        const std::map<std::int64_t, std::vector<ProviderModel>>& models_by_connection,
         const Palette& palette) const;
     bamboo::Element render_banners(
         bamboo::Ui& ui,
@@ -60,6 +66,7 @@ private:
         const ProjectDocument& selected_document,
         const Palette& palette) const;
     bamboo::Element render_details_tab(
+        const DocumentWorkspaceSnapshot& view_snapshot,
         const ProjectDocument& selected_document,
         const Palette& palette) const;
 
