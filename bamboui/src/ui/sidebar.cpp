@@ -43,6 +43,18 @@ SidebarUiState& sidebar_ui_state() {
     return instance;
 }
 
+}  // namespace
+
+bool close_sidebar_popovers() {
+    SidebarUiState& local_ui = sidebar_ui_state();
+    const bool had_open_popover = local_ui.switcher_open || local_ui.help_open;
+    local_ui.switcher_open = false;
+    local_ui.help_open = false;
+    return had_open_popover;
+}
+
+namespace {
+
 struct SidebarProjectSummary {
     std::string id;
     std::string title;
@@ -417,7 +429,6 @@ bamboo::Element SidebarView::render(bamboo::Ui& ui) {
         palette = state.palette();
         settings_open = state.settings_open || state.active_tab == WorkspaceTab::Settings;
         active_tab = settings_open ? WorkspaceTab::Settings : state.active_tab;
-        collapsed = state.sidebar_collapsed;
         chat_streaming = state.chat_streaming;
 
         all_projects.reserve(state.projects.size());
@@ -469,6 +480,8 @@ bamboo::Element SidebarView::render(bamboo::Ui& ui) {
             model_summary = std::move(summary);
         }
     }
+
+    collapsed = is_sidebar_effectively_collapsed(state, ui.width());
 
     if (state.work_controller && selected_project_copy.has_value()) {
         work_dirty = state.work_controller->snapshot(*selected_project_copy).dirty;

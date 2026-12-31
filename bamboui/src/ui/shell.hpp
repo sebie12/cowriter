@@ -10,8 +10,14 @@
 
 namespace cowriter::ui {
 
-bamboo::Theme make_bamboo_theme(const Palette& palette);
+bamboo::Theme make_bamboo_theme(const Palette& palette, float zoom_level = 1.0f);
 bamboo::Element build_shell(bamboo::Ui& ui, AppState& state);
+
+float app_zoom();
+void set_app_zoom(float zoom_level);
+void step_app_zoom(AppState& state, bamboo::Ui& ui, int direction);
+bool is_sidebar_effectively_collapsed(const AppState& state, float viewport_width);
+bool close_sidebar_popovers();
 
 struct SidebarSplitConfig {
     const char* split_key = "cowriter_sidebar_split";
