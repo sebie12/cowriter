@@ -12,142 +12,423 @@ namespace cowriter::ui {
 
 namespace {
 
+constexpr std::size_t kRecentProjectsLimit = 6;
+
 struct WorkspaceTabSpec {
     WorkspaceTab tab;
     const char* label;
+    const char* description;
     const char* icon;
+    const char* shortcut_digit;
 };
 
+// Exact order from desktop/src/views/project_views.rs (Ctrl+1..6).
 constexpr std::array<WorkspaceTabSpec, 6> kWorkspaceTabs = {{
-    {WorkspaceTab::Chat, "Chat", icons::kChat},
-    {WorkspaceTab::Work, "Work", icons::kPen},
-    {WorkspaceTab::Documents, "Documents", icons::kFile},
-    {WorkspaceTab::Memories, "Memories", icons::kNotebook},
-    {WorkspaceTab::Instructions, "Instructions", icons::kBrief},
-    {WorkspaceTab::Citations, "Citations", icons::kCite},
+    {WorkspaceTab::Work, "Work", "Your draft, with proofreading", icons::kPen, "1"},
+    {WorkspaceTab::Documents, "Documents", "The sources you cite, read page by page", icons::kFile, "2"},
+    {WorkspaceTab::Chat, "Chat", "Ask about your sources and draft", icons::kChat, "3"},
+    {WorkspaceTab::Memories, "Memories", "What the assistant remembers about this project", icons::kNotebook, "4"},
+    {WorkspaceTab::Instructions, "Instructions", "How the chat and proofreader should write", icons::kBrief, "5"},
+    {WorkspaceTab::Citations, "Citations", "Claims in your writing and the sources that back them", icons::kCite, "6"},
 }};
 
-bamboo::Element build_section_header(
-    const char* title,
-    const Palette& palette,
-    std::optional<std::size_t> count = std::nullopt) {
-    using namespace bamboo;
+struct SidebarUiState {
+    bool switcher_open = false;
+    bool help_open = false;
+    bool workspace_open = true;
+};
 
-    Element header_row = div()
-                             .flex()
-                             .items_center()
-                             .justify_between()
-                             .px(8.0f)
-                             .pt(8.0f)
-                             .pb(4.0f)
-                             .full_width();
-    header_row.child(ui_label(title, 11.0f, to_bamboo_color(palette.text_3), FontWeight::SemiBold)
-                         .letter_spacing(0.4f));
-
-    if (count.has_value()) {
-        Element count_badge = div()
-                                  .px(6.0f)
-                                  .py(1.0f)
-                                  .rounded(4.0f)
-                                  .bg(to_bamboo_color(palette.hover));
-        count_badge.child(ui_label(
-            std::to_string(*count), 10.5f, to_bamboo_color(palette.text_3), FontWeight::Medium));
-        header_row.child(count_badge);
-    }
-    return header_row;
+SidebarUiState& sidebar_ui_state() {
+    static SidebarUiState instance;
+    return instance;
 }
 
-bamboo::Element build_navigation_row(
+struct SidebarProjectSummary {
+    std::string id;
+    std::string title;
+    std::optional<std::string> path;
+    bool path_missing = false;
+};
+
+struct ModelSummary {
+    std::string name;
+    std::string id;
+    bool local = false;
+    bool no_tools = false;
+};
+
+bamboo::Element build_status_dot(const Palette& palette, bamboo::Color dot_color) {
+    using namespace bamboo;
+    return div()
+        .absolute()
+        .top(-3.0f)
+        .right(-4.0f)
+        .size(px(8.0f), px(8.0f))
+        .rounded_full()
+        .bg(dot_color)
+        .border(2.0f, to_bamboo_color(palette.sidebar));
+}
+
+bamboo::Element build_menu_panel(const Palette& palette, float width) {
+    using namespace bamboo;
+    return div()
+        .flex_col()
+        .w(px(width))
+        .rounded(metrics::kRadiusPane)
+        .border(1.0f, to_bamboo_color(palette.dialog_border))
+        .bg(to_bamboo_color(palette.elevated))
+        .shadow_md()
+        .index(50);
+}
+
+bamboo::Element build_menu_header(const char* title, const Palette& palette) {
+    using namespace bamboo;
+    Element wrapper = div().flex_col().full_width().shrink(0.0f);
+    Element header = div()
+                         .flex()
+                         .items_center()
+                         .h(px(38.0f))
+                         .px(12.0f)
+                         .full_width()
+                         .shrink(0.0f);
+    header.child(ui_label(title, 12.5f, to_bamboo_color(with_alpha(palette.text_3, 60))));
+    wrapper.child(header);
+    wrapper.child(
+        div().h(px(1.0f)).full_width().bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    return wrapper;
+}
+
+bamboo::Element build_menu_item(
     const char* icon_svg,
-    const std::string& title,
+    const std::string& label,
+    const Palette& palette,
+    std::function<void()> on_click) {
+    using namespace bamboo;
+    Element item = div()
+                       .flex()
+                       .items_center()
+                       .gap(10.0f)
+                       .h(px(36.0f))
+                       .px(10.0f)
+                       .full_width()
+                       .rounded(metrics::kRadiusControl)
+                       .cursor(Cursor::Hand);
+    Style hover_style = item.style();
+    hover_style.bg = to_bamboo_color(palette.hover);
+    item.hover_style(hover_style);
+    if (icon_svg != nullptr) {
+        item.child(svg_icon(icon_svg, 15.0f, to_bamboo_color(palette.text_2)));
+    }
+    item.child(ui_label(label, 13.5f, to_bamboo_color(palette.text))
+                   .grow(1.0f)
+                   .basis(px(0.0f))
+                   .ellipsis());
+    item.on_click(std::move(on_click));
+    return item;
+}
+
+bamboo::Element build_icon_button(
+    const char* icon_svg,
+    float icon_size,
     bool active,
     const Palette& palette,
-    std::function<void()> on_click,
-    bool show_warning_dot = false) {
+    std::function<void()> on_click) {
+    using namespace bamboo;
+    Element button = div()
+                         .flex()
+                         .items_center()
+                         .justify_center()
+                         .size(px(36.0f), px(36.0f))
+                         .rounded(metrics::kRadiusMd)
+                         .bg(active ? to_bamboo_color(palette.hover) : colors::transparent)
+                         .cursor(Cursor::Hand)
+                         .shrink(0.0f);
+    Style hover_style = button.style();
+    hover_style.bg = to_bamboo_color(palette.hover);
+    button.hover_style(hover_style);
+    button.child(svg_icon(icon_svg, icon_size, to_bamboo_color(active ? palette.text : palette.text_2)));
+    button.on_click(std::move(on_click));
+    return button;
+}
+
+bamboo::Element build_switcher_menu(
+    bamboo::Ui& ui,
+    AppState& state,
+    const Palette& palette,
+    bool collapsed,
+    const SidebarProjectSummary& active_project,
+    const std::vector<SidebarProjectSummary>& all_projects) {
     using namespace bamboo;
 
-    const Color background_color =
-        active ? to_bamboo_color(palette.accent_surface()) : colors::transparent;
-    const Color foreground_color =
-        active ? to_bamboo_color(palette.text) : to_bamboo_color(palette.text_2);
-    const Color icon_tint = active
-                                ? to_bamboo_color(palette.accent)
-                                : (show_warning_dot ? to_bamboo_color(palette.status_warning)
-                                                    : to_bamboo_color(palette.text_3));
+    Element panel = build_menu_panel(palette, 276.0f);
+    panel.max_h(px(320.0f));
+    panel.child(build_menu_header("Switch project", palette));
 
-    Element navigation_row = div()
-                                 .flex()
-                                 .items_center()
-                                 .gap(8.0f)
-                                 .h(px(30.0f))
-                                 .px(8.0f)
-                                 .full_width()
-                                 .rounded(metrics::kRadiusSm)
-                                 .bg(background_color)
-                                 .cursor(Cursor::Hand);
+    ScrollOptions scroll_options;
+    scroll_options.enabled = true;
+    scroll_options.mode = ScrollbarMode::Auto;
+    scroll_options.width = 4.0f;
+    scroll_options.reserve_space = false;
+
+    Element list = div()
+                       .flex_col()
+                       .gap(2.0f)
+                       .p(5.0f)
+                       .grow(1.0f)
+                       .basis(px(0.0f))
+                       .scroll_options(scroll_options)
+                       .scroll_key("cowriter_switcher_menu_scroll");
+
+    if (active_project.path_missing) {
+        Element missing_box = div()
+                                  .flex_col()
+                                  .gap(4.0f)
+                                  .p(8.0f)
+                                  .rounded(metrics::kRadiusMd)
+                                  .bg(to_bamboo_color(palette.warning_surface()));
+        missing_box.style().margin.bottom = 4.0f;
+        Element missing_title = div().flex().items_center().gap(6.0f);
+        missing_title.child(
+            svg_icon(icons::kWarning, 14.0f, to_bamboo_color(palette.status_warning)));
+        missing_title.child(ui_label(
+            "Folder not found", 12.5f, to_bamboo_color(palette.status_warning), FontWeight::SemiBold));
+        missing_box.child(missing_title);
+        if (active_project.path.has_value() && !active_project.path->empty()) {
+            missing_box.child(
+                ui_label(format_display_path(*active_project.path), 12.0f, to_bamboo_color(palette.text_3))
+                    .ellipsis());
+        }
+        list.child(missing_box);
+    }
+
+    Element category = div().px(10.0f).pt(8.0f).pb(3.0f);
+    category.child(
+        ui_label("Recent projects", 11.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
+    list.child(category);
+
+    std::size_t shown_count = 0;
+    for (const auto& project : all_projects) {
+        if (project.id == active_project.id) continue;
+        if (shown_count >= kRecentProjectsLimit) break;
+        const std::string target_id = project.id;
+        list.child(build_menu_item(nullptr, project.title, palette, [&state, &ui, target_id]() {
+            sidebar_ui_state().switcher_open = false;
+            select_project_and_open(state, ui, target_id);
+        }));
+        ++shown_count;
+    }
+    if (shown_count == 0) {
+        list.child(
+            div().px(10.0f).py(8.0f).child(ui_label("No other projects yet", 13.0f, to_bamboo_color(palette.text_3))));
+    }
+
+    list.child(div().h(px(1.0f)).my(4.0f).full_width().bg(to_bamboo_color(palette.border_soft)));
+    list.child(build_menu_item(icons::kProjects, "All projects", palette, [&state, &ui]() {
+        sidebar_ui_state().switcher_open = false;
+        open_landing(state, ui);
+    }));
+    list.child(build_menu_item(icons::kFolderPlus, "New project", palette, [&state, &ui]() {
+        sidebar_ui_state().switcher_open = false;
+        open_new_project_modal(state, ui);
+    }));
+
+    panel.child(list);
+
+    Element anchor = div().absolute().index(50);
+    if (collapsed) {
+        anchor.top(0.0f).left(metrics::kSidebarRailWidth + 4.0f);
+    } else {
+        anchor.top(40.0f).left(8.0f);
+    }
+    anchor.child(panel);
+    return anchor;
+}
+
+bamboo::Element build_help_popover(
+    bamboo::Ui& ui,
+    const Palette& palette,
+    bool collapsed) {
+    using namespace bamboo;
+
+    Element panel = build_menu_panel(palette, 320.0f);
+    panel.p(14.0f).gap(4.0f);
+
+    auto add_heading = [&](const char* heading_text) {
+        Element heading = div();
+        heading.style().margin.top = 6.0f;
+        heading.style().margin.bottom = 4.0f;
+        heading.child(
+            ui_label(heading_text, 12.0f, to_bamboo_color(palette.text_3), FontWeight::SemiBold));
+        panel.child(heading);
+    };
+
+    add_heading("Tabs");
+    for (const auto& spec : kWorkspaceTabs) {
+        Element row = div().flex().items_start().gap(10.0f).py(4.0f).full_width();
+        Element icon_wrap = div();
+        icon_wrap.style().margin.top = 2.0f;
+        icon_wrap.child(svg_icon(spec.icon, 15.0f, to_bamboo_color(palette.text_2)));
+        row.child(icon_wrap);
+        Element copy = div().flex_col().gap(1.0f).grow(1.0f).basis(px(0.0f));
+        copy.child(ui_label(spec.label, 13.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+        copy.child(ui_label(spec.description, 12.0f, to_bamboo_color(palette.text_3)));
+        row.child(copy);
+        row.child(shortcut_chips({"Ctrl", spec.shortcut_digit}, palette));
+        panel.child(row);
+    }
+
+    add_heading("Shortcuts");
+    auto add_key_row = [&](const char* label, std::initializer_list<std::string_view> keys) {
+        Element row = div()
+                          .flex()
+                          .items_center()
+                          .justify_between()
+                          .gap(12.0f)
+                          .py(3.0f)
+                          .full_width();
+        row.child(ui_label(label, 12.5f, to_bamboo_color(palette.text_2)));
+        row.child(shortcut_chips(keys, palette));
+        panel.child(row);
+    };
+    add_key_row("Show or hide the sidebar", {"Ctrl", "\\"});
+    add_key_row("Go to a tab", {"Ctrl", "1–6"});
+    add_key_row("Start a new project", {"Ctrl", "N"});
+    add_key_row("Open settings", {"Ctrl", ","});
+
+    Element close_button = div()
+                               .flex()
+                               .items_center()
+                               .justify_center()
+                               .h(px(32.0f))
+                               .full_width()
+                               .rounded(metrics::kRadiusControl)
+                               .border(1.0f, to_bamboo_color(palette.border))
+                               .cursor(Cursor::Hand);
+    close_button.style().margin.top = 10.0f;
+    Style close_hover = close_button.style();
+    close_hover.bg = to_bamboo_color(palette.hover);
+    close_button.hover_style(close_hover);
+    close_button.child(ui_label("Close", 13.0f, to_bamboo_color(palette.text), FontWeight::Medium));
+    close_button.on_click([&ui]() {
+        sidebar_ui_state().help_open = false;
+        ui.request_repaint();
+    });
+    panel.child(close_button);
+
+    Element anchor = div()
+                         .absolute()
+                         .bottom(8.0f)
+                         .left((collapsed ? metrics::kSidebarRailWidth : metrics::kSidebarWidth) + 4.0f)
+                         .index(50);
+    anchor.child(panel);
+    return anchor;
+}
+
+bamboo::Element build_tab_row(
+    bamboo::Ui& ui,
+    AppState& state,
+    const WorkspaceTabSpec& spec,
+    bool active,
+    bool collapsed,
+    float icon_size,
+    bool show_running,
+    bool show_unsaved,
+    const Palette& palette) {
+    using namespace bamboo;
+
+    Element glyph_box = div().shrink(0.0f);
+    glyph_box.child(svg_icon(
+        spec.icon, icon_size, to_bamboo_color(active ? palette.accent : palette.text_2)));
+    if (collapsed && show_running) {
+        glyph_box.child(build_status_dot(palette, to_bamboo_color(palette.status_running)));
+    } else if (collapsed && show_unsaved) {
+        glyph_box.child(build_status_dot(palette, to_bamboo_color(palette.status_warning)));
+    }
+
+    Element row = div()
+                      .flex()
+                      .items_center()
+                      .rounded(metrics::kRadiusMd)
+                      .cursor(Cursor::Hand)
+                      .bg(active ? to_bamboo_color(palette.accent_surface()) : colors::transparent);
+    if (collapsed) {
+        row.size(px(36.0f), px(36.0f)).justify_center();
+    } else {
+        row.full_width().h(px(30.0f)).gap(9.0f).px(10.0f);
+    }
 
     if (!active) {
-        Style hover_style = navigation_row.style();
+        Style hover_style = row.style();
         hover_style.bg = to_bamboo_color(palette.hover);
-        navigation_row.hover_style(hover_style);
+        row.hover_style(hover_style);
     }
 
-    navigation_row.child(svg_icon(icon_svg, 14.5f, icon_tint));
-    navigation_row.child(
-        ui_label(
-            title, 13.0f, foreground_color, active ? FontWeight::Medium : FontWeight::Regular)
-            .grow(1.0f)
-            .basis(px(0.0f))
-            .ellipsis());
-
-    if (show_warning_dot) {
-        navigation_row.child(div()
-                                 .size(px(6.0f), px(6.0f))
-                                 .shrink(0.0f)
-                                 .rounded_full()
-                                 .bg(to_bamboo_color(palette.status_warning)));
+    row.child(glyph_box);
+    if (!collapsed) {
+        row.child(ui_label(
+                      spec.label,
+                      13.5f,
+                      to_bamboo_color(active ? palette.text : palette.text_2),
+                      active ? FontWeight::Medium : FontWeight::Regular)
+                      .grow(1.0f)
+                      .basis(px(0.0f))
+                      .ellipsis());
+        if (show_running) {
+            row.child(svg_icon(icons::kStatusRunning, 14.0f, to_bamboo_color(palette.status_running)));
+        } else if (show_unsaved) {
+            row.child(div()
+                          .size(px(7.0f), px(7.0f))
+                          .shrink(0.0f)
+                          .rounded_full()
+                          .bg(to_bamboo_color(palette.status_warning)));
+        }
     }
 
-    navigation_row.on_click(std::move(on_click));
-    return navigation_row;
+    const WorkspaceTab target_tab = spec.tab;
+    row.on_click([&state, &ui, target_tab]() {
+        sidebar_ui_state().switcher_open = false;
+        sidebar_ui_state().help_open = false;
+        select_workspace_tab(state, ui, target_tab);
+    });
+    return row;
 }
 
 }  // namespace
 
-bamboo::Element build_sidebar(bamboo::Ui& ui, AppState& state) {
+SidebarView::SidebarView(AppState& state) : state_(state) {}
+
+bamboo::Element SidebarView::render(bamboo::Ui& ui) {
     using namespace bamboo;
 
-    struct SidebarProjectSummary {
-        std::string id;
-        std::string title;
-        bool path_missing = false;
-    };
-
     Palette palette;
-    WorkspaceTab active_tab = WorkspaceTab::Landing;
+    WorkspaceTab active_tab = WorkspaceTab::Work;
     bool settings_open = false;
-    bool dark_mode = true;
-    bool loading_projects = false;
-    bool server_unreachable = false;
-    std::optional<std::string> selected_project_id;
-    std::vector<SidebarProjectSummary> projects;
-    std::string model_label;
-    std::string model_subtitle;
-    bool has_connection = false;
+    bool collapsed = false;
+    std::optional<SidebarProjectSummary> active_project;
+    std::vector<SidebarProjectSummary> all_projects;
+    std::optional<ModelSummary> model_summary;
+    bool chat_streaming = false;
+    bool work_dirty = false;
 
+    AppState& state = state_;
+    std::optional<Project> selected_project_copy;
     {
         std::lock_guard<std::mutex> lock(state.mu);
         palette = state.palette();
-        active_tab = state.active_tab;
         settings_open = state.settings_open || state.active_tab == WorkspaceTab::Settings;
-        dark_mode = state.dark_mode;
-        loading_projects = state.loading_projects;
-        server_unreachable = state.server_unreachable;
-        selected_project_id = state.selected_project_id;
-        projects.reserve(state.projects.size());
+        active_tab = settings_open ? WorkspaceTab::Settings : state.active_tab;
+        collapsed = state.sidebar_collapsed;
+        chat_streaming = state.chat_streaming;
+
+        all_projects.reserve(state.projects.size());
         for (const auto& project : state.projects) {
-            projects.push_back(
-                SidebarProjectSummary{project.id, project.title, project.path_missing});
+            SidebarProjectSummary summary{
+                project.id, project.title, project.path, project.path_missing};
+            if (state.selected_project_id.has_value() && *state.selected_project_id == project.id) {
+                active_project = summary;
+                selected_project_copy = project;
+            }
+            all_projects.push_back(std::move(summary));
         }
 
         const ProviderConnection* active_connection = nullptr;
@@ -163,248 +444,304 @@ bamboo::Element build_sidebar(bamboo::Ui& ui, AppState& state) {
         }
 
         if (active_connection != nullptr) {
-            has_connection = true;
+            ModelSummary summary;
+            summary.local = (active_connection->provider_id == "ollama");
             if (state.selected_model_id.has_value() && !state.selected_model_id->empty()) {
-                model_label = *state.selected_model_id;
-            } else if (!active_connection->account_label.empty()) {
-                model_label = active_connection->account_label;
+                summary.id = *state.selected_model_id;
+                summary.name = *state.selected_model_id;
+                const auto models_it = state.models_by_connection.find(active_connection->id);
+                if (models_it != state.models_by_connection.end()) {
+                    for (const auto& model : models_it->second) {
+                        if (model.id == *state.selected_model_id) {
+                            summary.name =
+                                (model.name.has_value() && !model.name->empty())
+                                    ? *model.name
+                                    : model.id;
+                            summary.no_tools = !model.can_use_tools();
+                            break;
+                        }
+                    }
+                }
             } else {
-                model_label = providers::provider_display_name(active_connection->provider_id);
+                summary.name = providers::provider_display_name(active_connection->provider_id);
+                summary.id = active_connection->provider_id;
             }
-            model_subtitle =
-                (active_connection->provider_id == "ollama") ? "Local model" : "Cloud provider";
-        } else {
-            model_label = "No model connected";
-            model_subtitle = "Open Settings to connect";
+            model_summary = std::move(summary);
         }
     }
 
+    if (state.work_controller && selected_project_copy.has_value()) {
+        work_dirty = state.work_controller->snapshot(*selected_project_copy).dirty;
+    }
+
+    if (!active_project.has_value()) {
+        active_project = SidebarProjectSummary{"", "Cowriter", std::nullopt, false};
+    }
+
+    const float sidebar_width = collapsed ? metrics::kSidebarRailWidth : metrics::kSidebarWidth;
+    const float icon_size = collapsed ? 18.0f : 16.0f;
+    SidebarUiState& local_ui = sidebar_ui_state();
+
     Element sidebar = div()
                           .flex_col()
-                          .w(px(metrics::kSidebarWidth))
+                          .w(px(sidebar_width))
                           .h(pct(100.0f))
+                          .shrink(0.0f)
                           .bg(to_bamboo_color(palette.sidebar));
 
-    // Top brand header
-    Element brand_row = div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(metrics::kHeaderHeight))
-                            .px(10.0f)
-                            .full_width()
-                            .shrink(0.0f);
+    // Top 42px header row with project switcher.
+    Element header_row = div()
+                             .flex()
+                             .items_center()
+                             .h(px(metrics::kHeaderHeight))
+                             .px(8.0f)
+                             .full_width()
+                             .shrink(0.0f);
+    if (collapsed) {
+        header_row.justify_center();
+    }
 
-    Element wordmark_button = div()
-                                  .flex()
-                                  .items_center()
-                                  .gap(8.0f)
-                                  .h(px(30.0f))
-                                  .px(6.0f)
-                                  .rounded(metrics::kRadiusControl)
-                                  .cursor(Cursor::Hand);
-    Style wordmark_hover_style = wordmark_button.style();
-    wordmark_hover_style.bg = to_bamboo_color(palette.hover);
-    wordmark_button.hover_style(wordmark_hover_style);
-    wordmark_button.child(svg_icon(icons::kQuill, 17.0f, to_bamboo_color(palette.accent)));
-    wordmark_button.child(
-        ui_label("Cowriter", 15.0f, to_bamboo_color(palette.wordmark), FontWeight::SemiBold));
-    wordmark_button.on_click([&state, &ui]() { open_landing(state, ui); });
-    brand_row.child(wordmark_button);
+    Element switcher = div()
+                           .flex()
+                           .items_center()
+                           .gap(7.0f)
+                           .h(px(34.0f))
+                           .rounded(metrics::kRadiusMd)
+                           .bg(local_ui.switcher_open ? to_bamboo_color(palette.hover)
+                                                      : colors::transparent)
+                           .cursor(Cursor::Hand);
+    Style switcher_hover = switcher.style();
+    switcher_hover.bg = to_bamboo_color(palette.hover);
+    switcher.hover_style(switcher_hover);
 
-    Element refresh_button = div()
-                                 .size(px(26.0f), px(26.0f))
-                                 .rounded(metrics::kRadiusSm)
-                                 .flex()
-                                 .items_center()
-                                 .justify_center()
-                                 .cursor(Cursor::Hand)
-                                 .shrink(0.0f);
-    Style refresh_hover_style = refresh_button.style();
-    refresh_hover_style.bg = to_bamboo_color(palette.hover);
-    refresh_button.hover_style(refresh_hover_style);
-    refresh_button.child(svg_icon(
-        icons::kRefresh,
-        13.5f,
-        to_bamboo_color(loading_projects ? palette.status_running : palette.text_3)));
-    refresh_button.on_click([&state, &ui]() { trigger_refresh(state, ui, true); });
-    brand_row.child(refresh_button);
+    if (collapsed) {
+        switcher.size(px(36.0f), px(36.0f)).justify_center();
+        Element quill_wrap = div();
+        quill_wrap.child(svg_icon(icons::kQuill, 22.0f, to_bamboo_color(palette.accent)));
+        if (active_project->path_missing) {
+            quill_wrap.child(build_status_dot(palette, to_bamboo_color(palette.status_warning)));
+        }
+        switcher.child(quill_wrap);
+    } else {
+        switcher.full_width().pl(6.0f).pr(8.0f);
+        Element quill_wrap = div().shrink(0.0f);
+        quill_wrap.child(svg_icon(icons::kQuill, 19.0f, to_bamboo_color(palette.accent)));
+        if (active_project->path_missing) {
+            quill_wrap.child(build_status_dot(palette, to_bamboo_color(palette.status_warning)));
+        }
+        switcher.child(quill_wrap);
+        switcher.child(ui_label(
+                           active_project->title,
+                           13.5f,
+                           to_bamboo_color(palette.text),
+                           FontWeight::SemiBold)
+                           .grow(1.0f)
+                           .basis(px(0.0f))
+                           .ellipsis());
+        switcher.child(ui_label("▾", 10.0f, to_bamboo_color(palette.text_3)));
+    }
+    switcher.on_click([&ui]() {
+        SidebarUiState& menu_state = sidebar_ui_state();
+        menu_state.switcher_open = !menu_state.switcher_open;
+        menu_state.help_open = false;
+        ui.request_repaint();
+    });
+    header_row.child(switcher);
+    sidebar.child(header_row);
 
-    sidebar.child(brand_row);
-
-    // Scrollable navigation & projects body
+    // Main scrollable tabs area.
     ScrollOptions scroll_options;
     scroll_options.enabled = true;
     scroll_options.mode = ScrollbarMode::Auto;
     scroll_options.width = 4.0f;
-    scroll_options.hover_width = 7.0f;
-    scroll_options.inset = 2.0f;
     scroll_options.reserve_space = false;
 
-    Element body = div()
-                       .flex_col()
-                       .grow(1.0f)
-                       .basis(px(0.0f))
-                       .px(8.0f)
-                       .pb(12.0f)
-                       .gap(2.0f)
-                       .scroll_options(scroll_options)
-                       .scroll_key("cowriter_sidebar_scroll");
+    Element main_area = div()
+                            .flex_col()
+                            .grow(1.0f)
+                            .basis(px(0.0f))
+                            .scroll_options(scroll_options)
+                            .scroll_key("cowriter_sidebar_tabs");
 
-    // Home navigation item
-    body.child(build_navigation_row(
-        icons::kProjects,
-        "Home",
-        !settings_open && active_tab == WorkspaceTab::Landing,
-        palette,
-        [&state, &ui]() { open_landing(state, ui); }));
-
-    // Workspace tabs for the currently open project
-    if (selected_project_id.has_value()) {
-        body.child(build_section_header("WORKSPACE", palette));
-        for (const auto& tab_spec : kWorkspaceTabs) {
-            const bool is_active = !settings_open && active_tab == tab_spec.tab;
-            const WorkspaceTab target_tab = tab_spec.tab;
-            body.child(build_navigation_row(
-                tab_spec.icon, tab_spec.label, is_active, palette, [&state, &ui, target_tab]() {
-                    select_workspace_tab(state, ui, target_tab);
-                }));
+    if (collapsed) {
+        Element rail_list = div().flex_col().items_center().gap(2.0f).py(8.0f).px(8.0f);
+        for (const auto& spec : kWorkspaceTabs) {
+            const bool is_active = !settings_open && active_tab == spec.tab;
+            const bool show_running = (spec.tab == WorkspaceTab::Chat && chat_streaming);
+            const bool show_unsaved = (spec.tab == WorkspaceTab::Work && work_dirty);
+            rail_list.child(build_tab_row(
+                ui, state_, spec, is_active, true, icon_size, show_running, show_unsaved, palette));
         }
-    }
-
-    // Projects section
-    body.child(build_section_header("PROJECTS", palette, projects.size()));
-
-    if (loading_projects && projects.empty()) {
-        body.child(div()
-                       .px(8.0f)
-                       .py(6.0f)
-                       .child(ui_label(
-                           "Loading projects...", 12.5f, to_bamboo_color(palette.text_3))));
-    } else if (server_unreachable && projects.empty()) {
-        Element offline_row = div().flex().items_center().gap(6.0f).px(8.0f).py(6.0f);
-        offline_row.child(
-            svg_icon(icons::kWarning, 13.0f, to_bamboo_color(palette.status_warning)));
-        offline_row.child(
-            ui_label("Server unreachable", 12.5f, to_bamboo_color(palette.status_warning)));
-        body.child(offline_row);
-    } else if (projects.empty()) {
-        body.child(div()
-                       .px(8.0f)
-                       .py(6.0f)
-                       .child(ui_label("No projects yet", 12.5f, to_bamboo_color(palette.text_3))));
+        main_area.child(rail_list);
     } else {
-        for (const auto& project : projects) {
-            const bool is_selected =
-                selected_project_id.has_value() && *selected_project_id == project.id;
-            const std::string project_id = project.id;
-            body.child(build_navigation_row(
-                icons::kFolder,
-                project.title,
-                is_selected,
-                palette,
-                [&state, &ui, project_id]() { select_project_and_open(state, ui, project_id); },
-                project.path_missing));
+        Element expanded_list = div().flex_col().px(8.0f).pb(12.0f).gap(1.0f);
+
+        Element section_header = div()
+                                     .flex()
+                                     .items_center()
+                                     .gap(5.0f)
+                                     .px(10.0f)
+                                     .pt(6.0f)
+                                     .pb(4.0f)
+                                     .cursor(Cursor::Hand);
+        section_header.child(ui_label(
+            "Workspace", 11.5f, to_bamboo_color(palette.text_3), FontWeight::Medium));
+        section_header.child(ui_label(
+            local_ui.workspace_open ? "▾" : "▸", 9.0f, to_bamboo_color(palette.text_3)));
+        section_header.on_click([&ui]() {
+            sidebar_ui_state().workspace_open = !sidebar_ui_state().workspace_open;
+            ui.request_repaint();
+        });
+        expanded_list.child(section_header);
+
+        if (local_ui.workspace_open) {
+            for (const auto& spec : kWorkspaceTabs) {
+                const bool is_active = !settings_open && active_tab == spec.tab;
+                const bool show_running = (spec.tab == WorkspaceTab::Chat && chat_streaming);
+                const bool show_unsaved = (spec.tab == WorkspaceTab::Work && work_dirty);
+                expanded_list.child(build_tab_row(
+                    ui, state_, spec, is_active, false, icon_size, show_running, show_unsaved, palette));
+            }
         }
+        main_area.child(expanded_list);
     }
 
-    sidebar.child(body);
+    sidebar.child(main_area);
 
-    // Footer divider
+    // Footer: model button + Settings, theme, Help, collapse toggle.
     sidebar.child(
         div().h(px(1.0f)).full_width().bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    Element footer = div()
+                         .flex_col()
+                         .gap(4.0f)
+                         .p(8.0f)
+                         .full_width()
+                         .shrink(0.0f);
+    if (collapsed) {
+        footer.items_center();
+    }
 
-    // Footer: model summary + Settings & Dark/Light toggle
-    Element footer = div().flex_col().gap(4.0f).p(8.0f).full_width().shrink(0.0f);
+    const bool warn_no_tools = model_summary.has_value() && model_summary->no_tools;
+    const char* model_icon = icons::kLocal;
+    const char* model_subtitle = "Choose a chat model";
+    if (model_summary.has_value()) {
+        if (model_summary->no_tools) {
+            model_icon = icons::kWarning;
+            model_subtitle = "Can't use tools: choose another";
+        } else if (model_summary->local) {
+            model_icon = icons::kLocal;
+            model_subtitle = "On this computer";
+        } else {
+            model_icon = icons::kCloud;
+            model_subtitle = "Online service";
+        }
+    }
 
     Element model_button = div()
                                .flex()
                                .items_center()
-                               .gap(8.0f)
-                               .px(8.0f)
-                               .py(6.0f)
-                               .full_width()
-                               .rounded(metrics::kRadiusControl)
+                               .rounded(metrics::kRadiusMd)
                                .cursor(Cursor::Hand);
-    Style model_hover_style = model_button.style();
-    model_hover_style.bg = to_bamboo_color(palette.hover);
-    model_button.hover_style(model_hover_style);
-    model_button.child(div()
-                           .size(px(7.0f), px(7.0f))
-                           .shrink(0.0f)
-                           .rounded_full()
-                           .bg(to_bamboo_color(has_connection ? palette.status_completed
-                                                              : palette.status_warning)));
-    Element model_text_column = div().flex_col().gap(1.0f).grow(1.0f).basis(px(0.0f));
-    model_text_column.child(ui_label(
-                                model_label,
-                                12.0f,
-                                to_bamboo_color(has_connection ? palette.text : palette.text_2),
-                                FontWeight::Medium)
-                                .ellipsis());
-    model_text_column.child(
-        ui_label(model_subtitle, 11.0f, to_bamboo_color(palette.text_3)).ellipsis());
-    model_button.child(model_text_column);
+    if (collapsed) {
+        model_button.size(px(38.0f), px(38.0f)).justify_center();
+    } else {
+        model_button.full_width().gap(10.0f).px(10.0f).py(6.0f);
+    }
+    Style model_hover = model_button.style();
+    model_hover.bg = to_bamboo_color(palette.hover);
+    model_button.hover_style(model_hover);
+    model_button.child(svg_icon(
+        model_icon,
+        icon_size,
+        to_bamboo_color(warn_no_tools ? palette.status_warning : palette.text_2)));
+    if (!collapsed) {
+        Element text_col = div().flex_col().gap(1.0f).grow(1.0f).basis(px(0.0f));
+        text_col.child(ui_label(
+                           model_summary.has_value() ? model_summary->name
+                                                     : std::string("No chat model chosen"),
+                           12.5f,
+                           to_bamboo_color(model_summary.has_value() ? palette.text : palette.text_2),
+                           model_summary.has_value() ? FontWeight::Medium : FontWeight::Regular)
+                           .ellipsis());
+        text_col.child(ui_label(
+                           model_subtitle,
+                           12.0f,
+                           to_bamboo_color(warn_no_tools ? palette.status_warning : palette.text_3))
+                           .ellipsis());
+        model_button.child(text_col);
+    }
     model_button.on_click([&state, &ui]() { toggle_settings(state, ui); });
     footer.child(model_button);
 
-    Element controls_row = div().flex().items_center().gap(4.0f).full_width();
+    Element controls_row = collapsed
+                               ? div().flex_col().items_center().gap(2.0f)
+                               : div().flex().items_center().gap(2.0f).full_width();
 
-    Element settings_button = div()
-                                  .flex()
-                                  .items_center()
-                                  .gap(7.0f)
-                                  .h(px(32.0f))
-                                  .px(8.0f)
-                                  .grow(1.0f)
-                                  .basis(px(0.0f))
-                                  .rounded(metrics::kRadiusControl)
-                                  .bg(settings_open ? to_bamboo_color(palette.accent_surface())
-                                                    : colors::transparent)
-                                  .cursor(Cursor::Hand);
-    if (!settings_open) {
-        Style settings_hover_style = settings_button.style();
-        settings_hover_style.bg = to_bamboo_color(palette.hover);
-        settings_button.hover_style(settings_hover_style);
+    if (collapsed) {
+        controls_row.child(build_icon_button(
+            icons::kSettings, icon_size, settings_open, palette, [&state, &ui]() {
+                toggle_settings(state, ui);
+            }));
+    } else {
+        Element settings_button = div()
+                                      .flex()
+                                      .items_center()
+                                      .gap(10.0f)
+                                      .h(px(36.0f))
+                                      .px(10.0f)
+                                      .grow(1.0f)
+                                      .basis(px(0.0f))
+                                      .rounded(metrics::kRadiusMd)
+                                      .bg(settings_open ? to_bamboo_color(palette.hover)
+                                                        : colors::transparent)
+                                      .cursor(Cursor::Hand);
+        Style settings_hover = settings_button.style();
+        settings_hover.bg = to_bamboo_color(palette.hover);
+        settings_button.hover_style(settings_hover);
+        settings_button.child(svg_icon(
+            icons::kSettings,
+            icon_size,
+            to_bamboo_color(settings_open ? palette.text : palette.text_2)));
+        settings_button.child(ui_label(
+            "Settings",
+            13.5f,
+            to_bamboo_color(settings_open ? palette.text : palette.text_2)));
+        settings_button.on_click([&state, &ui]() { toggle_settings(state, ui); });
+        controls_row.child(settings_button);
     }
-    settings_button.child(svg_icon(
-        icons::kSettings,
-        14.5f,
-        to_bamboo_color(settings_open ? palette.accent : palette.text_2)));
-    settings_button.child(ui_label(
-        "Settings",
-        13.0f,
-        to_bamboo_color(settings_open ? palette.text : palette.text_2),
-        settings_open ? FontWeight::Medium : FontWeight::Regular));
-    settings_button.on_click([&state, &ui]() { toggle_settings(state, ui); });
-    controls_row.child(settings_button);
 
-    Element theme_button = div()
-                               .flex()
-                               .items_center()
-                               .justify_center()
-                               .gap(5.0f)
-                               .h(px(32.0f))
-                               .px(9.0f)
-                               .rounded(metrics::kRadiusControl)
-                               .border(1.0f, to_bamboo_color(palette.border_soft))
-                               .cursor(Cursor::Hand)
-                               .shrink(0.0f);
-    Style theme_hover_style = theme_button.style();
-    theme_hover_style.bg = to_bamboo_color(palette.hover);
-    theme_button.hover_style(theme_hover_style);
-    theme_button.child(svg_icon(icons::kAppearance, 13.5f, to_bamboo_color(palette.text_2)));
-    theme_button.child(ui_label(
-        dark_mode ? "Dark" : "Light",
-        12.0f,
-        to_bamboo_color(palette.text_2),
-        FontWeight::Medium));
-    theme_button.on_click([&state, &ui]() { toggle_dark_mode(state, ui); });
-    controls_row.child(theme_button);
+    controls_row.child(build_icon_button(
+        icons::kAppearance, icon_size, false, palette, [&state, &ui]() {
+            toggle_dark_mode(state, ui);
+        }));
+    controls_row.child(build_icon_button(
+        icons::kHelp, icon_size, local_ui.help_open, palette, [&ui]() {
+            SidebarUiState& menu_state = sidebar_ui_state();
+            menu_state.help_open = !menu_state.help_open;
+            menu_state.switcher_open = false;
+            ui.request_repaint();
+        }));
+    controls_row.child(build_icon_button(
+        icons::kPanel, icon_size, false, palette, [&state, &ui]() {
+            toggle_sidebar_collapsed(state, ui);
+        }));
 
     footer.child(controls_row);
     sidebar.child(footer);
+
+    // Floating popovers anchored outside the sidebar.
+    if (local_ui.switcher_open) {
+        sidebar.child(
+            build_switcher_menu(ui, state, palette, collapsed, *active_project, all_projects));
+    }
+    if (local_ui.help_open) {
+        sidebar.child(build_help_popover(ui, palette, collapsed));
+    }
     return sidebar;
+}
+
+bamboo::Element build_sidebar(bamboo::Ui& ui, AppState& state) {
+    return SidebarView(state).render(ui);
 }
 
 }  // namespace cowriter::ui
