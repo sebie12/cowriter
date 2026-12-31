@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <mutex>
@@ -29,9 +30,38 @@ std::atomic<int> g_inflight_fetches{0};
 std::atomic<std::uint64_t> g_fetch_version{0};
 std::atomic<std::uint64_t> g_painted_version{0};
 std::atomic<bool> g_poll_armed{false};
+std::atomic<float> g_app_zoom{1.0f};
 
 std::mutex g_initialization_mutex;
 std::unordered_set<const AppState*> g_initialized_states;
+std::unordered_set<const AppState*> g_shortcut_registered_states;
+
+struct SidebarCollapseTracker {
+    std::optional<bool> was_narrow;
+    std::optional<bool> narrow_choice;
+    bool last_known_narrow = false;
+};
+
+std::mutex g_sidebar_collapse_mutex;
+SidebarCollapseTracker g_sidebar_collapse_tracker;
+
+// GLFW key codes (Bamboo GlobalKeyEvent uses GLFW numbering without including GLFW).
+namespace key_code {
+inline constexpr int kEscape = 256;
+inline constexpr int kComma = 44;
+inline constexpr int kMinus = 45;
+inline constexpr int kZero = 48;
+inline constexpr int kOne = 49;
+inline constexpr int kSix = 54;
+inline constexpr int kEqual = 61;
+inline constexpr int kN = 78;
+inline constexpr int kBackslash = 92;
+inline constexpr int kKeypadZero = 320;
+inline constexpr int kKeypadOne = 321;
+inline constexpr int kKeypadSix = 326;
+inline constexpr int kKeypadSubtract = 333;
+inline constexpr int kKeypadAdd = 334;
+}  // namespace key_code
 
 void schedule_background_poll(bamboo::Ui& ui) {
     const bool needs_poll =
@@ -55,13 +85,144 @@ void schedule_background_poll(bamboo::Ui& ui) {
 }
 
 void persist_preferences_locked(const AppState& state) {
-    DesktopPrefs preferences;
+    DesktopPrefs preferences = load_prefs();
     preferences.last_project_id = state.selected_project_id;
     preferences.last_connection_id = state.selected_connection_id;
     preferences.last_model_id = state.selected_model_id;
     preferences.appearance = state.dark_mode ? "dark" : "light";
     preferences.sidebar_collapsed = state.sidebar_collapsed;
+    preferences.chat_stats_open = state.show_chat_stats;
+    preferences.zoom = g_app_zoom.load(std::memory_order_acquire);
     save_prefs(preferences);
+}
+
+bool handle_escape_shortcut(AppState& state, bamboo::Ui& ui) {
+    if (state.project_modal_controller && state.project_modal_controller->is_open()) {
+        state.project_modal_controller->close();
+        ui.request_repaint();
+        return true;
+    }
+    if (close_sidebar_popovers()) {
+        ui.request_repaint();
+        return true;
+    }
+    bool dismissed_settings = false;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        if (state.settings_open || state.active_tab == WorkspaceTab::Settings) {
+            state.settings_open = false;
+            if (state.active_tab == WorkspaceTab::Settings) {
+                state.active_tab = state.selected_project_id.has_value()
+                                       ? WorkspaceTab::Work
+                                       : WorkspaceTab::Landing;
+            }
+            dismissed_settings = true;
+        }
+    }
+    if (dismissed_settings) {
+        ui.request_repaint();
+        return true;
+    }
+    return false;
+}
+
+void ensure_global_shortcuts(AppState& state, bamboo::Ui& ui) {
+    {
+        std::lock_guard<std::mutex> lock(g_initialization_mutex);
+        if (!g_shortcut_registered_states.insert(&state).second) {
+            return;
+        }
+    }
+
+    const bamboo::GlobalKeyHandlerId handler_id = ui.add_global_key_handler(
+        [&state, &ui](const bamboo::GlobalKeyEvent& key_event) -> bamboo::KeyResult {
+            if (!key_event.pressed() && !key_event.repeat()) {
+                return {};
+            }
+
+            if (key_event.key == key_code::kEscape && key_event.pressed() &&
+                !key_event.ctrl() && !key_event.alt() && !key_event.super()) {
+                if (handle_escape_shortcut(state, ui)) {
+                    return {.handled = true};
+                }
+                return {};
+            }
+
+            if (!key_event.ctrl() || key_event.alt() || key_event.super()) {
+                return {};
+            }
+
+            // Zoom shortcuts allow key repeat for smooth stepping.
+            if (key_event.key == key_code::kEqual || key_event.key == key_code::kKeypadAdd) {
+                step_app_zoom(state, ui, 1);
+                return {.handled = true};
+            }
+            if (key_event.key == key_code::kMinus || key_event.key == key_code::kKeypadSubtract) {
+                step_app_zoom(state, ui, -1);
+                return {.handled = true};
+            }
+            if (key_event.key == key_code::kZero || key_event.key == key_code::kKeypadZero) {
+                step_app_zoom(state, ui, 0);
+                return {.handled = true};
+            }
+
+            // Non-zoom actions fire only on initial press to prevent double-toggles.
+            if (!key_event.pressed()) {
+                return {};
+            }
+
+            if (key_event.key == key_code::kN) {
+                open_new_project_modal(state, ui);
+                return {.handled = true};
+            }
+            if (key_event.key == key_code::kComma) {
+                toggle_settings(state, ui);
+                return {.handled = true};
+            }
+            if (key_event.key == key_code::kBackslash) {
+                toggle_sidebar_collapsed(state, ui);
+                return {.handled = true};
+            }
+
+            static constexpr WorkspaceTab kTabOrder[6] = {
+                WorkspaceTab::Work,
+                WorkspaceTab::Documents,
+                WorkspaceTab::Chat,
+                WorkspaceTab::Memories,
+                WorkspaceTab::Instructions,
+                WorkspaceTab::Citations,
+            };
+            WorkspaceTab target_tab = WorkspaceTab::Work;
+            bool is_tab_shortcut = false;
+            if (key_event.key >= key_code::kOne && key_event.key <= key_code::kSix) {
+                is_tab_shortcut = true;
+                target_tab = kTabOrder[key_event.key - key_code::kOne];
+            } else if (key_event.key >= key_code::kKeypadOne &&
+                       key_event.key <= key_code::kKeypadSix) {
+                is_tab_shortcut = true;
+                target_tab = kTabOrder[key_event.key - key_code::kKeypadOne];
+            }
+
+            if (is_tab_shortcut) {
+                bool has_project = false;
+                {
+                    std::lock_guard<std::mutex> lock(state.mu);
+                    has_project = state.selected_project_id.has_value();
+                }
+                if (has_project) {
+                    close_sidebar_popovers();
+                    select_workspace_tab(state, ui, target_tab);
+                    return {.handled = true};
+                }
+            }
+
+            return {};
+        });
+
+    if (handler_id == 0) {
+        std::lock_guard<std::mutex> lock(g_initialization_mutex);
+        g_shortcut_registered_states.erase(&state);
+    }
 }
 
 void ensure_initial_load(AppState& state, bamboo::Ui& ui) {
@@ -183,7 +344,7 @@ bamboo::Element shortcut_chips(
     return row;
 }
 
-bamboo::Theme make_bamboo_theme(const Palette& palette) {
+bamboo::Theme make_bamboo_theme(const Palette& palette, float zoom_level) {
     bamboo::Theme theme = palette.dark ? bamboo::Theme::dark() : bamboo::Theme::light();
     theme.bg = to_bamboo_color(palette.bg);
     theme.surface = to_bamboo_color(palette.elevated);
@@ -225,10 +386,66 @@ bamboo::Theme make_bamboo_theme(const Palette& palette) {
     theme.radius_panel = metrics::kRadiusPane;
     theme.radius_input = metrics::kRadiusControl;
 
-    theme.font_size = 13.0f;
+    const float effective_zoom = (zoom_level > 0.0f) ? zoom_level : 1.0f;
+    theme.font_size = 13.0f * effective_zoom;
     theme.line_height = 1.4f;
     theme.shadow_color = to_bamboo_color(palette.shadow_color());
     return theme;
+}
+
+float app_zoom() {
+    return g_app_zoom.load(std::memory_order_acquire);
+}
+
+void set_app_zoom(float zoom_level) {
+    float sanitized_zoom = 1.0f;
+    if (std::isfinite(zoom_level)) {
+        for (const float allowed_step : kZoomSteps) {
+            if (std::fabs(allowed_step - zoom_level) < 1e-3f) {
+                sanitized_zoom = allowed_step;
+                break;
+            }
+        }
+    }
+    g_app_zoom.store(sanitized_zoom, std::memory_order_release);
+}
+
+void step_app_zoom(AppState& state, bamboo::Ui& ui, int direction) {
+    const float next_zoom = step_zoom(g_app_zoom.load(std::memory_order_acquire), direction);
+    g_app_zoom.store(next_zoom, std::memory_order_release);
+    Palette palette;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        palette = state.palette();
+        persist_preferences_locked(state);
+    }
+    bamboo::Theme::set(make_bamboo_theme(palette, next_zoom));
+    ui.request_repaint();
+}
+
+bool is_sidebar_effectively_collapsed(const AppState& state, float viewport_width) {
+    bool preferred_collapsed = false;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        preferred_collapsed = state.sidebar_collapsed;
+    }
+
+    if (viewport_width <= 0.0f) {
+        return preferred_collapsed;
+    }
+
+    const bool is_narrow = viewport_width < metrics::kSidebarAutoCollapseWidth;
+    std::lock_guard<std::mutex> lock(g_sidebar_collapse_mutex);
+    if (!g_sidebar_collapse_tracker.was_narrow.has_value() ||
+        *g_sidebar_collapse_tracker.was_narrow != is_narrow) {
+        g_sidebar_collapse_tracker.was_narrow = is_narrow;
+        g_sidebar_collapse_tracker.narrow_choice.reset();
+    }
+    g_sidebar_collapse_tracker.last_known_narrow = is_narrow;
+    if (is_narrow) {
+        return g_sidebar_collapse_tracker.narrow_choice.value_or(true);
+    }
+    return preferred_collapsed;
 }
 
 void trigger_refresh(AppState& state, bamboo::Ui& ui, bool include_providers) {
@@ -371,14 +588,27 @@ void toggle_dark_mode(AppState& state, bamboo::Ui& ui) {
         palette = state.palette();
         persist_preferences_locked(state);
     }
-    bamboo::Theme::set(make_bamboo_theme(palette));
+    bamboo::Theme::set(make_bamboo_theme(palette, g_app_zoom.load(std::memory_order_acquire)));
     ui.request_repaint();
 }
 
 void toggle_sidebar_collapsed(AppState& state, bamboo::Ui& ui) {
+    const float viewport_width = ui.width();
+    const bool currently_collapsed = is_sidebar_effectively_collapsed(state, viewport_width);
+    bool is_narrow = false;
     {
+        std::lock_guard<std::mutex> lock(g_sidebar_collapse_mutex);
+        is_narrow = (viewport_width > 0.0f)
+                        ? (viewport_width < metrics::kSidebarAutoCollapseWidth)
+                        : g_sidebar_collapse_tracker.last_known_narrow;
+        if (is_narrow) {
+            // Preserve the user's explicit wide-window preference untouched.
+            g_sidebar_collapse_tracker.narrow_choice = !currently_collapsed;
+        }
+    }
+    if (!is_narrow) {
         std::lock_guard<std::mutex> lock(state.mu);
-        state.sidebar_collapsed = !state.sidebar_collapsed;
+        state.sidebar_collapsed = !currently_collapsed;
         persist_preferences_locked(state);
     }
     ui.request_repaint();
@@ -464,6 +694,7 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
     using namespace bamboo;
 
     ensure_initial_load(state, ui);
+    ensure_global_shortcuts(state, ui);
     g_painted_version.store(g_fetch_version.load(std::memory_order_acquire),
                             std::memory_order_release);
     schedule_background_poll(ui);
@@ -485,11 +716,15 @@ bamboo::Element build_shell(bamboo::Ui& ui, AppState& state) {
         last_error = state.last_error;
     }
 
-    // Keep BamboUI's global theme synchronized if dark_mode changed externally.
+    // Keep BamboUI's global theme synchronized if dark_mode or zoom changed externally.
     static std::optional<bool> last_synced_dark_mode;
-    if (!last_synced_dark_mode.has_value() || *last_synced_dark_mode != dark_mode) {
-        bamboo::Theme::set(make_bamboo_theme(palette));
+    static std::optional<float> last_synced_zoom;
+    const float current_zoom = g_app_zoom.load(std::memory_order_acquire);
+    if (!last_synced_dark_mode.has_value() || *last_synced_dark_mode != dark_mode ||
+        !last_synced_zoom.has_value() || *last_synced_zoom != current_zoom) {
+        bamboo::Theme::set(make_bamboo_theme(palette, current_zoom));
         last_synced_dark_mode = dark_mode;
+        last_synced_zoom = current_zoom;
     }
 
     const bool show_landing = (effective_tab == WorkspaceTab::Landing && !settings_open);

@@ -15,6 +15,23 @@ bool is_valid_appearance(const std::string& appearance_mode) {
     return appearance_mode == "dark" || appearance_mode == "light" || appearance_mode == "system";
 }
 
+bool is_valid_editor_theme(const std::string& editor_theme_mode) {
+    return editor_theme_mode == "white" || editor_theme_mode == "sepia" ||
+           editor_theme_mode == "dark" || editor_theme_mode == "match_app";
+}
+
+bool is_valid_zoom(float zoom_level) {
+    if (!std::isfinite(zoom_level)) {
+        return false;
+    }
+    for (const float allowed_step : kZoomSteps) {
+        if (std::fabs(allowed_step - zoom_level) < 1e-3f) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void sanitize_preferences(DesktopPrefs& preferences) {
     if (preferences.last_project_id.has_value() && preferences.last_project_id->empty()) {
         preferences.last_project_id = std::nullopt;
@@ -28,13 +45,40 @@ void sanitize_preferences(DesktopPrefs& preferences) {
     if (!is_valid_appearance(preferences.appearance)) {
         preferences.appearance = "dark";
     }
+    if (!is_valid_editor_theme(preferences.editor_theme)) {
+        preferences.editor_theme = "white";
+    }
     if (!std::isfinite(preferences.sidebar_ratio) || preferences.sidebar_ratio <= 0.0f ||
         preferences.sidebar_ratio >= 1.0f) {
         preferences.sidebar_ratio = 0.21f;
     }
+    if (!is_valid_zoom(preferences.zoom)) {
+        preferences.zoom = 1.0f;
+    }
 }
 
 }  // namespace
+
+float step_zoom(float current_zoom, int direction) noexcept {
+    constexpr std::size_t kDefaultZoomIndex = 5;  // 1.0f
+    std::size_t matched_index = kDefaultZoomIndex;
+    for (std::size_t index = 0; index < kZoomSteps.size(); ++index) {
+        if (std::fabs(kZoomSteps[index] - current_zoom) < 1e-3f) {
+            matched_index = index;
+            break;
+        }
+    }
+    if (direction == 0) {
+        return 1.0f;
+    }
+    if (direction > 0) {
+        const std::size_t next_index =
+            (matched_index + 1 < kZoomSteps.size()) ? matched_index + 1 : kZoomSteps.size() - 1;
+        return kZoomSteps[next_index];
+    }
+    const std::size_t previous_index = (matched_index > 0) ? matched_index - 1 : 0;
+    return kZoomSteps[previous_index];
+}
 
 std::filesystem::path default_prefs_path() {
     if (const char* xdg_config_home = std::getenv("XDG_CONFIG_HOME");
@@ -92,6 +136,14 @@ DesktopPrefs load_prefs(const std::filesystem::path& file_path) {
         appearance_entry != parsed_json.end() && appearance_entry->is_string()) {
         preferences.appearance = appearance_entry->get<std::string>();
     }
+    if (auto editor_theme_entry = parsed_json.find("editor_theme");
+        editor_theme_entry != parsed_json.end() && editor_theme_entry->is_string()) {
+        preferences.editor_theme = editor_theme_entry->get<std::string>();
+    }
+    if (auto chat_stats_entry = parsed_json.find("chat_stats_open");
+        chat_stats_entry != parsed_json.end() && chat_stats_entry->is_boolean()) {
+        preferences.chat_stats_open = chat_stats_entry->get<bool>();
+    }
     if (auto sidebar_collapsed_entry = parsed_json.find("sidebar_collapsed");
         sidebar_collapsed_entry != parsed_json.end() && sidebar_collapsed_entry->is_boolean()) {
         preferences.sidebar_collapsed = sidebar_collapsed_entry->get<bool>();
@@ -99,6 +151,10 @@ DesktopPrefs load_prefs(const std::filesystem::path& file_path) {
     if (auto sidebar_ratio_entry = parsed_json.find("sidebar_ratio");
         sidebar_ratio_entry != parsed_json.end() && sidebar_ratio_entry->is_number()) {
         preferences.sidebar_ratio = static_cast<float>(sidebar_ratio_entry->get<double>());
+    }
+    if (auto zoom_entry = parsed_json.find("zoom");
+        zoom_entry != parsed_json.end() && zoom_entry->is_number()) {
+        preferences.zoom = static_cast<float>(zoom_entry->get<double>());
     }
 
     sanitize_preferences(preferences);
@@ -138,8 +194,11 @@ bool save_prefs(const DesktopPrefs& preferences, const std::filesystem::path& fi
                                            ? nlohmann::json(*sanitized_preferences.last_model_id)
                                            : nullptr;
     serialized_json["appearance"] = sanitized_preferences.appearance;
+    serialized_json["editor_theme"] = sanitized_preferences.editor_theme;
+    serialized_json["chat_stats_open"] = sanitized_preferences.chat_stats_open;
     serialized_json["sidebar_collapsed"] = sanitized_preferences.sidebar_collapsed;
     serialized_json["sidebar_ratio"] = sanitized_preferences.sidebar_ratio;
+    serialized_json["zoom"] = sanitized_preferences.zoom;
 
     const std::string formatted_json = serialized_json.dump(2) + "\n";
 
