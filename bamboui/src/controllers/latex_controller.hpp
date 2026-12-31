@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -84,9 +85,44 @@ public:
     bool load_project_folder(const std::filesystem::path& folder_path);
     bool open_tex_file(const std::string& relative_path);
     void set_source_text(std::string updated_source);
+    bool update_line(std::size_t line_number, std::string_view updated_line);
+
+    std::size_t line_count() const;
+    std::vector<LatexSyntaxToken> tokenized_line(std::size_t line_number) const;
+    std::uint64_t source_revision() const;
+    std::uint64_t section_parse_count() const;
+    std::uint64_t line_tokenize_count() const;
     LatexWorkspaceSnapshot snapshot() const;
 
 private:
+    struct ByteRange {
+        std::size_t start_offset = 0;
+        std::size_t end_offset = 0;
+    };
+
+    struct CachedLineEntry {
+        std::size_t start_offset = 0;
+        std::size_t length = 0;
+        std::optional<std::vector<LatexSyntaxToken>> tokens;
+    };
+
+    struct SectionParseMetadata {
+        std::size_t body_start_offset = 0;
+        bool has_unclosed_command = false;
+        std::vector<ByteRange> section_command_ranges;
+        std::vector<ByteRange> multiline_structural_ranges;
+    };
+
+    void hydrate_source_locked(std::string loaded_source);
+    void reparse_sections_locked();
+    void apply_source_update_locked(std::string updated_source);
+    void patch_line_cache_locked(
+        std::size_t old_line_start,
+        std::size_t old_line_end,
+        std::size_t new_line_start,
+        std::size_t new_line_end,
+        std::ptrdiff_t byte_delta);
+
     mutable std::mutex mutex_;
     std::optional<std::filesystem::path> root_folder_;
     std::vector<std::string> tex_files_;
@@ -96,6 +132,12 @@ private:
     std::vector<LatexSectionEntry> sections_;
     std::vector<BibEntry> bibliography_;
     std::optional<std::string> error_message_;
+
+    SectionParseMetadata section_metadata_;
+    mutable std::vector<CachedLineEntry> line_cache_;
+    std::uint64_t source_revision_ = 0;
+    std::uint64_t section_parse_count_ = 0;
+    mutable std::uint64_t line_tokenize_count_ = 0;
 };
 
 }  // namespace cowriter

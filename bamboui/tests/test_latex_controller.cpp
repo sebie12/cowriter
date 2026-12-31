@@ -427,3 +427,126 @@ TEST_CASE("LatexController falls back to largest tex file when none has begin{do
     REQUIRE(!failed_snapshot.root_folder.has_value());
     REQUIRE(failed_snapshot.error_message.has_value());
 }
+
+TEST_CASE("LatexController incrementally updates sections and line token cache without full reparses",
+          "[latex][incremental]") {
+    LatexController controller;
+    const std::string initial_document =
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\section{Introduction}\n"
+        "\\label{sec:intro}\n"
+        "First prose line with \\cite{smith2023} and 90\\% confidence.\n"
+        "\\section{Methodology}\n"
+        "\\label{sec:methods}\n"
+        "Second prose line.\n"
+        "\\end{document}\n";
+
+    controller.set_source_text(initial_document);
+    REQUIRE(controller.section_parse_count() == 1);
+    REQUIRE(controller.source_revision() == 1);
+    REQUIRE(controller.line_count() == 10);
+
+    // Unchanged set_source_text is a complete no-op.
+    controller.set_source_text(initial_document);
+    REQUIRE(controller.section_parse_count() == 1);
+    REQUIRE(controller.source_revision() == 1);
+
+    // Lazy line tokenization caches results across repeated reads.
+    REQUIRE(controller.line_tokenize_count() == 0);
+    const auto cached_intro_tokens = controller.tokenized_line(3);
+    REQUIRE(!cached_intro_tokens.empty());
+    REQUIRE(controller.line_tokenize_count() == 1);
+    REQUIRE(controller.tokenized_line(3) == cached_intro_tokens);
+    REQUIRE(controller.line_tokenize_count() == 1);
+
+    const auto cached_methods_tokens = controller.tokenized_line(6);
+    REQUIRE(controller.line_tokenize_count() == 2);
+
+    SECTION("Prose edit on a single line skips section reparse and preserves unrelated line tokens") {
+        REQUIRE(controller.update_line(
+            5, "Updated prose with \\cite{smith2023} and \\textbf{bold} text."));
+        REQUIRE(controller.section_parse_count() == 1);
+        REQUIRE(controller.source_revision() == 2);
+
+        // Unchanged lines 3 and 6 remain cached (no extra tokenization).
+        REQUIRE(controller.tokenized_line(3) == cached_intro_tokens);
+        REQUIRE(controller.tokenized_line(6) == cached_methods_tokens);
+        REQUIRE(controller.line_tokenize_count() == 2);
+
+        // Edited line 5 re-tokenizes on demand.
+        const auto updated_line_tokens = controller.tokenized_line(5);
+        REQUIRE(controller.line_tokenize_count() == 3);
+        REQUIRE(!updated_line_tokens.empty());
+
+        // No-op update_line does not bump revision or invalidate cache.
+        REQUIRE(controller.update_line(
+            5, "Updated prose with \\cite{smith2023} and \\textbf{bold} text."));
+        REQUIRE(controller.source_revision() == 2);
+        REQUIRE(controller.tokenized_line(5) == updated_line_tokens);
+        REQUIRE(controller.line_tokenize_count() == 3);
+
+        // Out-of-bounds line numbers fail cleanly.
+        REQUIRE(!controller.update_line(0, "Invalid"));
+        REQUIRE(!controller.update_line(999, "Invalid"));
+        REQUIRE(controller.tokenized_line(0).empty());
+        REQUIRE(controller.tokenized_line(999).empty());
+    }
+
+    SECTION("Multiline prose insertion shifts downstream section line numbers without full reparse") {
+        const std::string expanded_document =
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "\\section{Introduction}\n"
+            "\\label{sec:intro}\n"
+            "First prose line with \\cite{smith2023}\n"
+            "Inserted prose paragraph one.\n"
+            "Inserted prose paragraph two.\n"
+            "\\section{Methodology}\n"
+            "\\label{sec:methods}\n"
+            "Second prose line.\n"
+            "\\end{document}\n";
+
+        controller.set_source_text(expanded_document);
+        REQUIRE(controller.section_parse_count() == 1);
+
+        const auto updated_snapshot = controller.snapshot();
+        REQUIRE(updated_snapshot.sections == LatexController::parse_sections(expanded_document));
+        REQUIRE(updated_snapshot.sections[0].line_number == 3);
+        REQUIRE(updated_snapshot.sections[1].line_number == 8);
+
+        // Line 8 (formerly line 6) retained its cached syntax tokens across the shift.
+        REQUIRE(controller.tokenized_line(8) == cached_methods_tokens);
+        REQUIRE(controller.line_tokenize_count() == 2);
+    }
+
+    SECTION("Structural edits trigger full section reparse and stay exact") {
+        REQUIRE(controller.update_line(5, "\\subsection{Inserted Subsection}"));
+        REQUIRE(controller.section_parse_count() == 2);
+
+        const auto after_structural_edit = controller.snapshot();
+        REQUIRE(after_structural_edit.sections.size() == 3);
+        REQUIRE(after_structural_edit.sections[1].level == 2);
+        REQUIRE(after_structural_edit.sections[1].title == "Inserted Subsection");
+        REQUIRE(after_structural_edit.sections[1].line_number == 5);
+        REQUIRE(after_structural_edit.sections[2].title == "Methodology");
+        REQUIRE(after_structural_edit.sections[2].line_number == 6);
+    }
+
+    SECTION("Editing inside a multiline section heading triggers reparse cleanly") {
+        const std::string multiline_document =
+            "\\section{\n"
+            "  First Part\n"
+            "  Second Part\n"
+            "}\n"
+            "Prose body.\n";
+        controller.set_source_text(multiline_document);
+        const std::uint64_t parses_after_load = controller.section_parse_count();
+        REQUIRE(controller.snapshot().sections.size() == 1);
+        REQUIRE(controller.snapshot().sections[0].title == "First Part Second Part");
+
+        REQUIRE(controller.update_line(2, "  Renamed Part"));
+        REQUIRE(controller.section_parse_count() == parses_after_load + 1);
+        REQUIRE(controller.snapshot().sections[0].title == "Renamed Part Second Part");
+    }
+}
