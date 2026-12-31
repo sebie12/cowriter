@@ -21,6 +21,7 @@ namespace cowriter {
 struct WorkDraftConfig {
     const char* block_separator = "\n\n";
     std::size_t max_undo_history = 100;
+    std::int64_t autosave_delay_ms = 800;
 };
 
 inline constexpr WorkDraftConfig kWorkDraftConfig{};
@@ -30,6 +31,8 @@ struct WorkDraftSnapshot {
     std::string plain_text;
     std::uint64_t editor_revision = 0;
     bool dirty = false;
+    bool autosave_pending = false;
+    std::int64_t autosave_remaining_ms = 0;
     bool saving = false;
     bool reviewing = false;
     bool has_reviewed = false;
@@ -67,11 +70,14 @@ public:
     static std::string extract_plain_text(const std::optional<nlohmann::json>& prosemirror_doc);
     static nlohmann::json build_prosemirror_doc(const std::string& plain_text);
     static std::size_t count_words(const std::string& plain_text);
+    static std::string build_export_filename(const Project& project);
+    static std::int64_t current_monotonic_ms();
 
     WorkDraftSnapshot snapshot(const Project& project) const;
 
     void load_project_draft_if_needed(const Project& project);
     void set_draft_text(const Project& project, std::string new_text);
+    void set_draft_text_at(const Project& project, std::string new_text, std::int64_t now_ms);
     bool undo(const std::string& project_id);
     bool redo(const std::string& project_id);
     void select_issue(const std::string& project_id, std::optional<std::string> issue_id);
@@ -79,6 +85,20 @@ public:
     bool apply_issue_suggestion(const Project& project, const std::string& issue_id);
     void dismiss_issue(const std::string& project_id, const std::string& issue_id);
     void clear_messages();
+
+    // Auto-save debounce helpers (800 ms inactivity delay by default)
+    bool has_pending_autosave(const std::string& project_id) const;
+    bool tick_autosave(const Project& project, std::int64_t now_ms = current_monotonic_ms());
+    bool tick_autosave_async(
+        const Project& project,
+        std::int64_t now_ms = current_monotonic_ms(),
+        SaveDraftCallback on_complete = {});
+    bool flush_autosave(const Project& project);
+
+    // Lightweight plain-text export to project folder, Downloads, or explicit directory
+    bool export_plain_text(
+        const Project& project,
+        const std::optional<std::string>& explicit_directory = std::nullopt);
 
     // Backend operations (synchronous; call from worker threads or tests)
     bool save_draft(const Project& project);
@@ -105,6 +125,8 @@ private:
         std::vector<std::string> undo_stack;
         std::vector<std::string> redo_stack;
         bool dirty = false;
+        bool autosave_pending = false;
+        std::int64_t last_edit_ms = 0;
         bool has_reviewed = false;
         std::vector<ProofreadIssue> issues;
         std::optional<ProofreadTopic> topic;

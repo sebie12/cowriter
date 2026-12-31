@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <string_view>
@@ -407,6 +410,36 @@ std::size_t WorkController::count_words(const std::string& plain_text) {
     return word_total;
 }
 
+std::string WorkController::build_export_filename(const Project& project) {
+    const std::string trimmed_title = TextUtils::trim(project.title);
+    std::string slug;
+    slug.reserve(trimmed_title.size());
+    bool previous_was_separator = false;
+    for (unsigned char byte : trimmed_title) {
+        if (std::isalnum(byte) != 0) {
+            slug.push_back(TextUtils::to_lower_ascii_char(static_cast<char>(byte)));
+            previous_was_separator = false;
+        } else if (byte == '_' || byte == '-' || std::isspace(byte) != 0) {
+            if (!slug.empty() && !previous_was_separator) {
+                slug.push_back('-');
+                previous_was_separator = true;
+            }
+        }
+    }
+    while (!slug.empty() && slug.back() == '-') {
+        slug.pop_back();
+    }
+    if (slug.empty()) {
+        slug = "draft";
+    }
+    return slug + "-draft.txt";
+}
+
+std::int64_t WorkController::current_monotonic_ms() {
+    const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+}
+
 WorkController::ProjectDraftState& WorkController::ensure_initialized_locked(
     const Project& project) {
     auto& draft_state = drafts_by_project_[project.id];
@@ -416,6 +449,8 @@ WorkController::ProjectDraftState& WorkController::ensure_initialized_locked(
         draft_state.undo_stack.clear();
         draft_state.redo_stack.clear();
         draft_state.dirty = false;
+        draft_state.autosave_pending = false;
+        draft_state.last_edit_ms = 0;
         draft_state.has_reviewed = false;
         draft_state.issues.clear();
         draft_state.topic = std::nullopt;
@@ -440,6 +475,12 @@ WorkDraftSnapshot WorkController::snapshot(const Project& project) const {
         view_snapshot.plain_text = draft_state.text;
         view_snapshot.editor_revision = draft_state.editor_revision;
         view_snapshot.dirty = draft_state.dirty;
+        view_snapshot.autosave_pending = draft_state.autosave_pending && draft_state.dirty;
+        if (view_snapshot.autosave_pending) {
+            const std::int64_t elapsed_ms = current_monotonic_ms() - draft_state.last_edit_ms;
+            view_snapshot.autosave_remaining_ms =
+                std::max<std::int64_t>(0, kWorkDraftConfig.autosave_delay_ms - elapsed_ms);
+        }
         view_snapshot.has_reviewed = draft_state.has_reviewed;
         view_snapshot.can_undo = !draft_state.undo_stack.empty();
         view_snapshot.can_redo = !draft_state.redo_stack.empty();
@@ -468,6 +509,13 @@ void WorkController::load_project_draft_if_needed(const Project& project) {
 }
 
 void WorkController::set_draft_text(const Project& project, std::string new_text) {
+    set_draft_text_at(project, std::move(new_text), current_monotonic_ms());
+}
+
+void WorkController::set_draft_text_at(
+    const Project& project,
+    std::string new_text,
+    std::int64_t now_ms) {
     if (project.id.empty()) {
         return;
     }
@@ -483,6 +531,8 @@ void WorkController::set_draft_text(const Project& project, std::string new_text
     draft_state.redo_stack.clear();
     draft_state.text = std::move(new_text);
     draft_state.dirty = true;
+    draft_state.autosave_pending = true;
+    draft_state.last_edit_ms = now_ms;
     status_message_ = std::nullopt;
 
     if (!draft_state.issues.empty()) {
@@ -512,6 +562,8 @@ bool WorkController::undo(const std::string& project_id) {
     const TextDiffSpan diff_span = compute_text_diff(previous_text, restored_text);
     draft_state.text = std::move(restored_text);
     draft_state.dirty = true;
+    draft_state.autosave_pending = true;
+    draft_state.last_edit_ms = current_monotonic_ms();
     ++draft_state.editor_revision;
     status_message_ = std::nullopt;
 
@@ -543,6 +595,8 @@ bool WorkController::redo(const std::string& project_id) {
     const TextDiffSpan diff_span = compute_text_diff(previous_text, restored_text);
     draft_state.text = std::move(restored_text);
     draft_state.dirty = true;
+    draft_state.autosave_pending = true;
+    draft_state.last_edit_ms = current_monotonic_ms();
     ++draft_state.editor_revision;
     status_message_ = std::nullopt;
 
@@ -619,6 +673,8 @@ bool WorkController::apply_issue_suggestion(
     draft_state.text.replace(
         target_span->start, target_span->end - target_span->start, replacement_text);
     draft_state.dirty = true;
+    draft_state.autosave_pending = true;
+    draft_state.last_edit_ms = current_monotonic_ms();
     ++draft_state.editor_revision;
     status_message_ = std::nullopt;
 
@@ -667,6 +723,158 @@ void WorkController::clear_messages() {
     std::lock_guard<std::mutex> lock(mutex_);
     status_message_ = std::nullopt;
     error_message_ = std::nullopt;
+}
+
+bool WorkController::has_pending_autosave(const std::string& project_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto draft_entry = drafts_by_project_.find(project_id);
+    if (draft_entry == drafts_by_project_.end() || !draft_entry->second.initialized) {
+        return false;
+    }
+    return draft_entry->second.dirty && draft_entry->second.autosave_pending;
+}
+
+bool WorkController::tick_autosave(const Project& project, std::int64_t now_ms) {
+    if (project.id.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (saving_) {
+            return false;
+        }
+        const auto draft_entry = drafts_by_project_.find(project.id);
+        if (draft_entry == drafts_by_project_.end() || !draft_entry->second.initialized) {
+            return false;
+        }
+        const ProjectDraftState& draft_state = draft_entry->second;
+        if (!draft_state.dirty || !draft_state.autosave_pending) {
+            return false;
+        }
+        if (now_ms - draft_state.last_edit_ms < kWorkDraftConfig.autosave_delay_ms) {
+            return false;
+        }
+    }
+    return save_draft_impl(project, false, nullptr, nullptr);
+}
+
+bool WorkController::tick_autosave_async(
+    const Project& project,
+    std::int64_t now_ms,
+    SaveDraftCallback on_complete) {
+    if (project.id.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (saving_) {
+            return false;
+        }
+        const auto draft_entry = drafts_by_project_.find(project.id);
+        if (draft_entry == drafts_by_project_.end() || !draft_entry->second.initialized) {
+            return false;
+        }
+        const ProjectDraftState& draft_state = draft_entry->second;
+        if (!draft_state.dirty || !draft_state.autosave_pending) {
+            return false;
+        }
+        if (now_ms - draft_state.last_edit_ms < kWorkDraftConfig.autosave_delay_ms) {
+            return false;
+        }
+    }
+    save_draft_async(project, std::move(on_complete));
+    return true;
+}
+
+bool WorkController::flush_autosave(const Project& project) {
+    if (project.id.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto draft_entry = drafts_by_project_.find(project.id);
+        if (draft_entry == drafts_by_project_.end() || !draft_entry->second.initialized ||
+            (!draft_entry->second.dirty && !draft_entry->second.autosave_pending)) {
+            return true;
+        }
+    }
+    return save_draft_impl(project, false, nullptr, nullptr);
+}
+
+bool WorkController::export_plain_text(
+    const Project& project,
+    const std::optional<std::string>& explicit_directory) {
+    if (project.id.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "Select a project before exporting a draft.";
+        return false;
+    }
+
+    std::string draft_text;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ProjectDraftState& draft_state = ensure_initialized_locked(project);
+        draft_text = draft_state.text;
+        if (count_words(draft_text) == 0) {
+            error_message_ = "Write some text in your draft before exporting.";
+            status_message_ = std::nullopt;
+            return false;
+        }
+    }
+
+    namespace fs = std::filesystem;
+    fs::path target_directory;
+    if (explicit_directory.has_value() && !explicit_directory->empty()) {
+        target_directory = fs::path(*explicit_directory);
+    } else if (project.path.has_value() && !project.path->empty()) {
+        target_directory = fs::path(*project.path);
+    } else {
+        const char* home_env = std::getenv("HOME");
+        if (home_env != nullptr && *home_env != '\0') {
+            const fs::path downloads_dir = fs::path(home_env) / "Downloads";
+            std::error_code check_error;
+            if (fs::is_directory(downloads_dir, check_error)) {
+                target_directory = downloads_dir;
+            } else {
+                target_directory = fs::path(home_env);
+            }
+        } else {
+            std::error_code cwd_error;
+            target_directory = fs::current_path(cwd_error);
+        }
+    }
+
+    std::error_code dir_error;
+    fs::create_directories(target_directory, dir_error);
+    if (dir_error) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "Failed to create export directory: " + dir_error.message();
+        status_message_ = std::nullopt;
+        return false;
+    }
+
+    const fs::path output_path = target_directory / build_export_filename(project);
+    std::ofstream output_file(output_path, std::ios::binary | std::ios::trunc);
+    if (!output_file.is_open()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "Failed to open export file: " + output_path.string();
+        status_message_ = std::nullopt;
+        return false;
+    }
+
+    output_file.write(draft_text.data(), static_cast<std::streamsize>(draft_text.size()));
+    output_file.close();
+    if (!output_file) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_message_ = "Failed to write export file: " + output_path.string();
+        status_message_ = std::nullopt;
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_message_ = "Exported draft to " + output_path.string();
+    error_message_ = std::nullopt;
+    return true;
 }
 
 bool WorkController::save_draft_impl(
@@ -718,6 +926,7 @@ bool WorkController::save_draft_impl(
     ProjectDraftState& draft_state = ensure_initialized_locked(project);
     if (draft_state.text == plain_text_snapshot) {
         draft_state.dirty = false;
+        draft_state.autosave_pending = false;
     }
 
     const std::string saved_timestamp =

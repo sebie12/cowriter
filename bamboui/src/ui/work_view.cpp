@@ -260,6 +260,48 @@ void arm_work_poll(bamboo::Ui& ui) {
     }
 }
 
+void arm_autosave_poll(bamboo::Ui& ui, std::int64_t remaining_ms) {
+    constexpr const char* kAutosavePollArmedKey = "cowriter.work.autosave_poll_armed";
+    if (ui.state().get_bool(kAutosavePollArmedKey, false)) {
+        return;
+    }
+    const float delay_seconds = std::clamp(
+        static_cast<float>(remaining_ms) / 1000.0f,
+        kWorkLayoutConfig.poll_interval_seconds,
+        0.85f);
+    ui.state().set_bool(kAutosavePollArmedKey, true);
+    const std::uint64_t timer_id = ui.schedule_after(delay_seconds, [&ui]() {
+        ui.state().set_bool("cowriter.work.autosave_poll_armed", false);
+        ui.request_repaint();
+    });
+    if (timer_id == 0) {
+        ui.state().set_bool(kAutosavePollArmedKey, false);
+    }
+}
+
+WorkController::SaveDraftCallback make_save_draft_sync_callback(
+    AppState& app_state,
+    std::string project_id) {
+    return [&app_state, project_id = std::move(project_id)](
+               bool saved,
+               const nlohmann::json& saved_prosemirror_document,
+               const std::string& updated_at) {
+        if (!saved) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(app_state.mu);
+        for (auto& candidate_project : app_state.projects) {
+            if (candidate_project.id == project_id) {
+                candidate_project.draft.emplace(saved_prosemirror_document);
+                if (!updated_at.empty()) {
+                    candidate_project.updated_at = updated_at;
+                }
+                break;
+            }
+        }
+    };
+}
+
 bamboo::Element build_toolbar_button(
     const std::string& label,
     const Palette& palette,
@@ -752,7 +794,10 @@ bamboo::Element build_category_filter_row(
 
 bamboo::Element build_feedback_pane(
     bamboo::Ui& ui,
+    AppState& app_state,
     const std::shared_ptr<WorkController>& work_controller,
+    const std::shared_ptr<CitationsController>& citations_controller,
+    const CitationsSnapshot& citations_snapshot,
     const Project& active_project,
     const WorkDraftSnapshot& work_snapshot,
     const std::optional<SelectedModelTarget>& selected_model,
@@ -800,12 +845,32 @@ bamboo::Element build_feedback_pane(
                              .pb(10.0f)
                              .shrink(0.0f);
 
+    const bool can_check_sources =
+        selected_model.has_value() && citations_controller != nullptr &&
+        !citations_snapshot.checking_sources && work_snapshot.word_count > 0;
     Element check_sources_button = build_pill_action_button(
-        "Check sources",
+        citations_snapshot.checking_sources ? "Checking\xE2\x80\xA6" : "Check sources",
         palette,
         false,
-        true,
+        !can_check_sources,
         icons::kCite);
+    if (can_check_sources) {
+        check_sources_button.on_click([citations_controller,
+                                       project_id = active_project.id,
+                                       model_target = *selected_model,
+                                       draft_text = work_snapshot.plain_text,
+                                       &ui]() {
+            ProofreadRequest request;
+            request.project_id = project_id;
+            request.connection_id = model_target.connection_id;
+            request.provider = model_target.provider_id;
+            request.model = model_target.model_id;
+            request.text = draft_text;
+            arm_work_poll(ui);
+            citations_controller->corroborate_async(std::move(request));
+            ui.request_repaint();
+        });
+    }
     action_row.child(check_sources_button);
 
     const bool can_review =
@@ -835,6 +900,111 @@ bamboo::Element build_feedback_pane(
     // Filter chips (always shown with swatch dots, matching desktop/).
     pane.child(build_category_filter_row(
         ui, work_controller, active_project.id, work_snapshot, palette));
+
+    // Corroboration status / error strip when "Check sources" ran or is running.
+    if (citations_controller != nullptr) {
+        if (citations_snapshot.checking_sources) {
+            Element check_banner = div()
+                                       .flex()
+                                       .items_center()
+                                       .gap(8.0f)
+                                       .full_width()
+                                       .px(10.0f)
+                                       .py(7.0f)
+                                       .rounded(metrics::kRadiusMd)
+                                       .bg(to_bamboo_color(palette.elevated))
+                                       .border(1.0f, to_bamboo_color(palette.border_soft))
+                                       .shrink(0.0f);
+            check_banner.child(div()
+                                   .size(px(7.0f), px(7.0f))
+                                   .rounded_full()
+                                   .bg(to_bamboo_color(palette.status_running))
+                                   .shrink(0.0f));
+            check_banner.child(ui_label(
+                "Checking draft against your sources\xE2\x80\xA6",
+                11.5f,
+                to_bamboo_color(palette.text_2)));
+            pane.child(div()
+                           .full_width()
+                           .px(kWorkLayoutConfig.feedback_header_padding_x)
+                           .pb(10.0f)
+                           .shrink(0.0f)
+                           .child(check_banner));
+        } else if (citations_snapshot.error_message.has_value() &&
+                   !citations_snapshot.error_message->empty()) {
+            Element check_error = div()
+                                      .flex()
+                                      .items_center()
+                                      .justify_between()
+                                      .gap(8.0f)
+                                      .full_width()
+                                      .px(10.0f)
+                                      .py(7.0f)
+                                      .rounded(metrics::kRadiusMd)
+                                      .bg(to_bamboo_color(palette.danger_surface))
+                                      .border(1.0f, to_bamboo_color(palette.danger_border))
+                                      .shrink(0.0f);
+            check_error.child(text(*citations_snapshot.error_message)
+                                  .text_size(11.5f)
+                                  .text_color(to_bamboo_color(palette.danger))
+                                  .text_wrap(TextWrap::Wrap)
+                                  .grow(1.0f));
+            Element dismiss_check_error =
+                build_toolbar_button("Dismiss", palette, false, false, false, 22.0f, 6.0f, 11.0f);
+            dismiss_check_error.on_click([citations_controller, &ui]() {
+                citations_controller->clear_notifications();
+                ui.request_repaint();
+            });
+            check_error.child(dismiss_check_error);
+            pane.child(div()
+                           .full_width()
+                           .px(kWorkLayoutConfig.feedback_header_padding_x)
+                           .pb(10.0f)
+                           .shrink(0.0f)
+                           .child(check_error));
+        } else if (citations_snapshot.last_corroboration.has_value()) {
+            const std::size_t finding_count =
+                citations_snapshot.last_corroboration->issues.size();
+            const std::string summary =
+                finding_count == 0
+                    ? "Source check complete: no matching passages found."
+                    : ("Source check: " + std::to_string(finding_count) +
+                       (finding_count == 1 ? " claim matched." : " claims matched."));
+            Element check_result = div()
+                                       .flex()
+                                       .items_center()
+                                       .justify_between()
+                                       .gap(8.0f)
+                                       .full_width()
+                                       .px(10.0f)
+                                       .py(7.0f)
+                                       .rounded(metrics::kRadiusMd)
+                                       .bg(to_bamboo_color(palette.elevated))
+                                       .border(1.0f, to_bamboo_color(palette.border_soft))
+                                       .shrink(0.0f);
+            check_result.child(text(summary)
+                                   .text_size(11.5f)
+                                   .text_color(to_bamboo_color(palette.text_2))
+                                   .text_wrap(TextWrap::Wrap)
+                                   .grow(1.0f));
+            Element view_citations_button = build_toolbar_button(
+                "View Citations", palette, false, false, false, 22.0f, 6.0f, 11.0f);
+            view_citations_button.on_click([&state = app_state, &ui]() {
+                {
+                    std::lock_guard<std::mutex> lock(state.mu);
+                    state.active_tab = WorkspaceTab::Citations;
+                }
+                ui.request_repaint();
+            });
+            check_result.child(view_citations_button);
+            pane.child(div()
+                           .full_width()
+                           .px(kWorkLayoutConfig.feedback_header_padding_x)
+                           .pb(10.0f)
+                           .shrink(0.0f)
+                           .child(check_result));
+        }
+    }
 
     // Essay comparison context line & off-topic banner.
     if (work_snapshot.essay_file.has_value() && !work_snapshot.essay_file->empty()) {
@@ -1096,6 +1266,17 @@ bamboo::Element build_editor_pane(
         right_controls.child(connect_model_button);
     }
 
+    const bool export_disabled = work_snapshot.word_count == 0;
+    Element export_button =
+        build_toolbar_button("Export", palette, false, false, export_disabled);
+    if (!export_disabled) {
+        export_button.on_click([work_controller, project_copy = active_project, &ui]() {
+            work_controller->export_plain_text(project_copy);
+            ui.request_repaint();
+        });
+    }
+    right_controls.child(export_button);
+
     const bool save_disabled = work_snapshot.saving;
     Element save_button = build_toolbar_button(
         work_snapshot.saving ? "Saving\xE2\x80\xA6" : "Save Draft",
@@ -1109,24 +1290,7 @@ bamboo::Element build_editor_pane(
                 arm_work_poll(ui);
                 work_controller->save_draft_async(
                     project_copy,
-                    [&state, project_id = project_copy.id](
-                        bool saved,
-                        const nlohmann::json& saved_prosemirror_document,
-                        const std::string& updated_at) {
-                        if (!saved) {
-                            return;
-                        }
-                        std::lock_guard<std::mutex> lock(state.mu);
-                        for (auto& candidate_project : state.projects) {
-                            if (candidate_project.id == project_id) {
-                                candidate_project.draft.emplace(saved_prosemirror_document);
-                                if (!updated_at.empty()) {
-                                    candidate_project.updated_at = updated_at;
-                                }
-                                break;
-                            }
-                        }
-                    });
+                    make_save_draft_sync_callback(state, project_copy.id));
                 ui.request_repaint();
             });
     }
@@ -1182,12 +1346,14 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     std::optional<Project> active_project;
     std::optional<SelectedModelTarget> selected_model;
     std::shared_ptr<WorkController> work_controller;
+    std::shared_ptr<CitationsController> citations_controller;
 
     {
         std::lock_guard<std::mutex> lock(app_state_.mu);
         palette = app_state_.palette();
         sidebar_collapsed = app_state_.sidebar_collapsed;
         work_controller = app_state_.work_controller;
+        citations_controller = app_state_.citations_controller;
         if (const Project* project_pointer = app_state_.selected_project_locked()) {
             active_project = *project_pointer;
         }
@@ -1282,9 +1448,29 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     }
 
     work_controller->load_project_draft_if_needed(*active_project);
-    const WorkDraftSnapshot work_snapshot = work_controller->snapshot(*active_project);
+    WorkDraftSnapshot work_snapshot = work_controller->snapshot(*active_project);
 
-    if (work_snapshot.saving || work_snapshot.reviewing) {
+    // Trigger 800 ms auto-save debounce or schedule wakeup for remaining delay.
+    if (work_snapshot.autosave_pending && work_snapshot.dirty && !work_snapshot.saving) {
+        const std::int64_t now_ms = WorkController::current_monotonic_ms();
+        const bool started_autosave = work_controller->tick_autosave_async(
+            *active_project,
+            now_ms,
+            make_save_draft_sync_callback(app_state_, active_project->id));
+        if (started_autosave) {
+            work_snapshot = work_controller->snapshot(*active_project);
+            arm_work_poll(ui);
+        } else {
+            arm_autosave_poll(ui, work_snapshot.autosave_remaining_ms);
+        }
+    }
+
+    CitationsSnapshot citations_snapshot;
+    if (citations_controller != nullptr) {
+        citations_snapshot = citations_controller->snapshot(active_project->id);
+    }
+
+    if (work_snapshot.saving || work_snapshot.reviewing || citations_snapshot.checking_sources) {
         arm_work_poll(ui);
     }
 
@@ -1371,7 +1557,16 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
         split_row.child(resize::build(splitter_props, ui));
 
         split_row.child(build_feedback_pane(
-            ui, work_controller, *active_project, work_snapshot, selected_model, palette, true));
+            ui,
+            app_state_,
+            work_controller,
+            citations_controller,
+            citations_snapshot,
+            *active_project,
+            work_snapshot,
+            selected_model,
+            palette,
+            true));
         root.child(split_row);
     } else {
         Element stacked_column = div()
@@ -1385,7 +1580,16 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
         stacked_column.child(build_editor_pane(
             ui, app_state_, work_controller, *active_project, work_snapshot, selected_model, palette, false));
         stacked_column.child(build_feedback_pane(
-            ui, work_controller, *active_project, work_snapshot, selected_model, palette, false));
+            ui,
+            app_state_,
+            work_controller,
+            citations_controller,
+            citations_snapshot,
+            *active_project,
+            work_snapshot,
+            selected_model,
+            palette,
+            false));
         root.child(stacked_column);
     }
 
