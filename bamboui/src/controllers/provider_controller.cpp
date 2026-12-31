@@ -1,5 +1,6 @@
 #include "controllers/provider_controller.hpp"
 
+#include <algorithm>
 #include <string_view>
 #include <utility>
 
@@ -12,6 +13,7 @@ ProviderController::ProviderController(std::shared_ptr<IApiClient> api_client)
     : api_client_(std::move(api_client)) {}
 
 ProviderController::~ProviderController() {
+    oauth_cancel_requested_.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> worker_lock(worker_lifecycle_mutex_);
     if (operation_worker_.joinable()) {
         operation_worker_.join();
@@ -78,6 +80,7 @@ ProviderSnapshot ProviderController::snapshot() const {
         .supported_providers = supported_providers_,
         .connections = connections_,
         .models_by_connection = models_by_connection_,
+        .oauth_session = oauth_session_,
         .busy = busy_,
         .has_loaded = has_loaded_,
         .status_message = status_message_,
@@ -97,6 +100,18 @@ void ProviderController::clear_error_message() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         error_message_ = std::nullopt;
+    }
+    bump_revision();
+}
+
+void ProviderController::cancel_oauth() {
+    oauth_cancel_requested_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        oauth_session_ = std::nullopt;
+        if (busy_) {
+            status_message_ = "Sign-in cancelled.";
+        }
     }
     bump_revision();
 }
@@ -395,6 +410,349 @@ ApiResult<ConnectResult> ProviderController::connect_ollama(const std::string& r
 
     const std::string normalized_url = providers::normalize_ollama_url(trimmed_url);
     return connect_ollama_impl(normalized_url, false);
+}
+
+bool ProviderController::wait_for_oauth_cancel_or_timeout(
+    std::chrono::milliseconds duration) const {
+    constexpr std::chrono::milliseconds kSleepSlice{50};
+    auto remaining = duration;
+    while (remaining.count() > 0) {
+        if (oauth_cancel_requested_.load(std::memory_order_acquire)) {
+            return true;
+        }
+        const auto slice = std::min(remaining, kSleepSlice);
+        std::this_thread::sleep_for(slice);
+        remaining -= slice;
+    }
+    return oauth_cancel_requested_.load(std::memory_order_acquire);
+}
+
+ApiResult<ConnectResult> ProviderController::connect_oauth_impl(
+    const std::string& provider_id,
+    bool already_marked_busy,
+    bool poll_until_done,
+    std::chrono::milliseconds poll_interval,
+    std::size_t max_attempts) {
+    const std::string display_name = providers::provider_display_name(provider_id);
+
+    if (!api_client_) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (already_marked_busy) {
+                busy_ = false;
+            }
+            oauth_session_ = std::nullopt;
+            error_message_ = "API client is not configured.";
+            status_message_ = std::nullopt;
+        }
+        if (already_marked_busy) {
+            inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        }
+        bump_revision();
+        return ApiResult<ConnectResult>::failure(0, "API client is not configured.");
+    }
+
+    if (!already_marked_busy) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (busy_) {
+            return ApiResult<ConnectResult>::failure(
+                409, "Another provider operation is in progress.");
+        }
+        busy_ = true;
+        error_message_ = std::nullopt;
+        status_message_ = std::nullopt;
+        oauth_session_ = std::nullopt;
+        oauth_cancel_requested_.store(false, std::memory_order_release);
+        inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    bump_revision();
+
+    ConnectProviderInput connect_input;
+    connect_input.provider_id = provider_id;
+    connect_input.auth_method = ConnectableAuthMethod::OAuth;
+
+    const ApiResult<ConnectResult> connect_result = api_client_->connect_provider(connect_input);
+    if (!connect_result.ok()) {
+        const std::string failure_message =
+            connect_result.error.has_value() ? connect_result.error->message
+                                             : ("Failed to start sign-in for " + display_name + ".");
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            busy_ = false;
+            oauth_session_ = OAuthSession{
+                .provider_id = provider_id,
+                .attempt_id = {},
+                .authorization_url = {},
+                .waiting = false,
+                .error_message = failure_message,
+            };
+            error_message_ = failure_message;
+            status_message_ = std::nullopt;
+        }
+        inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        bump_revision();
+        return connect_result;
+    }
+
+    if (connect_result.value->connected.has_value()) {
+        FetchedConnectionsData fetched_connections = fetch_connections_and_models();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (fetched_connections.succeeded) {
+                connections_ = std::move(fetched_connections.connections);
+                models_by_connection_ = std::move(fetched_connections.models_by_connection);
+                has_loaded_ = true;
+            }
+            oauth_session_ = std::nullopt;
+            busy_ = false;
+            status_message_ = display_name + " connected.";
+            error_message_ = std::nullopt;
+        }
+        inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        bump_revision();
+        return connect_result;
+    }
+
+    if (!connect_result.value->authorize.has_value()) {
+        const std::string invalid_message =
+            "The backend did not return a sign-in URL for " + display_name + ".";
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            busy_ = false;
+            oauth_session_ = OAuthSession{
+                .provider_id = provider_id,
+                .attempt_id = {},
+                .authorization_url = {},
+                .waiting = false,
+                .error_message = invalid_message,
+            };
+            error_message_ = invalid_message;
+            status_message_ = std::nullopt;
+        }
+        inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        bump_revision();
+        return ApiResult<ConnectResult>::failure(502, invalid_message);
+    }
+
+    const ProviderAuthorization& authorization = *connect_result.value->authorize;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        oauth_session_ = OAuthSession{
+            .provider_id = authorization.provider_id.empty() ? provider_id
+                                                             : authorization.provider_id,
+            .attempt_id = authorization.attempt_id,
+            .authorization_url = authorization.authorization_url,
+            .waiting = true,
+            .error_message = std::nullopt,
+        };
+        if (!poll_until_done) {
+            busy_ = false;
+        }
+        error_message_ = std::nullopt;
+        status_message_ = std::nullopt;
+    }
+    bump_revision();
+
+    if (!poll_until_done) {
+        inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        return connect_result;
+    }
+
+    const std::string target_provider =
+        authorization.provider_id.empty() ? provider_id : authorization.provider_id;
+    const std::string target_attempt = authorization.attempt_id;
+
+    bool oauth_connected = false;
+    std::optional<std::string> oauth_error;
+    for (std::size_t attempt = 0; attempt < max_attempts; ++attempt) {
+        if (wait_for_oauth_cancel_or_timeout(poll_interval)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            oauth_session_ = std::nullopt;
+            busy_ = false;
+            error_message_ = std::nullopt;
+            inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+            bump_revision();
+            return ApiResult<ConnectResult>::failure(499, "Sign-in cancelled.");
+        }
+
+        const ApiResult<OAuthConnectionStatus> status_result =
+            api_client_->poll_oauth_status(target_provider, target_attempt);
+        if (!status_result.ok()) {
+            oauth_error = status_result.error.has_value()
+                              ? status_result.error->message
+                              : ("Failed to check sign-in status for " + display_name + ".");
+            break;
+        }
+
+        if (status_result.value->status == OAuthState::Connected) {
+            oauth_connected = true;
+            break;
+        }
+        if (status_result.value->status == OAuthState::Error) {
+            oauth_error =
+                status_result.value->error.has_value() && !status_result.value->error->empty()
+                    ? *status_result.value->error
+                    : "The provider reported an authentication error. Start sign-in again to retry.";
+            break;
+        }
+    }
+
+    if (oauth_connected) {
+        FetchedConnectionsData fetched_connections = fetch_connections_and_models();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (fetched_connections.succeeded) {
+                connections_ = std::move(fetched_connections.connections);
+                models_by_connection_ = std::move(fetched_connections.models_by_connection);
+                has_loaded_ = true;
+            }
+            oauth_session_ = std::nullopt;
+            busy_ = false;
+            status_message_ = display_name + " connected.";
+            error_message_ = std::nullopt;
+        }
+        inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+        bump_revision();
+        return connect_result;
+    }
+
+    const std::string final_error =
+        oauth_error.has_value()
+            ? *oauth_error
+            : "Provider sign-in is still pending. Complete it in your browser, then refresh "
+              "providers.";
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        oauth_session_ = OAuthSession{
+            .provider_id = target_provider,
+            .attempt_id = target_attempt,
+            .authorization_url = authorization.authorization_url,
+            .waiting = false,
+            .error_message = final_error,
+        };
+        busy_ = false;
+        error_message_ = final_error;
+        status_message_ = std::nullopt;
+    }
+    inflight_operations_.fetch_sub(1, std::memory_order_acq_rel);
+    bump_revision();
+    return ApiResult<ConnectResult>::failure(oauth_error.has_value() ? 500 : 408, final_error);
+}
+
+ApiResult<ConnectResult> ProviderController::connect_oauth(const std::string& provider_id) {
+    return connect_oauth_impl(
+        provider_id, false, false, kDefaultOAuthPollInterval, kDefaultOAuthMaxAttempts);
+}
+
+ApiResult<OAuthConnectionStatus> ProviderController::poll_oauth_status(
+    const std::string& provider_id, const std::string& attempt_id) {
+    if (!api_client_) {
+        return ApiResult<OAuthConnectionStatus>::failure(0, "API client is not configured.");
+    }
+
+    const ApiResult<OAuthConnectionStatus> status_result =
+        api_client_->poll_oauth_status(provider_id, attempt_id);
+    if (!status_result.ok()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (oauth_session_.has_value()) {
+            oauth_session_->waiting = false;
+            oauth_session_->error_message = status_result.error.has_value()
+                                                ? status_result.error->message
+                                                : "Failed to check sign-in status.";
+        }
+        error_message_ = status_result.error.has_value() ? status_result.error->message
+                                                         : "Failed to check sign-in status.";
+        bump_revision();
+        return status_result;
+    }
+
+    if (status_result.value->status == OAuthState::Connected) {
+        FetchedConnectionsData fetched_connections = fetch_connections_and_models();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (fetched_connections.succeeded) {
+                connections_ = std::move(fetched_connections.connections);
+                models_by_connection_ = std::move(fetched_connections.models_by_connection);
+                has_loaded_ = true;
+            }
+            oauth_session_ = std::nullopt;
+            status_message_ = providers::provider_display_name(provider_id) + " connected.";
+            error_message_ = std::nullopt;
+        }
+        bump_revision();
+    } else if (status_result.value->status == OAuthState::Error) {
+        const std::string error_text =
+            status_result.value->error.has_value() && !status_result.value->error->empty()
+                ? *status_result.value->error
+                : "The provider reported an authentication error. Start sign-in again to retry.";
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (oauth_session_.has_value()) {
+                oauth_session_->waiting = false;
+                oauth_session_->error_message = error_text;
+            }
+            error_message_ = error_text;
+            status_message_ = std::nullopt;
+        }
+        bump_revision();
+    }
+
+    return status_result;
+}
+
+bool ProviderController::connect_oauth_async(
+    std::string provider_id,
+    ConnectCompleteCallback on_complete,
+    std::chrono::milliseconds poll_interval,
+    std::size_t max_attempts) {
+    if (!api_client_) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            error_message_ = "API client is not configured.";
+            status_message_ = std::nullopt;
+        }
+        bump_revision();
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (busy_) {
+            return false;
+        }
+        busy_ = true;
+        error_message_ = std::nullopt;
+        status_message_ = std::nullopt;
+        oauth_session_ = OAuthSession{
+            .provider_id = provider_id,
+            .attempt_id = {},
+            .authorization_url = {},
+            .waiting = true,
+            .error_message = std::nullopt,
+        };
+        oauth_cancel_requested_.store(false, std::memory_order_release);
+        inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    bump_revision();
+
+    std::lock_guard<std::mutex> worker_lock(worker_lifecycle_mutex_);
+    if (operation_worker_.joinable()) {
+        operation_worker_.join();
+    }
+
+    operation_worker_ = std::thread(
+        [this,
+         target_provider_id = std::move(provider_id),
+         complete_callback = std::move(on_complete),
+         poll_interval,
+         max_attempts]() {
+            const ApiResult<ConnectResult> connect_result = connect_oauth_impl(
+                target_provider_id, true, true, poll_interval, max_attempts);
+            if (complete_callback) {
+                complete_callback(connect_result, snapshot());
+            }
+        });
+    return true;
 }
 
 bool ProviderController::disconnect_impl(std::int64_t connection_id, bool already_marked_busy) {

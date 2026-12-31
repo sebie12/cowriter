@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -16,10 +17,19 @@
 
 namespace cowriter {
 
+struct OAuthSession {
+    std::string provider_id;
+    std::string attempt_id;
+    std::string authorization_url;
+    bool waiting = false;
+    std::optional<std::string> error_message;
+};
+
 struct ProviderSnapshot {
     std::vector<SupportedProvider> supported_providers;
     std::vector<ProviderConnection> connections;
     std::map<std::int64_t, std::vector<ProviderModel>> models_by_connection;
+    std::optional<OAuthSession> oauth_session;
     bool busy = false;
     bool has_loaded = false;
     std::optional<std::string> status_message;
@@ -28,6 +38,9 @@ struct ProviderSnapshot {
 
 class ProviderController {
 public:
+    static inline constexpr std::chrono::milliseconds kDefaultOAuthPollInterval{2000};
+    static inline constexpr std::size_t kDefaultOAuthMaxAttempts = 150;
+
     using RefreshCompleteCallback =
         std::function<void(bool succeeded, const ProviderSnapshot& snapshot)>;
     using ConnectCompleteCallback = std::function<void(
@@ -61,6 +74,7 @@ public:
     ProviderSnapshot snapshot() const;
     void clear_status_message();
     void clear_error_message();
+    void cancel_oauth();
     bool has_loaded() const;
     bool has_inflight_work() const;
     std::uint64_t revision() const;
@@ -70,6 +84,9 @@ public:
     ApiResult<ConnectResult> connect_api_key(
         const std::string& provider_id, const std::string& api_key);
     ApiResult<ConnectResult> connect_ollama(const std::string& raw_server_url);
+    ApiResult<ConnectResult> connect_oauth(const std::string& provider_id);
+    ApiResult<OAuthConnectionStatus> poll_oauth_status(
+        const std::string& provider_id, const std::string& attempt_id);
     bool disconnect(std::int64_t connection_id);
 
     // Controller-owned asynchronous dispatchers for UI views.
@@ -81,6 +98,11 @@ public:
         ConnectCompleteCallback on_complete = {});
     bool connect_ollama_async(
         std::string raw_server_url, OllamaConnectCompleteCallback on_complete = {});
+    bool connect_oauth_async(
+        std::string provider_id,
+        ConnectCompleteCallback on_complete = {},
+        std::chrono::milliseconds poll_interval = kDefaultOAuthPollInterval,
+        std::size_t max_attempts = kDefaultOAuthMaxAttempts);
     bool disconnect_async(
         std::int64_t connection_id, DisconnectCompleteCallback on_complete = {});
 
@@ -100,6 +122,13 @@ private:
         bool already_marked_busy);
     ApiResult<ConnectResult> connect_ollama_impl(
         const std::string& normalized_server_url, bool already_marked_busy);
+    ApiResult<ConnectResult> connect_oauth_impl(
+        const std::string& provider_id,
+        bool already_marked_busy,
+        bool poll_until_done,
+        std::chrono::milliseconds poll_interval,
+        std::size_t max_attempts);
+    bool wait_for_oauth_cancel_or_timeout(std::chrono::milliseconds duration) const;
     bool disconnect_impl(std::int64_t connection_id, bool already_marked_busy);
     void bump_revision();
 
@@ -108,11 +137,13 @@ private:
     std::vector<SupportedProvider> supported_providers_;
     std::vector<ProviderConnection> connections_;
     std::map<std::int64_t, std::vector<ProviderModel>> models_by_connection_;
+    std::optional<OAuthSession> oauth_session_;
     bool busy_ = false;
     bool has_loaded_ = false;
     bool initial_load_started_ = false;
     std::optional<std::string> status_message_;
     std::optional<std::string> error_message_;
+    std::atomic<bool> oauth_cancel_requested_{false};
     std::atomic<std::uint64_t> revision_{0};
     std::atomic<int> inflight_operations_{0};
 
