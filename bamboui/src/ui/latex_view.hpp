@@ -54,6 +54,19 @@ private:
         std::uint64_t source_revision,
         const Palette& palette) const;
 
+    bamboo::Element render_autocomplete_strip(
+        bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
+        bool is_cite_mode,
+        const Palette& palette) const;
+
+    bamboo::Element render_syntax_preview(
+        bamboo::Ui& ui,
+        const std::shared_ptr<LatexController>& latex_controller,
+        const std::string& source_text,
+        const std::string& focused_line_str,
+        const Palette& palette) const;
+
     bamboo::Element render_diagnostics_bar(
         bamboo::Ui& ui,
         const std::shared_ptr<LatexController>& latex_controller,

@@ -934,3 +934,181 @@ TEST_CASE("LatexController::build_project_async runs compiler off-thread, saves 
         REQUIRE(!LatexController::open_pdf_file(text_file));
     }
 }
+
+TEST_CASE("LatexController filters bibliography entries for cite autocomplete",
+          "[latex][autocomplete][cite]") {
+    TemporaryWorkspaceDir workspace;
+    workspace.write_file(
+        "main.tex",
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\section{Intro}\n"
+        "\\end{document}\n");
+    workspace.write_file(
+        "refs.bib",
+        "@article{smith2023,\n"
+        "  author = {Smith, Jane},\n"
+        "  title  = {Formal Methods for Compilers},\n"
+        "  year   = {2023}\n"
+        "}\n"
+        "@inproceedings{smithson2024,\n"
+        "  author = {Smithson, Mark},\n"
+        "  title  = {Neural Proofs},\n"
+        "  year   = {2024}\n"
+        "}\n"
+        "@book{lamport1994,\n"
+        "  author = {Leslie Lamport},\n"
+        "  title  = {LaTeX Document Preparation},\n"
+        "  year   = {1994}\n"
+        "}\n");
+
+    LatexController controller;
+    REQUIRE(controller.load_project_folder(workspace.path()));
+
+    SECTION("Empty query returns all entries up to max_results") {
+        const auto all_entries = controller.filter_bib_entries("");
+        REQUIRE(all_entries.size() == 3);
+        const auto limited_entries = controller.filter_bib_entries("   ", 2);
+        REQUIRE(limited_entries.size() == 2);
+        REQUIRE(limited_entries[0].cite_key == "smith2023");
+    }
+
+    SECTION("Exact and prefix cite_key matches rank ahead of substring and field matches") {
+        const auto exact_match = controller.filter_bib_entries("SMITH2023");
+        REQUIRE(exact_match.size() == 1);
+        REQUIRE(exact_match[0].cite_key == "smith2023");
+
+        const auto prefix_matches = controller.filter_bib_entries("smith");
+        REQUIRE(prefix_matches.size() == 2);
+        REQUIRE(prefix_matches[0].cite_key == "smith2023");
+        REQUIRE(prefix_matches[1].cite_key == "smithson2024");
+    }
+
+    SECTION("Matches author, title, and year case-insensitively") {
+        const auto title_match = controller.filter_bib_entries("neural proofs");
+        REQUIRE(title_match.size() == 1);
+        REQUIRE(title_match[0].cite_key == "smithson2024");
+
+        const auto author_match = controller.filter_bib_entries("leslie");
+        REQUIRE(author_match.size() == 1);
+        REQUIRE(author_match[0].cite_key == "lamport1994");
+
+        const auto year_match = controller.filter_bib_entries("2023");
+        REQUIRE(year_match.size() == 1);
+        REQUIRE(year_match[0].cite_key == "smith2023");
+
+        REQUIRE(controller.filter_bib_entries("does_not_exist").empty());
+        REQUIRE(controller.filter_bib_entries("smith", 0).empty());
+    }
+}
+
+TEST_CASE("LatexController collects and filters labels incrementally across sections and environments",
+          "[latex][autocomplete][ref]") {
+    LatexController controller;
+    const std::string latex_source =
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\section{Introduction}\n"
+        "\\label{sec:intro}\n"
+        "% \\label{sec:commented}\n"
+        "\\begin{equation}\n"
+        "E = mc^2 \\label{eq:energy}\n"
+        "\\end{equation}\n"
+        "\\label{sec:intro}\n"
+        "\\subsection{Evaluation Results}\n"
+        "\\label{subsec:eval}\n"
+        "\\end{document}\n";
+
+    controller.set_source_text(latex_source);
+    const std::uint64_t initial_parse_count = controller.section_parse_count();
+
+    const auto labels = controller.collect_labels();
+    REQUIRE(labels.size() == 3);
+    REQUIRE(labels[0].label == "sec:intro");
+    REQUIRE(labels[0].context_title == "Introduction");
+    REQUIRE(labels[0].line_number == 4);
+
+    REQUIRE(labels[1].label == "eq:energy");
+    REQUIRE(labels[1].context_title == "Introduction");
+    REQUIRE(labels[1].line_number == 7);
+
+    REQUIRE(labels[2].label == "subsec:eval");
+    REQUIRE(labels[2].context_title == "Evaluation Results");
+    REQUIRE(labels[2].line_number == 11);
+
+    SECTION("filter_labels ranks label matches and searches context titles") {
+        const auto prefix_matches = controller.filter_labels("sec:");
+        REQUIRE(prefix_matches.size() == 2);
+        REQUIRE(prefix_matches[0].label == "sec:intro");
+        REQUIRE(prefix_matches[1].label == "subsec:eval");
+
+        const auto context_matches = controller.filter_labels("evaluation");
+        REQUIRE(context_matches.size() == 1);
+        REQUIRE(context_matches[0].label == "subsec:eval");
+
+        const auto limited = controller.filter_labels("", 2);
+        REQUIRE(limited.size() == 2);
+        REQUIRE(controller.filter_labels("missing").empty());
+    }
+
+    SECTION("Multiline prose insertion shifts downstream label line numbers without full reparse") {
+        const std::string expanded_source =
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "\\section{Introduction}\n"
+            "\\label{sec:intro}\n"
+            "Added prose line 1.\n"
+            "Added prose line 2.\n"
+            "% \\label{sec:commented}\n"
+            "\\begin{equation}\n"
+            "E = mc^2 \\label{eq:energy}\n"
+            "\\end{equation}\n"
+            "\\label{sec:intro}\n"
+            "\\subsection{Evaluation Results}\n"
+            "\\label{subsec:eval}\n"
+            "\\end{document}\n";
+
+        controller.set_source_text(expanded_source);
+        REQUIRE(controller.section_parse_count() == initial_parse_count);
+
+        const auto shifted_labels = controller.collect_labels();
+        REQUIRE(shifted_labels.size() == 3);
+        REQUIRE(shifted_labels[0].line_number == 4);
+        REQUIRE(shifted_labels[1].line_number == 9);
+        REQUIRE(shifted_labels[2].line_number == 13);
+    }
+}
+
+TEST_CASE("LatexController formats and inserts cite and ref snippets with dirty tracking",
+          "[latex][autocomplete][insert]") {
+    REQUIRE(LatexController::format_cite_command("  smith2023  ") == "\\cite{smith2023}");
+    REQUIRE(LatexController::format_cite_command("   ").empty());
+    REQUIRE(LatexController::format_ref_command("  sec:intro ") == "\\ref{sec:intro}");
+    REQUIRE(LatexController::format_ref_command("").empty());
+
+    TemporaryWorkspaceDir workspace;
+    workspace.write_file("main.tex", "See earlier work");
+
+    LatexController controller;
+    REQUIRE(controller.load_project_folder(workspace.path()));
+    REQUIRE(!controller.is_dirty());
+
+    const std::uint64_t start_revision = controller.source_revision();
+    REQUIRE(!controller.insert_cite_key("   "));
+    REQUIRE(!controller.insert_ref_label(""));
+    REQUIRE(!controller.is_dirty());
+    REQUIRE(controller.source_revision() == start_revision);
+
+    REQUIRE(controller.insert_cite_key("smith2023"));
+    REQUIRE(controller.is_dirty());
+    REQUIRE(controller.source_revision() == start_revision + 1);
+    REQUIRE(controller.snapshot().source_text == "See earlier work \\cite{smith2023}");
+
+    REQUIRE(controller.insert_ref_label("sec:intro"));
+    REQUIRE(controller.snapshot().source_text ==
+            "See earlier work \\cite{smith2023} \\ref{sec:intro}");
+
+    controller.set_source_text("Trailing space ");
+    REQUIRE(controller.insert_cite_key("lamport1994"));
+    REQUIRE(controller.snapshot().source_text == "Trailing space \\cite{lamport1994}");
+}
