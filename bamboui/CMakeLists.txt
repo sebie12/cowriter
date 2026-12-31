@@ -16,6 +16,7 @@ find_package(Threads REQUIRED)
 
 # ── Core library (pure C++20, zero UI dependency) ──────────────────────────
 add_library(cowriter_core STATIC
+    src/core/text_utils.cpp
     src/core/normalize.cpp
     src/core/ndjson.cpp
     src/core/api_client.cpp
@@ -135,6 +136,7 @@ if(COWRITER_BUILD_TESTS)
 
     add_executable(cowriter_tests
         tests/test_smoke.cpp
+        tests/test_text_utils.cpp
         tests/test_api_client.cpp
         tests/test_domain.cpp
         tests/test_documents_controller.cpp

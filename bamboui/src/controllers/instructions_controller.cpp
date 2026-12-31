@@ -5,23 +5,13 @@
 #include <thread>
 #include <utility>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
 bool is_word_character(char character) {
     const auto unsigned_byte = static_cast<unsigned char>(character);
@@ -77,14 +67,7 @@ ProjectSettings default_project_settings() {
 }
 
 std::size_t utf8_codepoint_count(std::string_view text) {
-    std::size_t codepoint_count = 0;
-    for (const char raw_char : text) {
-        const auto byte_value = static_cast<unsigned char>(raw_char);
-        if ((byte_value & 0xC0u) != 0x80u) {
-            ++codepoint_count;
-        }
-    }
-    return codepoint_count;
+    return TextUtils::utf8_codepoint_count(text);
 }
 
 std::string_view prompt_tool_phrase(std::string_view tool_name) {

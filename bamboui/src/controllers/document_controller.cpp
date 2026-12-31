@@ -6,23 +6,13 @@
 #include <thread>
 #include <utility>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
 std::string resolve_error_message(
     const std::optional<ApiError>& api_error, const char* fallback_message) {

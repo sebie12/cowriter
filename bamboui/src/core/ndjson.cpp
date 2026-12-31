@@ -6,19 +6,12 @@
 #include <nlohmann/json.hpp>
 
 #include "core/normalize.hpp"
+#include "core/text_utils.hpp"
 
 namespace cowriter {
 namespace {
 
-std::string_view trim_ascii_whitespace(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
+std::string_view trim_ascii_whitespace(std::string_view text) { return TextUtils::trim_view(text); }
 
 }  // namespace
 

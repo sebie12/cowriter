@@ -6,32 +6,16 @@
 #include <limits>
 #include <utility>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter::normalize {
 namespace {
 
-bool is_ascii_space(char character) {
-    return std::isspace(static_cast<unsigned char>(character)) != 0;
-}
+bool is_ascii_space(char character) { return TextUtils::is_ascii_whitespace(character); }
 
-std::string_view trim_whitespace(std::string_view text) {
-    while (!text.empty() && is_ascii_space(text.front())) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && is_ascii_space(text.back())) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
+std::string_view trim_whitespace(std::string_view text) { return TextUtils::trim_view(text); }
 
-std::string to_lower_ascii(std::string_view text) {
-    std::string lowercase_text;
-    lowercase_text.reserve(text.size());
-    for (char character : text) {
-        lowercase_text.push_back(
-            static_cast<char>(std::tolower(static_cast<unsigned char>(character))));
-    }
-    return lowercase_text;
-}
+std::string to_lower_ascii(std::string_view text) { return TextUtils::to_lower_ascii(text); }
 
 template <typename Predicate>
 std::string collapse_runs(std::string_view text, Predicate&& matches_separator) {

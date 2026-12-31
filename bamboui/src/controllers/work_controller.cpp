@@ -1,5 +1,7 @@
 #include "controllers/work_controller.hpp"
 
+#include "core/text_utils.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -41,15 +43,7 @@ std::string normalize_line_endings(std::string_view raw_text) {
     return normalized;
 }
 
-std::string current_iso_utc_timestamp() {
-    const auto current_instant = std::chrono::system_clock::now();
-    const std::time_t current_epoch = std::chrono::system_clock::to_time_t(current_instant);
-    std::tm utc_calendar{};
-    gmtime_r(&current_epoch, &utc_calendar);
-    std::ostringstream timestamp_stream;
-    timestamp_stream << std::put_time(&utc_calendar, "%Y-%m-%dT%H:%M:%SZ");
-    return timestamp_stream.str();
-}
+std::string current_iso_utc_timestamp() { return TextUtils::current_iso_utc_timestamp(); }
 
 void collect_inline_text(const nlohmann::json& node_json, std::string& block_text) {
     if (!node_json.is_object()) {
