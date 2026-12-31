@@ -4,26 +4,13 @@
 #include <utility>
 
 #include "core/providers.hpp"
+#include "core/text_utils.hpp"
 
 namespace cowriter {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           (text[start_offset] == ' ' || text[start_offset] == '\t' ||
-            text[start_offset] == '\n' || text[start_offset] == '\r')) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           (text[end_offset - 1] == ' ' || text[end_offset - 1] == '\t' ||
-            text[end_offset - 1] == '\n' || text[end_offset - 1] == '\r')) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
 }  // namespace
 

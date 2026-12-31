@@ -1,5 +1,7 @@
 #include "core/prepare_math.hpp"
 
+#include "core/text_utils.hpp"
+
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -48,24 +50,10 @@ bool has_any_math_trigger(std::string_view text) {
     return text.find_first_of(kMathConfig.math_trigger_chars) != std::string_view::npos;
 }
 
-std::string_view trim_whitespace(std::string_view text) {
-    std::size_t first_non_space = 0;
-    while (first_non_space < text.size() && is_ascii_whitespace(text[first_non_space])) {
-        ++first_non_space;
-    }
-    std::size_t last_non_space = text.size();
-    while (last_non_space > first_non_space && is_ascii_whitespace(text[last_non_space - 1])) {
-        --last_non_space;
-    }
-    return text.substr(first_non_space, last_non_space - first_non_space);
-}
+std::string_view trim_whitespace(std::string_view text) { return TextUtils::trim_view(text); }
 
 std::string_view trim_trailing_whitespace(std::string_view text) {
-    std::size_t last_non_space = text.size();
-    while (last_non_space > 0 && is_ascii_whitespace(text[last_non_space - 1])) {
-        --last_non_space;
-    }
-    return text.substr(0, last_non_space);
+    return TextUtils::trim_trailing_view(text);
 }
 
 std::string replace_all_occurrences(

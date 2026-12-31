@@ -1,5 +1,7 @@
 #include "ui/chat_view.hpp"
 
+#include "core/text_utils.hpp"
+
 #include <bamboo/components/button/ButtonApi.hpp>
 #include <bamboo/components/markdown/MarkdownApi.hpp>
 #include <bamboo/components/multilineinput/MultiLineInputApi.hpp>
@@ -63,33 +65,12 @@ inline constexpr ChatLayoutConfig kChatLayoutConfig{};
 std::atomic<std::uint64_t> g_last_painted_chat_revision{0};
 
 std::string format_hex_color(RgbHex color_value) {
-    char hex_buffer[16];
-    std::snprintf(hex_buffer, sizeof(hex_buffer), "#%06x", color_value.rgb & 0xFFFFFFu);
-    return std::string(hex_buffer);
+    return TextUtils::format_hex_rgb(color_value.rgb);
 }
 
-bool has_non_whitespace(std::string_view text) {
-    for (unsigned char character : text) {
-        if (std::isspace(character) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
+bool has_non_whitespace(std::string_view text) { return TextUtils::has_non_whitespace(text); }
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
 std::string friendly_provider_name(
     const std::string& provider_id,

@@ -4,28 +4,15 @@
 #include <cstdint>
 #include <string_view>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter::providers {
 
 namespace {
 
-std::string trim_whitespace(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
-        text.remove_suffix(1);
-    }
-    return std::string(text);
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
-std::string to_lower_ascii(std::string_view text) {
-    std::string lowercase_text;
-    lowercase_text.reserve(text.size());
-    for (unsigned char character : text) {
-        lowercase_text.push_back(static_cast<char>(std::tolower(character)));
-    }
-    return lowercase_text;
-}
+std::string to_lower_ascii(std::string_view text) { return TextUtils::to_lower_ascii(text); }
 
 bool is_valid_scheme_character(unsigned char character) {
     return std::isalnum(character) || character == '+' || character == '-' || character == '.';

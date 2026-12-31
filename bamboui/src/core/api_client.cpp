@@ -17,6 +17,7 @@
 
 #include "core/ndjson.hpp"
 #include "core/normalize.hpp"
+#include "core/text_utils.hpp"
 
 namespace cowriter {
 namespace {
@@ -69,15 +70,7 @@ struct CurlMimeForm {
     CurlMimeForm& operator=(const CurlMimeForm&) = delete;
 };
 
-std::string trim_copy(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
-        text.remove_suffix(1);
-    }
-    return std::string(text);
-}
+std::string trim_copy(std::string_view text) { return TextUtils::trim(text); }
 
 std::string encode_uri_component(std::string_view text) {
     std::string encoded;

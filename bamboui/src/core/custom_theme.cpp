@@ -1,5 +1,7 @@
 #include "core/custom_theme.hpp"
 
+#include "core/text_utils.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -75,30 +77,15 @@ inline constexpr AnsiPaletteConfig kAnsiConfig{};
 inline constexpr RgbHex kPureBlack{0x000000u, 255};
 inline constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
 
-bool is_ascii_whitespace(char character) {
-    return character == ' ' || character == '\t' || character == '\r' ||
-           character == '\n' || character == '\f' || character == '\v';
-}
-
 std::string_view trim_leading_whitespace(std::string_view text) {
-    std::size_t first_non_space = 0;
-    while (first_non_space < text.size() && is_ascii_whitespace(text[first_non_space])) {
-        ++first_non_space;
-    }
-    return text.substr(first_non_space);
+    return TextUtils::trim_leading_view(text);
 }
 
 std::string_view trim_trailing_whitespace(std::string_view text) {
-    std::size_t last_non_space = text.size();
-    while (last_non_space > 0 && is_ascii_whitespace(text[last_non_space - 1])) {
-        --last_non_space;
-    }
-    return text.substr(0, last_non_space);
+    return TextUtils::trim_trailing_view(text);
 }
 
-std::string_view trim_whitespace(std::string_view text) {
-    return trim_trailing_whitespace(trim_leading_whitespace(text));
-}
+std::string_view trim_whitespace(std::string_view text) { return TextUtils::trim_view(text); }
 
 std::optional<std::uint32_t> decode_hex_digit(char character) {
     if (character >= '0' && character <= '9') {

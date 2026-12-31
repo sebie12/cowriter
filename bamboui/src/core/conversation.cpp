@@ -1,26 +1,19 @@
 #include "core/conversation.hpp"
 
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <string_view>
 #include <unordered_set>
 
+#include "core/text_utils.hpp"
+
 namespace cowriter::conversation {
 
 namespace {
 
-std::string_view trim_whitespace(std::string_view text) {
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
+std::string_view trim_whitespace(std::string_view text) { return TextUtils::trim_view(text); }
 
 std::optional<nlohmann::json> parse_json_object(const nlohmann::json& raw_output) {
     if (raw_output.is_object()) {

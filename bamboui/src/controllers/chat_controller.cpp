@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "core/conversation.hpp"
+#include "core/text_utils.hpp"
 
 namespace cowriter {
 
@@ -17,38 +18,11 @@ namespace {
 
 std::atomic<std::uint64_t> g_local_message_sequence{0};
 
-bool has_non_whitespace(std::string_view text) {
-    for (unsigned char character : text) {
-        if (!std::isspace(character)) {
-            return true;
-        }
-    }
-    return false;
-}
+bool has_non_whitespace(std::string_view text) { return TextUtils::has_non_whitespace(text); }
 
-std::string trim_whitespace(std::string_view text) {
-    std::size_t start_offset = 0;
-    while (start_offset < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
-        ++start_offset;
-    }
-    std::size_t end_offset = text.size();
-    while (end_offset > start_offset &&
-           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
-        --end_offset;
-    }
-    return std::string(text.substr(start_offset, end_offset - start_offset));
-}
+std::string trim_whitespace(std::string_view text) { return TextUtils::trim(text); }
 
-std::string current_iso_utc_timestamp() {
-    const auto current_instant = std::chrono::system_clock::now();
-    const std::time_t current_epoch = std::chrono::system_clock::to_time_t(current_instant);
-    std::tm utc_calendar_time{};
-    gmtime_r(&current_epoch, &utc_calendar_time);
-    std::ostringstream timestamp_stream;
-    timestamp_stream << std::put_time(&utc_calendar_time, "%Y-%m-%dT%H:%M:%SZ");
-    return timestamp_stream.str();
-}
+std::string current_iso_utc_timestamp() { return TextUtils::current_iso_utc_timestamp(); }
 
 Message* find_mutable_message(
     std::vector<ConversationItem>& conversation_items, const std::string& message_id) {
