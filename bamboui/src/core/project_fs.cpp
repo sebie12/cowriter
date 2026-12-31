@@ -1401,11 +1401,11 @@ FsResult<std::optional<std::string>> find_main_latex_file(std::string_view path)
     if (!candidates.empty()) {
         std::sort(candidates.begin(), candidates.end(),
                   [](const DocumentCandidate& first, const DocumentCandidate& second) {
-                      if (first.file_size != second.file_size) {
-                          return first.file_size > second.file_size;
-                      }
                       if (first.depth != second.depth) {
                           return first.depth < second.depth;
+                      }
+                      if (first.file_size != second.file_size) {
+                          return first.file_size > second.file_size;
                       }
                       return first.relative_path < second.relative_path;
                   });
