@@ -30,7 +30,7 @@ private:
         bool has_project = false;
         std::string project_id;
         std::string project_title;
-        std::vector<ConversationItem> conversation_items;
+        std::vector<conversation::GroupedReply> grouped_replies;
         std::optional<ConversationStats> project_stats;
         std::vector<ModelChoice> model_choices;
         std::optional<std::size_t> active_model_index;

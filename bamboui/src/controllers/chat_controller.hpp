@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "core/api_interface.hpp"
+#include "core/conversation.hpp"
 #include "core/types.hpp"
 
 namespace cowriter {
@@ -54,12 +56,29 @@ public:
         std::optional<std::string>* active_tool_phrase_out = nullptr,
         std::optional<std::string>* error_message_out = nullptr);
     static Message make_local_user_message(std::string content);
-    static ChatRequest build_chat_request(
+
+    // Incremental per-project conversation history & grouped-reply cache API.
+    void sync_project_history(const Project& project);
+    void sync_conversation_signature(
+        const std::string& project_id, const std::vector<ConversationItem>& conversation_items);
+    bool append_history_message(
+        const std::string& project_id, Role role, const std::string& content);
+    void record_local_user_reply(
+        const std::string& project_id,
+        const Message& user_message,
+        const std::vector<ConversationItem>& updated_conversation_items);
+    void invalidate_project_cache(const std::string& project_id);
+
+    ChatRequest build_chat_request(
         const Project& project,
         std::int64_t connection_id,
         const std::string& provider_id,
         const std::string& model_id,
-        const std::string& trimmed_message);
+        const std::string& raw_message);
+
+    std::vector<HistoryMessage> cached_history(const std::string& project_id) const;
+    std::vector<conversation::GroupedReply> grouped_replies_snapshot(const Project& project);
+    std::size_t hydration_count(const std::string& project_id) const;
 
     ChatControllerState state_snapshot() const;
     std::optional<ConversationStats> cached_stats(const std::string& project_id) const;
@@ -88,6 +107,38 @@ public:
         std::string project_id, StatsCompleteCallback on_complete = {});
 
 private:
+    struct ConversationSignature {
+        std::size_t item_count = 0;
+        std::string first_item_id;
+        std::string last_item_id;
+        std::size_t last_message_length = 0;
+        MessageStatus last_message_status = MessageStatus::Complete;
+
+        bool operator==(const ConversationSignature&) const = default;
+    };
+
+    struct CachedProjectConversation {
+        bool hydrated = false;
+        std::size_t hydration_count = 0;
+        ConversationSignature signature;
+        std::vector<HistoryMessage> history;
+        std::vector<conversation::GroupedReply> grouped_replies;
+        std::vector<ToolCall> pending_tool_calls;
+        std::optional<std::size_t> last_assistant_reply_index;
+        bool has_synthetic_pending_reply = false;
+    };
+
+    static ConversationSignature compute_conversation_signature(
+        const std::vector<ConversationItem>& conversation_items);
+    static void hydrate_project_cache_locked(
+        CachedProjectConversation& cache, const Project& project);
+    static void apply_stream_event_to_grouped_replies_locked(
+        CachedProjectConversation& cache, const ChatStreamEvent& stream_event);
+    static void mark_grouped_streaming_replies_locked(
+        CachedProjectConversation& cache, MessageStatus target_status);
+
+    CachedProjectConversation& ensure_project_cache_synced_locked(const Project& project);
+
     EmptyResult send_message_impl(
         const ChatRequest& request,
         const StreamEventCallback& on_event,
@@ -105,9 +156,11 @@ private:
     bool show_stats_ = false;
     bool stats_loading_ = false;
     bool clearing_ = false;
+    std::string active_streaming_project_id_;
     std::optional<std::string> active_tool_phrase_;
     std::optional<std::string> error_message_;
     std::map<std::string, ConversationStats> stats_by_project_;
+    std::map<std::string, CachedProjectConversation> history_by_project_;
     std::atomic<std::uint64_t> revision_{0};
     std::atomic<int> inflight_operations_{0};
 

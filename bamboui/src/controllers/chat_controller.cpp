@@ -1,5 +1,6 @@
 #include "controllers/chat_controller.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <iomanip>
@@ -16,17 +17,24 @@ namespace {
 
 std::atomic<std::uint64_t> g_local_message_sequence{0};
 
+bool has_non_whitespace(std::string_view text) {
+    for (unsigned char character : text) {
+        if (!std::isspace(character)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string trim_whitespace(std::string_view text) {
     std::size_t start_offset = 0;
     while (start_offset < text.size() &&
-           (text[start_offset] == ' ' || text[start_offset] == '\t' ||
-            text[start_offset] == '\n' || text[start_offset] == '\r')) {
+           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
         ++start_offset;
     }
     std::size_t end_offset = text.size();
     while (end_offset > start_offset &&
-           (text[end_offset - 1] == ' ' || text[end_offset - 1] == '\t' ||
-            text[end_offset - 1] == '\n' || text[end_offset - 1] == '\r')) {
+           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
         --end_offset;
     }
     return std::string(text.substr(start_offset, end_offset - start_offset));
@@ -55,9 +63,31 @@ Message* find_mutable_message(
     return nullptr;
 }
 
+conversation::GroupedReply* find_grouped_reply_from_back(
+    std::vector<conversation::GroupedReply>& grouped_replies, const std::string& message_id) {
+    for (auto reverse_entry = grouped_replies.rbegin(); reverse_entry != grouped_replies.rend();
+         ++reverse_entry) {
+        if (reverse_entry->message.id == message_id) {
+            return &(*reverse_entry);
+        }
+    }
+    return nullptr;
+}
+
 std::string resolve_tool_activity_phrase(const ToolCall& tool_call) {
     const std::string activity_phrase = conversation::tool_activity_phrase(tool_call);
     return activity_phrase.empty() ? tool_call.tool_name : activity_phrase;
+}
+
+bool upsert_tool_call(std::vector<ToolCall>& tool_calls, const ToolCall& incoming_tool_call) {
+    for (auto& existing_tool_call : tool_calls) {
+        if (existing_tool_call.id == incoming_tool_call.id) {
+            existing_tool_call = incoming_tool_call;
+            return true;
+        }
+    }
+    tool_calls.push_back(incoming_tool_call);
+    return false;
 }
 
 }  // namespace
@@ -226,33 +256,297 @@ Message ChatController::make_local_user_message(std::string content) {
     return user_message;
 }
 
+ChatController::ConversationSignature ChatController::compute_conversation_signature(
+    const std::vector<ConversationItem>& conversation_items) {
+    ConversationSignature signature;
+    signature.item_count = conversation_items.size();
+    if (conversation_items.empty()) {
+        return signature;
+    }
+
+    signature.first_item_id = conversation_item_id(conversation_items.front());
+    signature.last_item_id = conversation_item_id(conversation_items.back());
+    if (std::holds_alternative<Message>(conversation_items.back())) {
+        const auto& last_message = std::get<Message>(conversation_items.back());
+        signature.last_message_length = last_message.content.size();
+        signature.last_message_status = last_message.status;
+    }
+    return signature;
+}
+
+void ChatController::hydrate_project_cache_locked(
+    CachedProjectConversation& cache, const Project& project) {
+    cache.history.clear();
+    cache.history.reserve(project.conversation_items.size());
+    for (const auto& conversation_item : project.conversation_items) {
+        if (std::holds_alternative<Message>(conversation_item)) {
+            const auto& message = std::get<Message>(conversation_item);
+            if (has_non_whitespace(message.content)) {
+                cache.history.push_back(HistoryMessage{
+                    .role = message.role,
+                    .content = message.content,
+                });
+            }
+        }
+    }
+
+    cache.grouped_replies = conversation::group_conversation(project.conversation_items);
+    cache.pending_tool_calls.clear();
+    cache.last_assistant_reply_index = std::nullopt;
+    cache.has_synthetic_pending_reply = false;
+
+    if (!cache.grouped_replies.empty() &&
+        cache.grouped_replies.back().message.role == Role::Assistant) {
+        cache.last_assistant_reply_index = cache.grouped_replies.size() - 1;
+        const std::string& last_reply_id = cache.grouped_replies.back().message.id;
+        constexpr std::string_view kSyntheticPrefix = "sources-";
+        if (last_reply_id.size() >= kSyntheticPrefix.size() &&
+            last_reply_id.compare(0, kSyntheticPrefix.size(), kSyntheticPrefix) == 0) {
+            cache.has_synthetic_pending_reply = true;
+            cache.pending_tool_calls = cache.grouped_replies.back().tool_calls;
+        }
+    }
+
+    cache.signature = compute_conversation_signature(project.conversation_items);
+    cache.hydrated = true;
+    cache.hydration_count += 1;
+}
+
+void ChatController::mark_grouped_streaming_replies_locked(
+    CachedProjectConversation& cache, MessageStatus target_status) {
+    for (auto reverse_entry = cache.grouped_replies.rbegin();
+         reverse_entry != cache.grouped_replies.rend();
+         ++reverse_entry) {
+        if (reverse_entry->message.status == MessageStatus::Streaming) {
+            reverse_entry->message.status = target_status;
+        }
+    }
+}
+
+void ChatController::apply_stream_event_to_grouped_replies_locked(
+    CachedProjectConversation& cache, const ChatStreamEvent& stream_event) {
+    if (const auto* start_event = std::get_if<AssistantStartEvent>(&stream_event)) {
+        if (find_grouped_reply_from_back(cache.grouped_replies, start_event->message_id) !=
+            nullptr) {
+            return;
+        }
+
+        Message assistant_message;
+        assistant_message.id = start_event->message_id;
+        assistant_message.role = Role::Assistant;
+        assistant_message.created_at = start_event->created_at.empty()
+                                           ? current_iso_utc_timestamp()
+                                           : start_event->created_at;
+        assistant_message.status = MessageStatus::Streaming;
+
+        if (cache.has_synthetic_pending_reply && !cache.grouped_replies.empty()) {
+            cache.grouped_replies.back().message = std::move(assistant_message);
+            cache.has_synthetic_pending_reply = false;
+            cache.pending_tool_calls.clear();
+            cache.last_assistant_reply_index = cache.grouped_replies.size() - 1;
+        } else {
+            auto extracted_sources = conversation::extract_source_cards(cache.pending_tool_calls);
+            cache.grouped_replies.push_back(conversation::GroupedReply{
+                .message = std::move(assistant_message),
+                .tool_calls = std::move(cache.pending_tool_calls),
+                .sources = std::move(extracted_sources),
+            });
+            cache.pending_tool_calls.clear();
+            cache.last_assistant_reply_index = cache.grouped_replies.size() - 1;
+        }
+    } else if (const auto* delta_event = std::get_if<AssistantDeltaEvent>(&stream_event)) {
+        if (auto* existing_reply =
+                find_grouped_reply_from_back(cache.grouped_replies, delta_event->message_id)) {
+            existing_reply->message.content += delta_event->content;
+            return;
+        }
+
+        Message assistant_message;
+        assistant_message.id = delta_event->message_id;
+        assistant_message.role = Role::Assistant;
+        assistant_message.content = delta_event->content;
+        assistant_message.created_at = current_iso_utc_timestamp();
+        assistant_message.status = MessageStatus::Streaming;
+
+        if (cache.has_synthetic_pending_reply && !cache.grouped_replies.empty()) {
+            cache.grouped_replies.back().message = std::move(assistant_message);
+            cache.has_synthetic_pending_reply = false;
+            cache.pending_tool_calls.clear();
+            cache.last_assistant_reply_index = cache.grouped_replies.size() - 1;
+        } else {
+            auto extracted_sources = conversation::extract_source_cards(cache.pending_tool_calls);
+            cache.grouped_replies.push_back(conversation::GroupedReply{
+                .message = std::move(assistant_message),
+                .tool_calls = std::move(cache.pending_tool_calls),
+                .sources = std::move(extracted_sources),
+            });
+            cache.pending_tool_calls.clear();
+            cache.last_assistant_reply_index = cache.grouped_replies.size() - 1;
+        }
+    } else if (const auto* end_event = std::get_if<AssistantEndEvent>(&stream_event)) {
+        if (auto* existing_reply =
+                find_grouped_reply_from_back(cache.grouped_replies, end_event->message_id)) {
+            existing_reply->message.status = MessageStatus::Complete;
+        }
+    } else if (const auto* tool_event = std::get_if<ToolCallEvent>(&stream_event)) {
+        const ToolCall& tool_call = tool_event->tool_call;
+        const bool should_refresh_sources =
+            conversation::is_source_tool(tool_call.tool_name) &&
+            tool_call.status == ToolCallStatus::Completed;
+
+        if (cache.last_assistant_reply_index.has_value() &&
+            *cache.last_assistant_reply_index < cache.grouped_replies.size()) {
+            auto& target_reply = cache.grouped_replies[*cache.last_assistant_reply_index];
+            upsert_tool_call(target_reply.tool_calls, tool_call);
+            if (cache.has_synthetic_pending_reply) {
+                upsert_tool_call(cache.pending_tool_calls, tool_call);
+                const bool has_active_tool =
+                    tool_call.status == ToolCallStatus::Pending ||
+                    tool_call.status == ToolCallStatus::Running;
+                target_reply.message.status =
+                    has_active_tool ? MessageStatus::Streaming : MessageStatus::Complete;
+            }
+            if (should_refresh_sources) {
+                target_reply.sources = conversation::extract_source_cards(target_reply.tool_calls);
+            }
+        } else {
+            upsert_tool_call(cache.pending_tool_calls, tool_call);
+            Message placeholder_message;
+            placeholder_message.id = "sources-" + cache.pending_tool_calls.front().id;
+            placeholder_message.role = Role::Assistant;
+            placeholder_message.created_at = cache.pending_tool_calls.front().called_at;
+            const bool is_active_tool =
+                tool_call.status == ToolCallStatus::Pending ||
+                tool_call.status == ToolCallStatus::Running;
+            placeholder_message.status =
+                is_active_tool ? MessageStatus::Streaming : MessageStatus::Complete;
+
+            auto extracted_sources =
+                should_refresh_sources ? conversation::extract_source_cards(cache.pending_tool_calls)
+                                       : std::vector<conversation::SourceCard>{};
+            cache.grouped_replies.push_back(conversation::GroupedReply{
+                .message = std::move(placeholder_message),
+                .tool_calls = cache.pending_tool_calls,
+                .sources = std::move(extracted_sources),
+            });
+            cache.last_assistant_reply_index = cache.grouped_replies.size() - 1;
+            cache.has_synthetic_pending_reply = true;
+        }
+    } else if (std::holds_alternative<StreamErrorEvent>(stream_event)) {
+        mark_grouped_streaming_replies_locked(cache, MessageStatus::Error);
+    } else if (std::holds_alternative<StreamDoneEvent>(stream_event)) {
+        mark_grouped_streaming_replies_locked(cache, MessageStatus::Complete);
+    }
+}
+
+ChatController::CachedProjectConversation& ChatController::ensure_project_cache_synced_locked(
+    const Project& project) {
+    auto& cache = history_by_project_[project.id];
+    const ConversationSignature current_signature =
+        compute_conversation_signature(project.conversation_items);
+    if (!cache.hydrated || cache.signature != current_signature) {
+        hydrate_project_cache_locked(cache, project);
+    }
+    return cache;
+}
+
+void ChatController::sync_project_history(const Project& project) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    (void)ensure_project_cache_synced_locked(project);
+}
+
+void ChatController::sync_conversation_signature(
+    const std::string& project_id, const std::vector<ConversationItem>& conversation_items) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto cache_entry = history_by_project_.find(project_id);
+    if (cache_entry == history_by_project_.end() || !cache_entry->second.hydrated) {
+        return;
+    }
+    cache_entry->second.signature = compute_conversation_signature(conversation_items);
+}
+
+bool ChatController::append_history_message(
+    const std::string& project_id, Role role, const std::string& content) {
+    if (project_id.empty() || !has_non_whitespace(content)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& cache = history_by_project_[project_id];
+    cache.history.push_back(HistoryMessage{
+        .role = role,
+        .content = content,
+    });
+    cache.hydrated = true;
+    return true;
+}
+
+void ChatController::record_local_user_reply(
+    const std::string& project_id,
+    const Message& user_message,
+    const std::vector<ConversationItem>& updated_conversation_items) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& cache = history_by_project_[project_id];
+    cache.pending_tool_calls.clear();
+    cache.has_synthetic_pending_reply = false;
+    cache.last_assistant_reply_index = std::nullopt;
+    cache.grouped_replies.push_back(conversation::GroupedReply{
+        .message = user_message,
+        .tool_calls = {},
+        .sources = {},
+    });
+    cache.signature = compute_conversation_signature(updated_conversation_items);
+    cache.hydrated = true;
+}
+
+void ChatController::invalidate_project_cache(const std::string& project_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    history_by_project_.erase(project_id);
+}
+
 ChatRequest ChatController::build_chat_request(
     const Project& project,
     std::int64_t connection_id,
     const std::string& provider_id,
     const std::string& model_id,
-    const std::string& trimmed_message) {
+    const std::string& raw_message) {
     ChatRequest chat_request;
     chat_request.project_id = project.id;
     chat_request.connection_id = connection_id;
     chat_request.provider = provider_id;
     chat_request.model = model_id;
-    chat_request.message = trimmed_message;
+    chat_request.message = trim_whitespace(raw_message);
     chat_request.project_title = project.title;
     chat_request.project_description = project.writing_context;
 
-    for (const auto& conversation_item : project.conversation_items) {
-        if (std::holds_alternative<Message>(conversation_item)) {
-            const auto& history_message = std::get<Message>(conversation_item);
-            if (!trim_whitespace(history_message.content).empty()) {
-                chat_request.history.push_back(HistoryMessage{
-                    .role = history_message.role,
-                    .content = history_message.content,
-                });
-            }
-        }
-    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const CachedProjectConversation& cache = ensure_project_cache_synced_locked(project);
+    chat_request.history = cache.history;
     return chat_request;
+}
+
+std::vector<HistoryMessage> ChatController::cached_history(const std::string& project_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto cache_entry = history_by_project_.find(project_id);
+    if (cache_entry == history_by_project_.end()) {
+        return {};
+    }
+    return cache_entry->second.history;
+}
+
+std::vector<conversation::GroupedReply> ChatController::grouped_replies_snapshot(
+    const Project& project) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const CachedProjectConversation& cache = ensure_project_cache_synced_locked(project);
+    return cache.grouped_replies;
+}
+
+std::size_t ChatController::hydration_count(const std::string& project_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto cache_entry = history_by_project_.find(project_id);
+    if (cache_entry == history_by_project_.end()) {
+        return 0;
+    }
+    return cache_entry->second.hydration_count;
 }
 
 ChatControllerState ChatController::state_snapshot() const {
@@ -306,6 +600,12 @@ void ChatController::request_stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         active_tool_phrase_ = std::nullopt;
+        if (!active_streaming_project_id_.empty()) {
+            auto cache_entry = history_by_project_.find(active_streaming_project_id_);
+            if (cache_entry != history_by_project_.end()) {
+                mark_grouped_streaming_replies_locked(cache_entry->second, MessageStatus::Stopped);
+            }
+        }
     }
     bump_revision();
 }
@@ -335,6 +635,7 @@ EmptyResult ChatController::send_message_impl(
             std::lock_guard<std::mutex> lock(mutex_);
             if (already_marked_streaming) {
                 streaming_ = false;
+                active_streaming_project_id_.clear();
             }
             active_tool_phrase_ = std::nullopt;
             error_message_ = "API client is not configured.";
@@ -346,11 +647,13 @@ EmptyResult ChatController::send_message_impl(
         return EmptyResult::failure(0, "API client is not configured.");
     }
 
-    if (trim_whitespace(request.message).empty()) {
+    const std::string trimmed_message = trim_whitespace(request.message);
+    if (trimmed_message.empty()) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (already_marked_streaming) {
                 streaming_ = false;
+                active_streaming_project_id_.clear();
             }
             error_message_ = "Enter a message before sending.";
         }
@@ -367,22 +670,86 @@ EmptyResult ChatController::send_message_impl(
             return EmptyResult::failure(409, "A chat response is already streaming.");
         }
         streaming_ = true;
+        active_streaming_project_id_ = request.project_id;
         cancel_flag_.store(false, std::memory_order_release);
         active_tool_phrase_ = std::nullopt;
         error_message_ = std::nullopt;
+        if (!request.project_id.empty()) {
+            auto& cache = history_by_project_[request.project_id];
+            cache.history.push_back(HistoryMessage{
+                .role = Role::User,
+                .content = trimmed_message,
+            });
+            cache.hydrated = true;
+        }
         inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
     }
     bump_revision();
 
+    std::string active_assistant_message_id;
+    std::string accumulated_assistant_content;
+    bool active_assistant_committed = false;
+
+    auto commit_accumulated_assistant_locked = [&]() {
+        if (active_assistant_committed || request.project_id.empty()) {
+            return;
+        }
+        if (has_non_whitespace(accumulated_assistant_content)) {
+            auto& cache = history_by_project_[request.project_id];
+            cache.history.push_back(HistoryMessage{
+                .role = Role::Assistant,
+                .content = accumulated_assistant_content,
+            });
+            cache.hydrated = true;
+        }
+        active_assistant_committed = true;
+    };
+
     const EmptyResult stream_result = api_client_->stream_chat(
         request,
-        [this, &request, &on_event](const ChatStreamEvent& stream_event) {
+        [this,
+         &request,
+         &on_event,
+         &active_assistant_message_id,
+         &accumulated_assistant_content,
+         &active_assistant_committed,
+         &commit_accumulated_assistant_locked](const ChatStreamEvent& stream_event) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (std::holds_alternative<AssistantStartEvent>(stream_event) ||
-                    std::holds_alternative<AssistantDeltaEvent>(stream_event) ||
-                    std::holds_alternative<StreamDoneEvent>(stream_event)) {
+                if (!request.project_id.empty()) {
+                    auto cache_entry = history_by_project_.find(request.project_id);
+                    if (cache_entry != history_by_project_.end() && cache_entry->second.hydrated) {
+                        apply_stream_event_to_grouped_replies_locked(
+                            cache_entry->second, stream_event);
+                    }
+                }
+
+                if (const auto* start_event = std::get_if<AssistantStartEvent>(&stream_event)) {
                     active_tool_phrase_ = std::nullopt;
+                    if (!active_assistant_message_id.empty() &&
+                        active_assistant_message_id != start_event->message_id) {
+                        commit_accumulated_assistant_locked();
+                    }
+                    active_assistant_message_id = start_event->message_id;
+                    accumulated_assistant_content.clear();
+                    active_assistant_committed = false;
+                } else if (const auto* delta_event =
+                               std::get_if<AssistantDeltaEvent>(&stream_event)) {
+                    active_tool_phrase_ = std::nullopt;
+                    if (!active_assistant_message_id.empty() &&
+                        active_assistant_message_id != delta_event->message_id) {
+                        commit_accumulated_assistant_locked();
+                        active_assistant_message_id = delta_event->message_id;
+                        accumulated_assistant_content.clear();
+                        active_assistant_committed = false;
+                    } else if (active_assistant_message_id.empty()) {
+                        active_assistant_message_id = delta_event->message_id;
+                    }
+                    accumulated_assistant_content += delta_event->content;
+                } else if (const auto* end_event = std::get_if<AssistantEndEvent>(&stream_event)) {
+                    if (active_assistant_message_id == end_event->message_id) {
+                        commit_accumulated_assistant_locked();
+                    }
                 } else if (const auto* tool_event = std::get_if<ToolCallEvent>(&stream_event)) {
                     const ToolCall& tool_call = tool_event->tool_call;
                     if (tool_call.status == ToolCallStatus::Pending ||
@@ -391,9 +758,13 @@ EmptyResult ChatController::send_message_impl(
                     }
                 } else if (const auto* usage_event = std::get_if<UsageEvent>(&stream_event)) {
                     apply_usage(stats_by_project_[request.project_id], usage_event->usage);
-                } else if (const auto* error_event = std::get_if<StreamErrorEvent>(&stream_event)) {
+                } else if (const auto* error_event =
+                               std::get_if<StreamErrorEvent>(&stream_event)) {
                     error_message_ = error_event->error;
                     active_tool_phrase_ = std::nullopt;
+                } else if (std::holds_alternative<StreamDoneEvent>(stream_event)) {
+                    active_tool_phrase_ = std::nullopt;
+                    commit_accumulated_assistant_locked();
                 }
             }
             bump_revision();
@@ -405,7 +776,23 @@ EmptyResult ChatController::send_message_impl(
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        commit_accumulated_assistant_locked();
         const bool cancelled = cancel_flag_.load(std::memory_order_acquire);
+        if (!request.project_id.empty()) {
+            auto cache_entry = history_by_project_.find(request.project_id);
+            if (cache_entry != history_by_project_.end() && cache_entry->second.hydrated) {
+                if (cancelled) {
+                    mark_grouped_streaming_replies_locked(
+                        cache_entry->second, MessageStatus::Stopped);
+                } else if (!stream_result.ok()) {
+                    mark_grouped_streaming_replies_locked(
+                        cache_entry->second, MessageStatus::Error);
+                } else {
+                    mark_grouped_streaming_replies_locked(
+                        cache_entry->second, MessageStatus::Complete);
+                }
+            }
+        }
         if (!cancelled && !stream_result.ok()) {
             if (stream_result.error.has_value() && !stream_result.error->message.empty()) {
                 error_message_ = stream_result.error->message;
@@ -414,6 +801,7 @@ EmptyResult ChatController::send_message_impl(
             }
         }
         streaming_ = false;
+        active_streaming_project_id_.clear();
         active_tool_phrase_ = std::nullopt;
     }
 
@@ -477,6 +865,7 @@ EmptyResult ChatController::clear_conversation_impl(
         clearing_ = false;
         if (delete_result.ok()) {
             stats_by_project_.erase(project_id);
+            history_by_project_.erase(project_id);
             error_message_ = std::nullopt;
         } else {
             error_message_ = delete_result.error.has_value()
@@ -574,9 +963,11 @@ bool ChatController::send_message_async(
         return false;
     }
 
-    if (trim_whitespace(request.message).empty()) {
+    const std::string trimmed_message = trim_whitespace(request.message);
+    if (trimmed_message.empty()) {
         return false;
     }
+    request.message = trimmed_message;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -584,9 +975,18 @@ bool ChatController::send_message_async(
             return false;
         }
         streaming_ = true;
+        active_streaming_project_id_ = request.project_id;
         cancel_flag_.store(false, std::memory_order_release);
         active_tool_phrase_ = std::nullopt;
         error_message_ = std::nullopt;
+        if (!request.project_id.empty()) {
+            auto& cache = history_by_project_[request.project_id];
+            cache.history.push_back(HistoryMessage{
+                .role = Role::User,
+                .content = trimmed_message,
+            });
+            cache.hydrated = true;
+        }
         inflight_operations_.fetch_add(1, std::memory_order_acq_rel);
     }
     bump_revision();

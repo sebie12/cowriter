@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -14,7 +15,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "core/prefs.hpp"
@@ -68,17 +68,24 @@ std::string format_hex_color(RgbHex color_value) {
     return std::string(hex_buffer);
 }
 
+bool has_non_whitespace(std::string_view text) {
+    for (unsigned char character : text) {
+        if (std::isspace(character) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string trim_whitespace(std::string_view text) {
     std::size_t start_offset = 0;
     while (start_offset < text.size() &&
-           (text[start_offset] == ' ' || text[start_offset] == '\t' ||
-            text[start_offset] == '\n' || text[start_offset] == '\r')) {
+           std::isspace(static_cast<unsigned char>(text[start_offset])) != 0) {
         ++start_offset;
     }
     std::size_t end_offset = text.size();
     while (end_offset > start_offset &&
-           (text[end_offset - 1] == ' ' || text[end_offset - 1] == '\t' ||
-            text[end_offset - 1] == '\n' || text[end_offset - 1] == '\r')) {
+           std::isspace(static_cast<unsigned char>(text[end_offset - 1])) != 0) {
         --end_offset;
     }
     return std::string(text.substr(start_offset, end_offset - start_offset));
@@ -159,31 +166,6 @@ void arm_chat_poll(
     if (timer_id == 0) {
         ui.state().set_bool(kChatLayoutConfig.poll_armed_state_key, false);
     }
-}
-
-std::vector<conversation::GroupedReply> build_grouped_replies(
-    const std::vector<ConversationItem>& conversation_items) {
-    auto grouped_replies = conversation::group_conversation(conversation_items);
-    if (!grouped_replies.empty() || conversation_items.empty()) {
-        return grouped_replies;
-    }
-    std::vector<ToolCall> pending_tool_calls;
-    for (const auto& conversation_item : conversation_items) {
-        if (std::holds_alternative<ToolCall>(conversation_item)) {
-            pending_tool_calls.push_back(std::get<ToolCall>(conversation_item));
-        } else {
-            const auto& message = std::get<Message>(conversation_item);
-            conversation::GroupedReply grouped_reply;
-            grouped_reply.message = message;
-            if (message.role == Role::Assistant && !pending_tool_calls.empty()) {
-                grouped_reply.sources = conversation::extract_source_cards(pending_tool_calls);
-                grouped_reply.tool_calls = std::move(pending_tool_calls);
-                pending_tool_calls.clear();
-            }
-            grouped_replies.push_back(std::move(grouped_reply));
-        }
-    }
-    return grouped_replies;
 }
 
 bamboo::Element build_compact_button(
@@ -273,7 +255,13 @@ ChatView::ViewModel ChatView::build_view_model() const {
             view_model.project_id = selected_project->id;
             view_model.project_title =
                 selected_project->title.empty() ? "Untitled project" : selected_project->title;
-            view_model.conversation_items = selected_project->conversation_items;
+            if (chat_controller) {
+                view_model.grouped_replies =
+                    chat_controller->grouped_replies_snapshot(*selected_project);
+            } else {
+                view_model.grouped_replies =
+                    conversation::group_conversation(selected_project->conversation_items);
+            }
 
             const auto stats_entry = app_state_.stats_by_project.find(selected_project->id);
             if (stats_entry != app_state_.stats_by_project.end()) {
@@ -387,7 +375,7 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
         app_state_.selected_model_id = selected_choice.model_id;
         project_id = active_project->id;
 
-        chat_request = ChatController::build_chat_request(
+        chat_request = chat_controller->build_chat_request(
             *active_project,
             selected_choice.connection_id,
             selected_choice.provider_id,
@@ -396,7 +384,9 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
 
         Message user_message = ChatController::make_local_user_message(trimmed_message);
         active_project->updated_at = user_message.created_at;
-        active_project->conversation_items.push_back(std::move(user_message));
+        active_project->conversation_items.push_back(user_message);
+        chat_controller->record_local_user_reply(
+            project_id, user_message, active_project->conversation_items);
 
         app_state_.chat_draft.clear();
         app_state_.last_error = std::nullopt;
@@ -408,7 +398,7 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
     AppState& state_reference = app_state_;
     const bool dispatched = chat_controller->send_message_async(
         std::move(chat_request),
-        [&state_reference, project_id](const ChatStreamEvent& stream_event) {
+        [&state_reference, chat_controller, project_id](const ChatStreamEvent& stream_event) {
             std::lock_guard<std::mutex> lock(state_reference.mu);
             for (auto& candidate_project : state_reference.projects) {
                 if (candidate_project.id == project_id) {
@@ -418,11 +408,13 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
                         stream_event,
                         &state_reference.active_tool_phrase,
                         &state_reference.last_error);
+                    chat_controller->sync_conversation_signature(
+                        project_id, candidate_project.conversation_items);
                     break;
                 }
             }
         },
-        [&state_reference, project_id](
+        [&state_reference, chat_controller, project_id](
             const EmptyResult& stream_result,
             bool cancelled,
             const std::optional<ConversationStats>& refreshed_stats) {
@@ -439,6 +431,8 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
                         ChatController::mark_streaming_messages(
                             candidate_project, MessageStatus::Complete);
                     }
+                    chat_controller->sync_conversation_signature(
+                        project_id, candidate_project.conversation_items);
                     break;
                 }
             }
@@ -468,7 +462,8 @@ void ChatView::dispatch_send_message(bamboo::Ui& ui) const {
 }
 
 void ChatView::dispatch_stop_streaming(bamboo::Ui& ui) const {
-    if (const auto chat_controller = app_state_.chat_controller) {
+    const auto chat_controller = app_state_.chat_controller;
+    if (chat_controller) {
         chat_controller->request_stop();
     }
     app_state_.cancel_chat_stream.store(true, std::memory_order_release);
@@ -476,6 +471,10 @@ void ChatView::dispatch_stop_streaming(bamboo::Ui& ui) const {
         std::lock_guard<std::mutex> lock(app_state_.mu);
         if (Project* active_project = app_state_.selected_project_mut_locked()) {
             ChatController::mark_streaming_messages(*active_project, MessageStatus::Stopped);
+            if (chat_controller) {
+                chat_controller->sync_conversation_signature(
+                    active_project->id, active_project->conversation_items);
+            }
         }
         app_state_.active_tool_phrase = std::nullopt;
     }
@@ -979,7 +978,7 @@ bamboo::Element ChatView::render_header_strip(
     header_controls.child(stats_toggle_button);
 
     const bool can_clear_chat = view_model.has_project && !view_model.chat_streaming &&
-                                !view_model.conversation_items.empty();
+                                !view_model.grouped_replies.empty();
     if (confirming_clear && can_clear_chat) {
         const std::string target_project_id = view_model.project_id;
         Element confirm_clear_button =
@@ -1097,7 +1096,7 @@ bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_
                 .text_wrap(TextWrap::Wrap)
                 .text_selectable(false));
         timeline_content.child(empty_state);
-    } else if (view_model.conversation_items.empty() && !view_model.chat_streaming) {
+    } else if (view_model.grouped_replies.empty() && !view_model.chat_streaming) {
         Element empty_state = div()
                                   .flex_col()
                                   .items_center()
@@ -1130,7 +1129,7 @@ bamboo::Element ChatView::render_timeline(bamboo::Ui& ui, const ViewModel& view_
         }
         timeline_content.child(empty_state);
     } else {
-        const auto grouped_replies = build_grouped_replies(view_model.conversation_items);
+        const auto& grouped_replies = view_model.grouped_replies;
         bool has_streaming_message = false;
 
         for (std::size_t reply_index = 0; reply_index < grouped_replies.size(); ++reply_index) {
@@ -1329,7 +1328,7 @@ bamboo::Element ChatView::render_composer_footer(
         action_row.child(stop_button);
     } else {
         const bool can_send = view_model.has_project &&
-                              !trim_whitespace(view_model.chat_draft).empty() &&
+                              has_non_whitespace(view_model.chat_draft) &&
                               !view_model.model_choices.empty();
         Element send_button = build_compact_button("Send", palette, true, false, false, !can_send);
         if (can_send) {

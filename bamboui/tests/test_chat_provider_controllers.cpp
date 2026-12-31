@@ -394,6 +394,154 @@ TEST_CASE("ChatController async streaming refreshes stats and completes cleanly"
     REQUIRE_FALSE(chat_controller.state_snapshot().streaming);
 }
 
+TEST_CASE("ChatController maintains incremental history and grouped-reply caches without re-parsing",
+          "[chat][controller][cache]") {
+    auto fake_api = std::make_shared<cowriter::testing::FakeApiClient>();
+    cowriter::ChatController chat_controller(fake_api);
+
+    cowriter::Project project;
+    project.id = "proj-cache";
+    project.title = "Quantum Essay";
+
+    cowriter::Message initial_user_message;
+    initial_user_message.id = "u1";
+    initial_user_message.role = cowriter::Role::User;
+    initial_user_message.content = "Outline the introduction.";
+    initial_user_message.created_at = "2026-12-31T09:00:00Z";
+    project.conversation_items.push_back(initial_user_message);
+
+    cowriter::Message blank_message;
+    blank_message.id = "blank-1";
+    blank_message.role = cowriter::Role::Assistant;
+    blank_message.content = "   \t\n  ";
+    blank_message.created_at = "2026-12-31T09:00:01Z";
+    project.conversation_items.push_back(blank_message);
+
+    cowriter::Message initial_assistant_message;
+    initial_assistant_message.id = "a1";
+    initial_assistant_message.role = cowriter::Role::Assistant;
+    initial_assistant_message.content = "Here is a three-point outline.";
+    initial_assistant_message.created_at = "2026-12-31T09:00:02Z";
+    project.conversation_items.push_back(initial_assistant_message);
+
+    // Cold hydration happens once and filters out blank historical messages.
+    const auto first_request = chat_controller.build_chat_request(
+        project, 1, "openai", "gpt-4.1", "  Expand point one.  ");
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 1);
+    REQUIRE(first_request.message == "Expand point one.");
+    REQUIRE(first_request.history.size() == 2);
+    REQUIRE(first_request.history[0].role == cowriter::Role::User);
+    REQUIRE(first_request.history[0].content == "Outline the introduction.");
+    REQUIRE(first_request.history[1].role == cowriter::Role::Assistant);
+    REQUIRE(first_request.history[1].content == "Here is a three-point outline.");
+
+    // Repeated reads and grouped-reply snapshots reuse the cache with zero re-hydration.
+    const auto repeated_grouped = chat_controller.grouped_replies_snapshot(project);
+    REQUIRE(repeated_grouped.size() == 3);
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 1);
+
+    // Record local user message and stream an assistant turn with a source tool call.
+    const auto local_user_message =
+        cowriter::ChatController::make_local_user_message(first_request.message);
+    project.conversation_items.push_back(local_user_message);
+    chat_controller.record_local_user_reply(
+        project.id, local_user_message, project.conversation_items);
+
+    cowriter::ConversationStats project_stats;
+    fake_api->on_stream_chat =
+        [](const cowriter::ChatRequest&,
+           const std::function<void(const cowriter::ChatStreamEvent&)>& emit_event,
+           const std::atomic<bool>*) {
+            cowriter::ToolCall source_call;
+            source_call.id = "src-1";
+            source_call.tool_name = "read_document";
+            source_call.status = cowriter::ToolCallStatus::Completed;
+            source_call.output = nlohmann::json{
+                {"content", "Tunneling probability decays exponentially."},
+                {"filename", "quantum.pdf"},
+                {"page", 4},
+                {"offset", 0},
+            };
+            emit_event(cowriter::ToolCallEvent{source_call});
+            emit_event(cowriter::AssistantStartEvent{"a2", "2026-12-31T09:05:00Z"});
+            emit_event(cowriter::AssistantDeltaEvent{"a2", "Point one covers "});
+            emit_event(cowriter::AssistantDeltaEvent{"a2", "barrier penetration."});
+            emit_event(cowriter::AssistantEndEvent{"a2", "2026-12-31T09:05:02Z"});
+            emit_event(cowriter::StreamDoneEvent{});
+            return cowriter::EmptyResult::success();
+        };
+
+    const auto stream_result = chat_controller.send_message(
+        first_request,
+        [&](const cowriter::ChatStreamEvent& stream_event) {
+            cowriter::ChatController::apply_stream_event(project, project_stats, stream_event);
+            chat_controller.sync_conversation_signature(project.id, project.conversation_items);
+        });
+    REQUIRE(stream_result.ok());
+
+    // Both history and grouped replies updated incrementally without re-hydrating.
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 1);
+    const auto second_request = chat_controller.build_chat_request(
+        project, 1, "openai", "gpt-4.1", "Summarize.");
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 1);
+    REQUIRE(second_request.history.size() == 4);
+    REQUIRE(second_request.history[2].role == cowriter::Role::User);
+    REQUIRE(second_request.history[2].content == "Expand point one.");
+    REQUIRE(second_request.history[3].role == cowriter::Role::Assistant);
+    REQUIRE(second_request.history[3].content == "Point one covers barrier penetration.");
+
+    const auto updated_grouped = chat_controller.grouped_replies_snapshot(project);
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 1);
+    REQUIRE(updated_grouped.size() == 5);
+    REQUIRE(updated_grouped.back().message.id == "a2");
+    REQUIRE(updated_grouped.back().message.content == "Point one covers barrier penetration.");
+    REQUIRE(updated_grouped.back().message.status == cowriter::MessageStatus::Complete);
+    REQUIRE(updated_grouped.back().sources.size() == 1);
+    REQUIRE(updated_grouped.back().sources.front().filename == "quantum.pdf");
+
+    // Blank/whitespace-only messages are skipped on explicit append and during streaming.
+    REQUIRE_FALSE(chat_controller.append_history_message("proj-cache", cowriter::Role::User, "  \n "));
+    REQUIRE(chat_controller.cached_history("proj-cache").size() == 4);
+
+    fake_api->on_stream_chat =
+        [](const cowriter::ChatRequest&,
+           const std::function<void(const cowriter::ChatStreamEvent&)>& emit_event,
+           const std::atomic<bool>*) {
+            emit_event(cowriter::AssistantStartEvent{"a3-blank", "2026-12-31T09:06:00Z"});
+            emit_event(cowriter::AssistantDeltaEvent{"a3-blank", "   \n\t "});
+            emit_event(cowriter::AssistantEndEvent{"a3-blank", "2026-12-31T09:06:01Z"});
+            emit_event(cowriter::StreamDoneEvent{});
+            return cowriter::EmptyResult::success();
+        };
+    REQUIRE(chat_controller.send_message(second_request).ok());
+    // User prompt "Summarize." appended; blank assistant reply skipped.
+    const auto history_after_blank_reply = chat_controller.cached_history("proj-cache");
+    REQUIRE(history_after_blank_reply.size() == 5);
+    REQUIRE(history_after_blank_reply.back().role == cowriter::Role::User);
+    REQUIRE(history_after_blank_reply.back().content == "Summarize.");
+
+    // External backend reload replaces items and triggers a single re-hydration.
+    cowriter::Message reloaded_message;
+    reloaded_message.id = "server-1";
+    reloaded_message.role = cowriter::Role::User;
+    reloaded_message.content = "Reloaded from backend.";
+    project.conversation_items = {reloaded_message};
+
+    const auto reloaded_request = chat_controller.build_chat_request(
+        project, 1, "openai", "gpt-4.1", "Next");
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 2);
+    REQUIRE(reloaded_request.history.size() == 1);
+    REQUIRE(reloaded_request.history.front().content == "Reloaded from backend.");
+
+    // Clearing the conversation invalidates the cached history.
+    fake_api->on_delete_conversation = [](const std::string&) {
+        return cowriter::EmptyResult::success();
+    };
+    REQUIRE(chat_controller.clear_conversation("proj-cache").ok());
+    REQUIRE(chat_controller.cached_history("proj-cache").empty());
+    REQUIRE(chat_controller.hydration_count("proj-cache") == 0);
+}
+
 // ── ProviderController tests ─────────────────────────────────────────────────
 
 TEST_CASE("ProviderController refreshes supported providers, connections, and models",
