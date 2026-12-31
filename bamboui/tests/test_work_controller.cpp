@@ -13,6 +13,8 @@
 #include "fake_api_client.hpp"
 
 using cowriter::ApiResult;
+using cowriter::DraftInlineFormat;
+using cowriter::DraftLineFormat;
 using cowriter::IssueType;
 using cowriter::Project;
 using cowriter::ProofreadIssue;
@@ -162,7 +164,7 @@ TEST_CASE("ProseMirror JSON to plain text extraction handles rich documents", "[
         const std::string extracted_text = WorkController::extract_plain_text(optional_document);
         REQUIRE(
             extracted_text ==
-            "Introduction\n\nFirst sentence\nSecond line.\n\nA notable quotation.\n\nBullet one\n\nBullet two\n\nOrdered item");
+            "# Introduction\n\nFirst sentence\nSecond line.\n\n> A notable quotation.\n\n- Bullet one\n- Bullet two\n\n1. Ordered item");
     }
 }
 
@@ -601,4 +603,150 @@ TEST_CASE("export_plain_text writes draft to project folder or explicit director
     REQUIRE(fs::exists(expected_project_file));
 
     fs::remove_all(temp_root, cleanup_error);
+}
+
+TEST_CASE("Inline formatting helpers wrap, unwrap, and insert placeholders cleanly",
+          "[work][formatting]") {
+    SECTION("Bold, italic, and strike wrap selected text") {
+        REQUIRE(WorkController::wrap_inline_format("hello world", 6, 11, DraftInlineFormat::Bold) ==
+                "hello **world**");
+        REQUIRE(WorkController::wrap_inline_format("hello world", 0, 5, DraftInlineFormat::Italic) ==
+                "*hello* world");
+        REQUIRE(WorkController::wrap_inline_format("hello world", 6, 11, DraftInlineFormat::Strike) ==
+                "hello ~~world~~");
+    }
+
+    SECTION("Re-applying inline format unwraps selection or surrounding markers") {
+        REQUIRE(WorkController::wrap_inline_format("hello **world**", 6, 15, DraftInlineFormat::Bold) ==
+                "hello world");
+        REQUIRE(WorkController::wrap_inline_format("hello **world**", 8, 13, DraftInlineFormat::Bold) ==
+                "hello world");
+        REQUIRE(WorkController::wrap_inline_format("hello *world*", 6, 13, DraftInlineFormat::Italic) ==
+                "hello world");
+        REQUIRE(WorkController::wrap_inline_format("hello ~~world~~", 8, 13, DraftInlineFormat::Strike) ==
+                "hello world");
+    }
+
+    SECTION("Italic does not strip bold markers") {
+        REQUIRE(WorkController::wrap_inline_format("hello **world**", 6, 15, DraftInlineFormat::Italic) ==
+                "hello ***world***");
+    }
+
+    SECTION("Empty selection inserts placeholder wrapped in markers") {
+        REQUIRE(WorkController::wrap_inline_format("", 0, 0, DraftInlineFormat::Bold) == "**bold**");
+        REQUIRE(WorkController::wrap_inline_format("See ", 4, 4, DraftInlineFormat::Italic) ==
+                "See *italic*");
+        REQUIRE(WorkController::wrap_inline_format("old", 3, 3, DraftInlineFormat::Strike) ==
+                "old~~strikethrough~~");
+    }
+}
+
+TEST_CASE("Line prefix formatting toggles headings, lists, and blockquotes",
+          "[work][formatting]") {
+    SECTION("Headings 1 through 3 toggle on, switch level, and toggle off") {
+        const std::string heading_one =
+            WorkController::toggle_line_prefix_in_text("Title", 0, 0, DraftLineFormat::Heading1);
+        REQUIRE(heading_one == "# Title");
+
+        const std::string heading_two =
+            WorkController::toggle_line_prefix_in_text(heading_one, 0, 0, DraftLineFormat::Heading2);
+        REQUIRE(heading_two == "## Title");
+
+        const std::string heading_three =
+            WorkController::toggle_line_prefix_in_text(heading_two, 0, 0, DraftLineFormat::Heading3);
+        REQUIRE(heading_three == "### Title");
+
+        const std::string unwrapped =
+            WorkController::toggle_line_prefix_in_text(heading_three, 0, 0, DraftLineFormat::Heading3);
+        REQUIRE(unwrapped == "Title");
+    }
+
+    SECTION("Bullet list, ordered list, and blockquote handle single and multi-line selections") {
+        const std::string bullet_single =
+            WorkController::toggle_line_prefix_in_text("First item", 5, 5, DraftLineFormat::BulletList);
+        REQUIRE(bullet_single == "- First item");
+        REQUIRE(WorkController::toggle_line_prefix_in_text(
+                    bullet_single, 5, 5, DraftLineFormat::BulletList) == "First item");
+
+        const std::string lines = "Alpha\nBeta\nGamma";
+        const std::string ordered =
+            WorkController::toggle_line_prefix_in_text(lines, 0, lines.size(), DraftLineFormat::OrderedList);
+        REQUIRE(ordered == "1. Alpha\n2. Beta\n3. Gamma");
+        REQUIRE(WorkController::toggle_line_prefix_in_text(
+                    ordered, 0, ordered.size(), DraftLineFormat::OrderedList) == lines);
+
+        const std::string quoted =
+            WorkController::toggle_line_prefix_in_text(ordered, 0, ordered.size(), DraftLineFormat::Blockquote);
+        REQUIRE(quoted == "> Alpha\n> Beta\n> Gamma");
+        REQUIRE(WorkController::toggle_line_prefix_in_text(
+                    quoted, 0, quoted.size(), DraftLineFormat::Blockquote) == lines);
+    }
+
+    SECTION("Empty draft receives target line prefix") {
+        REQUIRE(WorkController::toggle_line_prefix_in_text("", 0, 0, DraftLineFormat::BulletList) == "- ");
+        REQUIRE(WorkController::toggle_line_prefix_in_text("", 0, 0, DraftLineFormat::OrderedList) == "1. ");
+        REQUIRE(WorkController::toggle_line_prefix_in_text("", 0, 0, DraftLineFormat::Blockquote) == "> ");
+    }
+}
+
+TEST_CASE("WorkController formatting actions arm autosave, bump revision, and support undo/redo",
+          "[work][formatting][undo]") {
+    auto fake_api = std::make_shared<FakeApiClient>();
+    WorkController controller(fake_api);
+    const Project project = make_project("project-format");
+
+    controller.load_project_draft_if_needed(project);
+    controller.set_draft_text(project, "Opening line");
+    const std::uint64_t initial_revision = controller.snapshot(project).editor_revision;
+
+    REQUIRE(controller.toggle_line_prefix(project, DraftLineFormat::Heading1));
+    auto after_heading = controller.snapshot(project);
+    REQUIRE(after_heading.plain_text == "# Opening line");
+    REQUIRE(after_heading.dirty);
+    REQUIRE(after_heading.autosave_pending);
+    REQUIRE(after_heading.can_undo);
+    REQUIRE(after_heading.editor_revision == initial_revision + 1);
+
+    REQUIRE(controller.insert_or_wrap_format(project, DraftInlineFormat::Bold, 2, 9));
+    auto after_bold = controller.snapshot(project);
+    REQUIRE(after_bold.plain_text == "# **Opening** line");
+    REQUIRE(after_bold.editor_revision == initial_revision + 2);
+
+    // Toolbar invocation with no selection appends cleanly with a separating space
+    REQUIRE(controller.insert_or_wrap_format(project, DraftInlineFormat::Italic));
+    auto after_italic = controller.snapshot(project);
+    REQUIRE(after_italic.plain_text == "# **Opening** line *italic*");
+
+    REQUIRE(controller.undo(project.id));
+    REQUIRE(controller.snapshot(project).plain_text == "# **Opening** line");
+    REQUIRE(controller.undo(project.id));
+    REQUIRE(controller.snapshot(project).plain_text == "# Opening line");
+    REQUIRE(controller.undo(project.id));
+    REQUIRE(controller.snapshot(project).plain_text == "Opening line");
+
+    REQUIRE(controller.redo(project.id));
+    REQUIRE(controller.snapshot(project).plain_text == "# Opening line");
+}
+
+TEST_CASE("ProseMirror round-trips headings, lists, and blockquotes structurally",
+          "[work][prosemirror][formatting]") {
+    const std::string structured_text =
+        "# Title\n\n## Subtitle\n\n- Item one\n- Item two\n\n1. First\n2. Second\n\n> Quoted line\n\nPlain paragraph.";
+
+    const nlohmann::json built_document = WorkController::build_prosemirror_doc(structured_text);
+    REQUIRE(built_document["type"] == "doc");
+    REQUIRE(built_document["content"].size() == 6);
+    REQUIRE(built_document["content"][0]["type"] == "heading");
+    REQUIRE(built_document["content"][0]["attrs"]["level"] == 1);
+    REQUIRE(built_document["content"][1]["type"] == "heading");
+    REQUIRE(built_document["content"][1]["attrs"]["level"] == 2);
+    REQUIRE(built_document["content"][2]["type"] == "bulletList");
+    REQUIRE(built_document["content"][2]["content"].size() == 2);
+    REQUIRE(built_document["content"][3]["type"] == "orderedList");
+    REQUIRE(built_document["content"][3]["content"].size() == 2);
+    REQUIRE(built_document["content"][4]["type"] == "blockquote");
+    REQUIRE(built_document["content"][5]["type"] == "paragraph");
+
+    const std::optional<nlohmann::json> optional_document(std::in_place, built_document);
+    REQUIRE(WorkController::extract_plain_text(optional_document) == structured_text);
 }

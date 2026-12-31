@@ -78,6 +78,186 @@ void collect_inline_text(const nlohmann::json& node_json, std::string& block_tex
     }
 }
 
+struct InlineFormatSpec {
+    std::string_view marker;
+    std::string_view placeholder;
+};
+
+InlineFormatSpec inline_format_spec(DraftInlineFormat format) {
+    switch (format) {
+        case DraftInlineFormat::Bold:
+            return InlineFormatSpec{"**", "bold"};
+        case DraftInlineFormat::Italic:
+            return InlineFormatSpec{"*", "italic"};
+        case DraftInlineFormat::Strike:
+            return InlineFormatSpec{"~~", "strikethrough"};
+    }
+    return InlineFormatSpec{"**", "bold"};
+}
+
+std::string_view line_format_prefix(DraftLineFormat format) {
+    switch (format) {
+        case DraftLineFormat::Heading1:
+            return "# ";
+        case DraftLineFormat::Heading2:
+            return "## ";
+        case DraftLineFormat::Heading3:
+            return "### ";
+        case DraftLineFormat::BulletList:
+            return "- ";
+        case DraftLineFormat::OrderedList:
+            return "1. ";
+        case DraftLineFormat::Blockquote:
+            return "> ";
+    }
+    return "";
+}
+
+std::size_t count_leading_char(std::string_view text, char target_char) {
+    std::size_t count = 0;
+    while (count < text.size() && text[count] == target_char) {
+        ++count;
+    }
+    return count;
+}
+
+std::size_t count_trailing_char(std::string_view text, char target_char) {
+    std::size_t count = 0;
+    while (count < text.size() && text[text.size() - 1 - count] == target_char) {
+        ++count;
+    }
+    return count;
+}
+
+bool is_slice_wrapped_by_marker(std::string_view slice, std::string_view marker) {
+    if (slice.size() < marker.size() * 2) {
+        return false;
+    }
+    if (!slice.starts_with(marker) || !slice.ends_with(marker)) {
+        return false;
+    }
+    if (marker == "*") {
+        const std::size_t leading_stars = count_leading_char(slice, '*');
+        const std::size_t trailing_stars = count_trailing_char(slice, '*');
+        return (leading_stars % 2 == 1) && (trailing_stars % 2 == 1);
+    }
+    return true;
+}
+
+bool is_selection_surrounded_by_marker(
+    std::string_view text,
+    std::size_t start,
+    std::size_t end,
+    std::string_view marker) {
+    if (start < marker.size() || end + marker.size() > text.size()) {
+        return false;
+    }
+    const std::string_view before_slice = text.substr(start - marker.size(), marker.size());
+    const std::string_view after_slice = text.substr(end, marker.size());
+    if (before_slice != marker || after_slice != marker) {
+        return false;
+    }
+    if (marker == "*") {
+        const std::size_t leading_stars = count_trailing_char(text.substr(0, start), '*');
+        const std::size_t trailing_stars = count_leading_char(text.substr(end), '*');
+        return (leading_stars % 2 == 1) && (trailing_stars % 2 == 1);
+    }
+    return true;
+}
+
+std::optional<std::size_t> match_heading_prefix_length(std::string_view line, int* level_out = nullptr) {
+    std::size_t hash_count = 0;
+    while (hash_count < line.size() && line[hash_count] == '#' && hash_count < 6) {
+        ++hash_count;
+    }
+    if (hash_count >= 1 && hash_count < line.size() && line[hash_count] == ' ') {
+        if (level_out != nullptr) {
+            *level_out = static_cast<int>(hash_count);
+        }
+        return hash_count + 1;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> match_bullet_prefix_length(std::string_view line) {
+    if (line.size() >= 2 && (line[0] == '-' || line[0] == '*') && line[1] == ' ') {
+        return 2;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> match_ordered_list_prefix_length(std::string_view line) {
+    std::size_t digit_count = 0;
+    while (digit_count < line.size() &&
+           std::isdigit(static_cast<unsigned char>(line[digit_count])) != 0) {
+        ++digit_count;
+    }
+    if (digit_count >= 1 && digit_count + 1 < line.size() && line[digit_count] == '.' &&
+        line[digit_count + 1] == ' ') {
+        return digit_count + 2;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> match_blockquote_prefix_length(std::string_view line) {
+    if (line.size() >= 2 && line[0] == '>' && line[1] == ' ') {
+        return 2;
+    }
+    if (line == ">") {
+        return 1;
+    }
+    return std::nullopt;
+}
+
+std::size_t matching_line_prefix_length(std::string_view line, DraftLineFormat format) {
+    switch (format) {
+        case DraftLineFormat::Heading1:
+            return line.starts_with("# ") ? 2 : 0;
+        case DraftLineFormat::Heading2:
+            return line.starts_with("## ") ? 3 : 0;
+        case DraftLineFormat::Heading3:
+            return line.starts_with("### ") ? 4 : 0;
+        case DraftLineFormat::BulletList:
+            return match_bullet_prefix_length(line).value_or(0);
+        case DraftLineFormat::OrderedList:
+            return match_ordered_list_prefix_length(line).value_or(0);
+        case DraftLineFormat::Blockquote:
+            return match_blockquote_prefix_length(line).value_or(0);
+    }
+    return 0;
+}
+
+std::string_view strip_any_known_line_prefix(std::string_view line) {
+    if (const auto heading_length = match_heading_prefix_length(line)) {
+        return line.substr(*heading_length);
+    }
+    if (const auto bullet_length = match_bullet_prefix_length(line)) {
+        return line.substr(*bullet_length);
+    }
+    if (const auto ordered_length = match_ordered_list_prefix_length(line)) {
+        return line.substr(*ordered_length);
+    }
+    if (const auto quote_length = match_blockquote_prefix_length(line)) {
+        return line.substr(*quote_length);
+    }
+    return line;
+}
+
+std::vector<std::string_view> split_lines_view(std::string_view text) {
+    std::vector<std::string_view> lines;
+    std::size_t line_start = 0;
+    while (line_start <= text.size()) {
+        const std::size_t newline_offset = text.find('\n', line_start);
+        if (newline_offset == std::string_view::npos) {
+            lines.push_back(text.substr(line_start));
+            break;
+        }
+        lines.push_back(text.substr(line_start, newline_offset - line_start));
+        line_start = newline_offset + 1;
+    }
+    return lines;
+}
+
 void collect_prosemirror_blocks(
     const nlohmann::json& node_json,
     std::vector<std::string>& extracted_blocks) {
@@ -91,7 +271,89 @@ void collect_prosemirror_blocks(
             ? type_entry->get<std::string>()
             : std::string{};
 
-    if (node_type == "paragraph" || node_type == "heading" || node_type == "codeBlock") {
+    if (node_type == "heading") {
+        int heading_level = 1;
+        const auto attrs_entry = node_json.find("attrs");
+        if (attrs_entry != node_json.end() && attrs_entry->is_object()) {
+            const auto level_entry = attrs_entry->find("level");
+            if (level_entry != attrs_entry->end() && level_entry->is_number_integer()) {
+                heading_level = std::clamp(level_entry->get<int>(), 1, 6);
+            }
+        }
+        std::string block_text(static_cast<std::size_t>(heading_level), '#');
+        block_text.push_back(' ');
+        const auto content_entry = node_json.find("content");
+        if (content_entry != node_json.end() && content_entry->is_array()) {
+            for (const auto& inline_node : *content_entry) {
+                collect_inline_text(inline_node, block_text);
+            }
+        }
+        extracted_blocks.push_back(std::move(block_text));
+        return;
+    }
+
+    if (node_type == "blockquote") {
+        std::vector<std::string> inner_blocks;
+        const auto content_entry = node_json.find("content");
+        if (content_entry != node_json.end() && content_entry->is_array()) {
+            for (const auto& child_node : *content_entry) {
+                collect_prosemirror_blocks(child_node, inner_blocks);
+            }
+        }
+        if (!inner_blocks.empty()) {
+            std::string quoted_block;
+            for (std::size_t block_index = 0; block_index < inner_blocks.size(); ++block_index) {
+                if (block_index > 0) {
+                    quoted_block += "\n> \n";
+                }
+                const auto lines = split_lines_view(inner_blocks[block_index]);
+                for (std::size_t line_index = 0; line_index < lines.size(); ++line_index) {
+                    if (line_index > 0) {
+                        quoted_block.push_back('\n');
+                    }
+                    quoted_block += "> ";
+                    quoted_block += lines[line_index];
+                }
+            }
+            extracted_blocks.push_back(std::move(quoted_block));
+        }
+        return;
+    }
+
+    if (node_type == "bulletList" || node_type == "orderedList") {
+        const bool is_ordered = (node_type == "orderedList");
+        std::string list_block;
+        std::size_t item_number = 1;
+        const auto content_entry = node_json.find("content");
+        if (content_entry != node_json.end() && content_entry->is_array()) {
+            for (const auto& list_item_node : *content_entry) {
+                std::vector<std::string> item_blocks;
+                collect_prosemirror_blocks(list_item_node, item_blocks);
+                if (item_blocks.empty()) {
+                    continue;
+                }
+                if (!list_block.empty()) {
+                    list_block.push_back('\n');
+                }
+                const std::string item_prefix =
+                    is_ordered ? (std::to_string(item_number) + ". ") : std::string("- ");
+                list_block += item_prefix;
+                for (std::size_t sub_index = 0; sub_index < item_blocks.size(); ++sub_index) {
+                    if (sub_index > 0) {
+                        list_block.push_back('\n');
+                    }
+                    list_block += item_blocks[sub_index];
+                }
+                ++item_number;
+            }
+        }
+        if (!list_block.empty()) {
+            extracted_blocks.push_back(std::move(list_block));
+        }
+        return;
+    }
+
+    if (node_type == "paragraph" || node_type == "codeBlock") {
         std::string block_text;
         const auto content_entry = node_json.find("content");
         if (content_entry != node_json.end() && content_entry->is_array()) {
@@ -115,7 +377,7 @@ void collect_prosemirror_blocks(
         return;
     }
 
-    // Container nodes: doc, blockquote, bulletList, orderedList, listItem, or unknown wrappers.
+    // Container nodes: doc, listItem, or unknown wrappers.
     const auto content_entry = node_json.find("content");
     if (content_entry != node_json.end() && content_entry->is_array()) {
         for (const auto& child_node : *content_entry) {
@@ -296,23 +558,18 @@ void reconcile_issues_after_edit(
     }
 }
 
-nlohmann::json build_paragraph_node(std::string_view paragraph_text) {
-    nlohmann::json paragraph_node = {{"type", "paragraph"}};
-    if (paragraph_text.empty()) {
-        return paragraph_node;
-    }
-
+nlohmann::json build_inline_content_array(std::string_view block_text) {
     nlohmann::json inline_nodes = nlohmann::json::array();
     std::size_t segment_start = 0;
-    while (segment_start <= paragraph_text.size()) {
-        const std::size_t newline_offset = paragraph_text.find('\n', segment_start);
+    while (segment_start <= block_text.size()) {
+        const std::size_t newline_offset = block_text.find('\n', segment_start);
         const bool has_newline = (newline_offset != std::string_view::npos);
-        const std::size_t segment_end = has_newline ? newline_offset : paragraph_text.size();
+        const std::size_t segment_end = has_newline ? newline_offset : block_text.size();
 
         if (segment_end > segment_start) {
             inline_nodes.push_back({
                 {"type", "text"},
-                {"text", std::string(paragraph_text.substr(segment_start, segment_end - segment_start))},
+                {"text", std::string(block_text.substr(segment_start, segment_end - segment_start))},
             });
         }
         if (has_newline) {
@@ -322,11 +579,109 @@ nlohmann::json build_paragraph_node(std::string_view paragraph_text) {
             break;
         }
     }
+    return inline_nodes;
+}
 
+nlohmann::json build_paragraph_node(std::string_view paragraph_text) {
+    nlohmann::json paragraph_node = {{"type", "paragraph"}};
+    if (paragraph_text.empty()) {
+        return paragraph_node;
+    }
+
+    nlohmann::json inline_nodes = build_inline_content_array(paragraph_text);
     if (!inline_nodes.empty()) {
         paragraph_node["content"] = std::move(inline_nodes);
     }
     return paragraph_node;
+}
+
+nlohmann::json build_block_node(std::string_view block_text) {
+    if (block_text.empty()) {
+        return nlohmann::json{{"type", "paragraph"}};
+    }
+
+    const auto lines = split_lines_view(block_text);
+
+    // Single-line heading (# / ## / ### ...)
+    if (lines.size() == 1) {
+        int heading_level = 0;
+        if (const auto prefix_length = match_heading_prefix_length(lines[0], &heading_level)) {
+            nlohmann::json heading_node = {
+                {"type", "heading"},
+                {"attrs", {{"level", std::clamp(heading_level, 1, 6)}}},
+            };
+            const std::string_view heading_body = lines[0].substr(*prefix_length);
+            if (!heading_body.empty()) {
+                heading_node["content"] = build_inline_content_array(heading_body);
+            }
+            return heading_node;
+        }
+    }
+
+    // Blockquote: every non-empty line starts with "> " or ">"
+    bool all_lines_quoted = !lines.empty();
+    for (std::string_view line : lines) {
+        if (!match_blockquote_prefix_length(line).has_value()) {
+            all_lines_quoted = false;
+            break;
+        }
+    }
+    if (all_lines_quoted) {
+        std::string quoted_text;
+        for (std::size_t line_index = 0; line_index < lines.size(); ++line_index) {
+            if (line_index > 0) {
+                quoted_text.push_back('\n');
+            }
+            const std::size_t prefix_length = match_blockquote_prefix_length(lines[line_index]).value_or(0);
+            quoted_text += lines[line_index].substr(prefix_length);
+        }
+        return nlohmann::json{
+            {"type", "blockquote"},
+            {"content", nlohmann::json::array({build_paragraph_node(quoted_text)})},
+        };
+    }
+
+    // Bullet list: every non-empty line starts with "- " or "* "
+    bool all_lines_bullet = !lines.empty();
+    for (std::string_view line : lines) {
+        if (!match_bullet_prefix_length(line).has_value()) {
+            all_lines_bullet = false;
+            break;
+        }
+    }
+    if (all_lines_bullet) {
+        nlohmann::json list_items = nlohmann::json::array();
+        for (std::string_view line : lines) {
+            const std::size_t prefix_length = match_bullet_prefix_length(line).value_or(0);
+            list_items.push_back({
+                {"type", "listItem"},
+                {"content", nlohmann::json::array({build_paragraph_node(line.substr(prefix_length))})},
+            });
+        }
+        return nlohmann::json{{"type", "bulletList"}, {"content", std::move(list_items)}};
+    }
+
+    // Ordered list: every non-empty line starts with "<digits>. "
+    bool all_lines_ordered = !lines.empty();
+    for (std::string_view line : lines) {
+        if (!match_ordered_list_prefix_length(line).has_value()) {
+            all_lines_ordered = false;
+            break;
+        }
+    }
+    if (all_lines_ordered) {
+        nlohmann::json list_items = nlohmann::json::array();
+        for (std::string_view line : lines) {
+            const std::size_t prefix_length = match_ordered_list_prefix_length(line).value_or(0);
+            list_items.push_back({
+                {"type", "listItem"},
+                {"content", nlohmann::json::array({build_paragraph_node(line.substr(prefix_length))})},
+            });
+        }
+        return nlohmann::json{{"type", "orderedList"}, {"content", std::move(list_items)}};
+    }
+
+    return build_paragraph_node(block_text);
 }
 
 }  // namespace
@@ -383,9 +738,9 @@ nlohmann::json WorkController::build_prosemirror_doc(const std::string& plain_te
         const std::size_t separator_offset = remaining_view.find(separator, block_start);
         const bool found_separator = (separator_offset != std::string_view::npos);
         const std::size_t block_end = found_separator ? separator_offset : remaining_view.size();
-        const std::string_view paragraph_text =
+        const std::string_view block_text =
             remaining_view.substr(block_start, block_end - block_start);
-        content_nodes.push_back(build_paragraph_node(paragraph_text));
+        content_nodes.push_back(build_block_node(block_text));
 
         if (!found_separator) {
             break;
@@ -438,6 +793,130 @@ std::string WorkController::build_export_filename(const Project& project) {
 std::int64_t WorkController::current_monotonic_ms() {
     const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
     return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+}
+
+std::string WorkController::wrap_inline_format(
+    const std::string& draft_text,
+    std::size_t selection_start,
+    std::size_t selection_end,
+    DraftInlineFormat format) {
+    const InlineFormatSpec format_spec = inline_format_spec(format);
+    const std::size_t clamped_start = std::min(selection_start, draft_text.size());
+    const std::size_t clamped_end = std::min(selection_end, draft_text.size());
+    const std::size_t range_start = std::min(clamped_start, clamped_end);
+    const std::size_t range_end = std::max(clamped_start, clamped_end);
+
+    if (range_start == range_end) {
+        std::string updated_text = draft_text;
+        std::string inserted;
+        inserted.reserve(format_spec.marker.size() * 2 + format_spec.placeholder.size());
+        inserted += format_spec.marker;
+        inserted += format_spec.placeholder;
+        inserted += format_spec.marker;
+        updated_text.insert(range_start, inserted);
+        return updated_text;
+    }
+
+    const std::string_view selected_slice(draft_text.data() + range_start, range_end - range_start);
+    if (is_slice_wrapped_by_marker(selected_slice, format_spec.marker)) {
+        std::string updated_text = draft_text;
+        const std::string_view inner_slice =
+            selected_slice.substr(format_spec.marker.size(), selected_slice.size() - format_spec.marker.size() * 2);
+        updated_text.replace(range_start, range_end - range_start, inner_slice);
+        return updated_text;
+    }
+
+    if (is_selection_surrounded_by_marker(draft_text, range_start, range_end, format_spec.marker)) {
+        std::string updated_text = draft_text;
+        updated_text.erase(range_end, format_spec.marker.size());
+        updated_text.erase(range_start - format_spec.marker.size(), format_spec.marker.size());
+        return updated_text;
+    }
+
+    std::string updated_text = draft_text;
+    std::string wrapped;
+    wrapped.reserve(format_spec.marker.size() * 2 + selected_slice.size());
+    wrapped += format_spec.marker;
+    wrapped += selected_slice;
+    wrapped += format_spec.marker;
+    updated_text.replace(range_start, range_end - range_start, wrapped);
+    return updated_text;
+}
+
+std::string WorkController::toggle_line_prefix_in_text(
+    const std::string& draft_text,
+    std::size_t selection_start,
+    std::size_t selection_end,
+    DraftLineFormat format) {
+    const std::size_t clamped_start = std::min(selection_start, draft_text.size());
+    const std::size_t clamped_end = std::min(selection_end, draft_text.size());
+    const std::size_t range_start = std::min(clamped_start, clamped_end);
+    std::size_t range_end = std::max(clamped_start, clamped_end);
+
+    if (draft_text.empty()) {
+        return std::string(line_format_prefix(format));
+    }
+
+    if (range_end > range_start && draft_text[range_end - 1] == '\n') {
+        --range_end;
+    }
+
+    const std::size_t preceding_newline = draft_text.rfind('\n', range_start == 0 ? 0 : range_start - 1);
+    const std::size_t block_start =
+        (range_start == 0 || preceding_newline == std::string::npos) ? 0 : preceding_newline + 1;
+    const std::size_t following_newline = draft_text.find('\n', range_end);
+    const std::size_t block_end =
+        (following_newline == std::string::npos) ? draft_text.size() : following_newline;
+
+    const std::string_view block_slice(draft_text.data() + block_start, block_end - block_start);
+    const std::vector<std::string_view> lines = split_lines_view(block_slice);
+
+    bool has_non_empty_line = false;
+    bool all_lines_have_prefix = true;
+    for (std::string_view line : lines) {
+        if (lines.size() > 1 && line.empty()) {
+            continue;
+        }
+        has_non_empty_line = true;
+        if (matching_line_prefix_length(line, format) == 0) {
+            all_lines_have_prefix = false;
+            break;
+        }
+    }
+
+    const bool should_remove = has_non_empty_line && all_lines_have_prefix;
+    const std::string_view target_prefix = line_format_prefix(format);
+    std::string replacement_block;
+    replacement_block.reserve(block_slice.size() + lines.size() * 4);
+
+    std::size_t ordered_number = 1;
+    for (std::size_t line_index = 0; line_index < lines.size(); ++line_index) {
+        if (line_index > 0) {
+            replacement_block.push_back('\n');
+        }
+        const std::string_view line = lines[line_index];
+        if (lines.size() > 1 && line.empty()) {
+            continue;
+        }
+        if (should_remove) {
+            const std::size_t prefix_length = matching_line_prefix_length(line, format);
+            replacement_block += line.substr(prefix_length);
+        } else {
+            const std::string_view stripped_line = strip_any_known_line_prefix(line);
+            if (format == DraftLineFormat::OrderedList) {
+                replacement_block += std::to_string(ordered_number);
+                replacement_block += ". ";
+                ++ordered_number;
+            } else {
+                replacement_block += target_prefix;
+            }
+            replacement_block += stripped_line;
+        }
+    }
+
+    std::string updated_text = draft_text;
+    updated_text.replace(block_start, block_end - block_start, replacement_block);
+    return updated_text;
 }
 
 WorkController::ProjectDraftState& WorkController::ensure_initialized_locked(
@@ -543,6 +1022,97 @@ void WorkController::set_draft_text_at(
             draft_state.text,
             diff_span);
     }
+}
+
+bool WorkController::insert_or_wrap_format(
+    const Project& project,
+    DraftInlineFormat format,
+    std::optional<std::size_t> selection_start,
+    std::optional<std::size_t> selection_end) {
+    if (project.id.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    ProjectDraftState& draft_state = ensure_initialized_locked(project);
+    const std::string previous_text = draft_state.text;
+
+    std::string updated_text;
+    if (selection_start.has_value() && selection_end.has_value()) {
+        updated_text = wrap_inline_format(previous_text, *selection_start, *selection_end, format);
+    } else {
+        std::string insertion_base = previous_text;
+        if (!insertion_base.empty() && !TextUtils::is_ascii_whitespace(insertion_base.back())) {
+            insertion_base.push_back(' ');
+        }
+        updated_text = wrap_inline_format(
+            insertion_base, insertion_base.size(), insertion_base.size(), format);
+    }
+
+    if (updated_text == previous_text) {
+        return false;
+    }
+
+    const TextDiffSpan diff_span = compute_text_diff(previous_text, updated_text);
+    push_undo_snapshot(draft_state.undo_stack, previous_text);
+    draft_state.redo_stack.clear();
+    draft_state.text = std::move(updated_text);
+    draft_state.dirty = true;
+    draft_state.autosave_pending = true;
+    draft_state.last_edit_ms = current_monotonic_ms();
+    ++draft_state.editor_revision;
+    status_message_ = std::nullopt;
+
+    if (!draft_state.issues.empty()) {
+        reconcile_issues_after_edit(
+            draft_state.issues,
+            draft_state.selected_issue_id,
+            previous_text,
+            draft_state.text,
+            diff_span);
+    }
+    return true;
+}
+
+bool WorkController::toggle_line_prefix(
+    const Project& project,
+    DraftLineFormat format,
+    std::optional<std::size_t> selection_start,
+    std::optional<std::size_t> selection_end) {
+    if (project.id.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    ProjectDraftState& draft_state = ensure_initialized_locked(project);
+    const std::string previous_text = draft_state.text;
+
+    const std::size_t start_offset = selection_start.value_or(previous_text.size());
+    const std::size_t end_offset = selection_end.value_or(start_offset);
+    std::string updated_text =
+        toggle_line_prefix_in_text(previous_text, start_offset, end_offset, format);
+
+    if (updated_text == previous_text) {
+        return false;
+    }
+
+    const TextDiffSpan diff_span = compute_text_diff(previous_text, updated_text);
+    push_undo_snapshot(draft_state.undo_stack, previous_text);
+    draft_state.redo_stack.clear();
+    draft_state.text = std::move(updated_text);
+    draft_state.dirty = true;
+    draft_state.autosave_pending = true;
+    draft_state.last_edit_ms = current_monotonic_ms();
+    ++draft_state.editor_revision;
+    status_message_ = std::nullopt;
+
+    if (!draft_state.issues.empty()) {
+        reconcile_issues_after_edit(
+            draft_state.issues,
+            draft_state.selected_issue_id,
+            previous_text,
+            draft_state.text,
+            diff_span);
+    }
+    return true;
 }
 
 bool WorkController::undo(const std::string& project_id) {

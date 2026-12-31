@@ -18,6 +18,21 @@
 
 namespace cowriter {
 
+enum class DraftInlineFormat {
+    Bold,
+    Italic,
+    Strike,
+};
+
+enum class DraftLineFormat {
+    Heading1,
+    Heading2,
+    Heading3,
+    BulletList,
+    OrderedList,
+    Blockquote,
+};
+
 struct WorkDraftConfig {
     const char* block_separator = "\n\n";
     std::size_t max_undo_history = 100;
@@ -73,11 +88,33 @@ public:
     static std::string build_export_filename(const Project& project);
     static std::int64_t current_monotonic_ms();
 
+    // Rich formatting pure helpers (unit-tested)
+    static std::string wrap_inline_format(
+        const std::string& draft_text,
+        std::size_t selection_start,
+        std::size_t selection_end,
+        DraftInlineFormat format);
+    static std::string toggle_line_prefix_in_text(
+        const std::string& draft_text,
+        std::size_t selection_start,
+        std::size_t selection_end,
+        DraftLineFormat format);
+
     WorkDraftSnapshot snapshot(const Project& project) const;
 
     void load_project_draft_if_needed(const Project& project);
     void set_draft_text(const Project& project, std::string new_text);
     void set_draft_text_at(const Project& project, std::string new_text, std::int64_t now_ms);
+    bool insert_or_wrap_format(
+        const Project& project,
+        DraftInlineFormat format,
+        std::optional<std::size_t> selection_start = std::nullopt,
+        std::optional<std::size_t> selection_end = std::nullopt);
+    bool toggle_line_prefix(
+        const Project& project,
+        DraftLineFormat format,
+        std::optional<std::size_t> selection_start = std::nullopt,
+        std::optional<std::size_t> selection_end = std::nullopt);
     bool undo(const std::string& project_id);
     bool redo(const std::string& project_id);
     void select_issue(const std::string& project_id, std::optional<std::string> issue_id);

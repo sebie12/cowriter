@@ -1245,6 +1245,57 @@ bamboo::Element build_editor_pane(
         ui_label(word_count_label, 11.0f, to_bamboo_color(palette.text_3), FontWeight::Regular));
 
     left_controls.child(build_save_status_badge(work_snapshot, palette));
+
+    // Subtle proofreading issue count / jump pill in the Draft editor header.
+    if (!work_snapshot.issues.empty()) {
+        const std::size_t issue_count = work_snapshot.issues.size();
+        std::size_t active_issue_index = 0;
+        bool has_selected_issue = false;
+        if (work_snapshot.selected_issue_id.has_value()) {
+            for (std::size_t index = 0; index < issue_count; ++index) {
+                if (work_snapshot.issues[index].id == *work_snapshot.selected_issue_id) {
+                    active_issue_index = index;
+                    has_selected_issue = true;
+                    break;
+                }
+            }
+        }
+        const std::string next_issue_id =
+            work_snapshot.issues[has_selected_issue ? ((active_issue_index + 1) % issue_count) : 0].id;
+        const std::string summary_label =
+            has_selected_issue
+                ? ("Issue " + std::to_string(active_issue_index + 1) + "/" + std::to_string(issue_count))
+                : (std::to_string(issue_count) + (issue_count == 1 ? " issue" : " issues"));
+
+        const IssuePalette summary_colors = issue_palette_for(
+            palette,
+            work_snapshot.issues[has_selected_issue ? active_issue_index : 0].kind);
+        Element issue_jump_pill = div()
+                                      .flex()
+                                      .items_center()
+                                      .gap(6.0f)
+                                      .h(px(22.0f))
+                                      .px(8.0f)
+                                      .rounded_full()
+                                      .bg(to_bamboo_color(summary_colors.background))
+                                      .border(1.0f, to_bamboo_color(with_alpha(summary_colors.ink, 55)))
+                                      .cursor(Cursor::Hand)
+                                      .shrink(0.0f);
+        Style pill_hover_style = issue_jump_pill.style();
+        pill_hover_style.border_color = to_bamboo_color(summary_colors.ink);
+        issue_jump_pill.hover_style(pill_hover_style);
+        issue_jump_pill.child(
+            div().size(px(6.0f), px(6.0f)).rounded_full().bg(to_bamboo_color(summary_colors.ink)));
+        issue_jump_pill.child(
+            ui_label(summary_label, 11.0f, to_bamboo_color(palette.text), FontWeight::Medium));
+        issue_jump_pill.on_click(
+            [work_controller, project_id = active_project.id, next_issue_id, &ui]() {
+                work_controller->select_issue(project_id, next_issue_id);
+                ui.request_repaint();
+            });
+        left_controls.child(issue_jump_pill);
+    }
+
     toolbar.child(left_controls);
 
     // Right cluster: selected model hint + Save Draft
@@ -1300,6 +1351,255 @@ bamboo::Element build_editor_pane(
     editor_card.child(toolbar);
     editor_card.child(
         div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+
+    // ── Compact formatting toolbar strip (matches desktop/src/views/work/mod.rs) ──
+    const bool format_disabled = work_snapshot.reviewing;
+    auto build_format_button = [&](const std::string& label,
+                                   FontWeight weight,
+                                   bool italic_style,
+                                   bool strikethrough_style = false) -> Element {
+        Element format_button = div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .min_w(px(28.0f))
+                                    .h(px(24.0f))
+                                    .px(7.0f)
+                                    .rounded(metrics::kRadiusSm)
+                                    .shrink(0.0f);
+        if (!format_disabled) {
+            format_button.cursor(Cursor::Hand);
+            Style hover_style = format_button.style();
+            hover_style.bg = to_bamboo_color(palette.hover);
+            format_button.hover_style(hover_style);
+        }
+        const Color label_color = to_bamboo_color(format_disabled ? palette.text_3 : palette.text_2);
+        if (italic_style || strikethrough_style) {
+            TextRun styled_run;
+            styled_run.text = label;
+            styled_run.weight = weight;
+            styled_run.italic = italic_style;
+            styled_run.strikethrough = strikethrough_style;
+            styled_run.color = label_color;
+            format_button.child(
+                text(label).text_size(12.0f).text_color(label_color).text_runs({styled_run}));
+        } else {
+            format_button.child(ui_label(label, 12.0f, label_color, weight));
+        }
+        return format_button;
+    };
+
+    auto build_format_divider = [&]() -> Element {
+        return div()
+            .w(px(1.0f))
+            .h(px(16.0f))
+            .mx(3.0f)
+            .bg(to_bamboo_color(palette.border_soft))
+            .shrink(0.0f);
+    };
+
+    Element format_strip = div()
+                               .flex()
+                               .items_center()
+                               .wrap()
+                               .gap(2.0f)
+                               .full_width()
+                               .px(kWorkLayoutConfig.toolbar_padding_x)
+                               .py(5.0f)
+                               .bg(to_bamboo_color(palette.bg))
+                               .shrink(0.0f);
+
+    Element bold_button = build_format_button("B", FontWeight::Bold, false);
+    if (!format_disabled) {
+        bold_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->insert_or_wrap_format(active_project, DraftInlineFormat::Bold)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(bold_button);
+
+    Element italic_button = build_format_button("I", FontWeight::Medium, true);
+    if (!format_disabled) {
+        italic_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->insert_or_wrap_format(active_project, DraftInlineFormat::Italic)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(italic_button);
+
+    Element strike_button = build_format_button("S", FontWeight::Medium, false, true);
+    if (!format_disabled) {
+        strike_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->insert_or_wrap_format(active_project, DraftInlineFormat::Strike)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(strike_button);
+
+    format_strip.child(build_format_divider());
+
+    Element heading1_button = build_format_button("H1", FontWeight::SemiBold, false);
+    if (!format_disabled) {
+        heading1_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->toggle_line_prefix(active_project, DraftLineFormat::Heading1)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(heading1_button);
+
+    Element heading2_button = build_format_button("H2", FontWeight::SemiBold, false);
+    if (!format_disabled) {
+        heading2_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->toggle_line_prefix(active_project, DraftLineFormat::Heading2)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(heading2_button);
+
+    Element heading3_button = build_format_button("H3", FontWeight::SemiBold, false);
+    if (!format_disabled) {
+        heading3_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->toggle_line_prefix(active_project, DraftLineFormat::Heading3)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(heading3_button);
+
+    format_strip.child(build_format_divider());
+
+    Element bullet_list_button = build_format_button("\xE2\x80\xA2", FontWeight::Bold, false);
+    if (!format_disabled) {
+        bullet_list_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->toggle_line_prefix(active_project, DraftLineFormat::BulletList)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(bullet_list_button);
+
+    Element ordered_list_button = build_format_button("1.", FontWeight::Medium, false);
+    if (!format_disabled) {
+        ordered_list_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->toggle_line_prefix(active_project, DraftLineFormat::OrderedList)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(ordered_list_button);
+
+    Element blockquote_button = build_format_button("\xE2\x80\x9D", FontWeight::Bold, false);
+    if (!format_disabled) {
+        blockquote_button.on_click([work_controller, active_project, &ui]() {
+            if (work_controller->toggle_line_prefix(active_project, DraftLineFormat::Blockquote)) {
+                ui.request_repaint();
+            }
+        });
+    }
+    format_strip.child(blockquote_button);
+
+    editor_card.child(format_strip);
+    editor_card.child(
+        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+
+    // ── Inline selected proofreading issue quote preview bar ────────────────
+    if (work_snapshot.selected_issue_id.has_value() && !work_snapshot.issues.empty()) {
+        const std::size_t issue_count = work_snapshot.issues.size();
+        std::optional<std::size_t> selected_index;
+        for (std::size_t index = 0; index < issue_count; ++index) {
+            if (work_snapshot.issues[index].id == *work_snapshot.selected_issue_id) {
+                selected_index = index;
+                break;
+            }
+        }
+        if (selected_index.has_value()) {
+            const ProofreadIssue& active_issue = work_snapshot.issues[*selected_index];
+            const IssueCategoryMeta category_meta = issue_category_meta(active_issue.kind);
+            const IssuePalette category_colors = issue_palette_for(palette, active_issue.kind);
+
+            Element preview_bar = div()
+                                      .flex()
+                                      .items_center()
+                                      .justify_between()
+                                      .gap(10.0f)
+                                      .full_width()
+                                      .px(kWorkLayoutConfig.toolbar_padding_x)
+                                      .py(6.0f)
+                                      .bg(to_bamboo_color(category_colors.background))
+                                      .shrink(0.0f);
+
+            Element preview_left = div().flex().items_center().gap(8.0f).grow(1.0f).basis(px(0.0f));
+            preview_left.child(div()
+                                   .w(px(3.0f))
+                                   .h(px(16.0f))
+                                   .rounded_full()
+                                   .bg(to_bamboo_color(category_colors.ink))
+                                   .shrink(0.0f));
+            preview_left.child(ui_label(
+                category_meta.uppercase_label,
+                10.0f,
+                to_bamboo_color(category_colors.ink),
+                FontWeight::Bold));
+            if (!active_issue.quote.empty()) {
+                const std::string quote_snippet =
+                    TextUtils::collapse_and_truncate_utf8(active_issue.quote, 96);
+                preview_left.child(
+                    text("\xE2\x80\x9C" + quote_snippet + "\xE2\x80\x9D")
+                        .text_size(11.5f)
+                        .text_color(to_bamboo_color(palette.text))
+                        .grow(1.0f)
+                        .basis(px(0.0f)));
+            }
+            preview_bar.child(preview_left);
+
+            Element preview_actions = div().flex().items_center().gap(4.0f).shrink(0.0f);
+            if (issue_count > 1) {
+                const std::string previous_id =
+                    work_snapshot.issues[(*selected_index + issue_count - 1) % issue_count].id;
+                const std::string next_id =
+                    work_snapshot.issues[(*selected_index + 1) % issue_count].id;
+
+                Element previous_button =
+                    build_toolbar_button("Prev", palette, false, false, false, 22.0f, 5.0f, 11.0f);
+                previous_button.on_click(
+                    [work_controller, project_id = active_project.id, previous_id, &ui]() {
+                        work_controller->select_issue(project_id, previous_id);
+                        ui.request_repaint();
+                    });
+                preview_actions.child(previous_button);
+
+                Element next_button =
+                    build_toolbar_button("Next", palette, false, false, false, 22.0f, 5.0f, 11.0f);
+                next_button.on_click(
+                    [work_controller, project_id = active_project.id, next_id, &ui]() {
+                        work_controller->select_issue(project_id, next_id);
+                        ui.request_repaint();
+                    });
+                preview_actions.child(next_button);
+            }
+
+            Element clear_button =
+                build_toolbar_button("Close", palette, false, false, false, 22.0f, 5.0f, 11.0f);
+            clear_button.on_click([work_controller, project_id = active_project.id, &ui]() {
+                work_controller->select_issue(project_id, std::nullopt);
+                ui.request_repaint();
+            });
+            preview_actions.child(clear_button);
+
+            preview_bar.child(preview_actions);
+            editor_card.child(preview_bar);
+            editor_card.child(div()
+                                  .full_width()
+                                  .h(px(1.0f))
+                                  .bg(to_bamboo_color(palette.border_soft))
+                                  .shrink(0.0f));
+        }
+    }
 
     // ── Seamless draft body input ───────────────────────────────────────────
     multilineinput::MultilineInputProps editor_props;
