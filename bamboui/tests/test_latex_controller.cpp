@@ -1112,3 +1112,89 @@ TEST_CASE("LatexController formats and inserts cite and ref snippets with dirty 
     REQUIRE(controller.insert_cite_key("lamport1994"));
     REQUIRE(controller.snapshot().source_text == "Trailing space \\cite{lamport1994}");
 }
+
+TEST_CASE("LatexController autosave debounces edits and flushes on file switch",
+          "[latex][autosave]") {
+    TemporaryWorkspaceDir workspace;
+    workspace.write_file("main.tex", "Initial text");
+    workspace.write_file("notes.tex", "Second file");
+
+    LatexController controller;
+    REQUIRE(controller.load_project_folder(workspace.path()));
+    REQUIRE(!controller.has_pending_autosave());
+
+    controller.set_source_text_at("Updated text", 1000);
+    REQUIRE(controller.is_dirty());
+    REQUIRE(controller.has_pending_autosave());
+
+    // Before 800ms debounce expires, tick_autosave does not save.
+    REQUIRE(!controller.tick_autosave(1799));
+    REQUIRE(controller.is_dirty());
+
+    // At 800ms, tick_autosave saves to disk.
+    REQUIRE(controller.tick_autosave(1800));
+    REQUIRE(!controller.is_dirty());
+    REQUIRE(!controller.has_pending_autosave());
+
+    std::ifstream main_stream(workspace.path() / "main.tex", std::ios::binary);
+    std::string saved_content(
+        (std::istreambuf_iterator<char>(main_stream)), std::istreambuf_iterator<char>());
+    REQUIRE(saved_content == "Updated text");
+
+    // Switching files flushes any pending autosave.
+    controller.set_source_text_at("Flushed on switch", 2000);
+    REQUIRE(controller.has_pending_autosave());
+    REQUIRE(controller.open_tex_file("notes.tex"));
+    REQUIRE(!controller.has_pending_autosave());
+
+    std::ifstream flushed_stream(workspace.path() / "main.tex", std::ios::binary);
+    std::string flushed_content(
+        (std::istreambuf_iterator<char>(flushed_stream)), std::istreambuf_iterator<char>());
+    REQUIRE(flushed_content == "Flushed on switch");
+}
+
+TEST_CASE("LatexController previews images, flags binary files, and caches per-file feedback",
+          "[latex][preview][feedback]") {
+    TemporaryWorkspaceDir workspace;
+    workspace.write_file("main.tex", "\\documentclass{article}\\begin{document}Hi\\end{document}");
+    workspace.write_file("figures/diagram.png", "\x89PNG\r\n\x1a\nfake");
+    workspace.write_file("data/blob.bin", std::string("abc\0def", 7));
+
+    LatexController controller;
+    REQUIRE(controller.load_project_folder(workspace.path()));
+
+    // Per-file SavedFileFeedback map keyed by relative_path.
+    cowriter::SavedFileFeedback main_feedback;
+    main_feedback.has_reviewed = true;
+    cowriter::ProofreadIssue sample_issue;
+    sample_issue.id = "issue-1";
+    sample_issue.kind = cowriter::IssueType::Style;
+    sample_issue.quote = "Hi";
+    main_feedback.issues.push_back(sample_issue);
+    controller.save_file_feedback("main.tex", main_feedback);
+    REQUIRE(controller.has_file_feedback("main.tex"));
+    REQUIRE(!controller.has_file_feedback("other.tex"));
+    const auto loaded_feedback = controller.load_file_feedback("main.tex");
+    REQUIRE(loaded_feedback.has_value());
+    REQUIRE(loaded_feedback->has_reviewed);
+    REQUIRE(loaded_feedback->issues.size() == 1);
+    REQUIRE(loaded_feedback->issues.front().id == "issue-1");
+
+    // Image preview state.
+    REQUIRE(controller.open_tex_file("figures/diagram.png"));
+    const cowriter::LatexWorkspaceSnapshot image_snapshot = controller.snapshot();
+    REQUIRE(!image_snapshot.active_tex_file.has_value());
+    REQUIRE(image_snapshot.selected_relative_path == "figures/diagram.png");
+    REQUIRE(image_snapshot.active_image_preview_path.has_value());
+    REQUIRE(!image_snapshot.open_error.has_value());
+    REQUIRE(!image_snapshot.is_binary_file);
+
+    // Binary file error state.
+    REQUIRE(!controller.open_tex_file("data/blob.bin"));
+    const cowriter::LatexWorkspaceSnapshot binary_snapshot = controller.snapshot();
+    REQUIRE(!binary_snapshot.active_tex_file.has_value());
+    REQUIRE(binary_snapshot.selected_relative_path == "data/blob.bin");
+    REQUIRE(!binary_snapshot.active_image_preview_path.has_value());
+    REQUIRE(binary_snapshot.open_error.has_value());
+    REQUIRE(binary_snapshot.is_binary_file);
+}

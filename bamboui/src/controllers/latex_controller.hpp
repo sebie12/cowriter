@@ -1,8 +1,10 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -11,6 +13,7 @@
 #include <vector>
 
 #include "core/project_fs.hpp"
+#include "core/types.hpp"
 
 namespace cowriter {
 
@@ -21,6 +24,7 @@ struct LatexWorkspaceConfig {
     int section_level = 1;
     int subsection_level = 2;
     int subsubsection_level = 3;
+    std::int64_t autosave_delay_ms = 800;
 };
 
 inline constexpr LatexWorkspaceConfig kLatexWorkspaceConfig{};
@@ -82,14 +86,31 @@ struct LatexDiagnostic {
     bool operator==(const LatexDiagnostic&) const = default;
 };
 
+struct SavedFileFeedback {
+    std::vector<ProofreadIssue> issues;
+    bool has_reviewed = false;
+    std::optional<std::string> error_message;
+    std::optional<ProofreadTopic> topic;
+    std::optional<std::string> essay_file;
+    bool essay_truncated = false;
+    std::optional<IssueType> issue_filter;
+    std::optional<std::string> selected_issue_id;
+};
+
 struct LatexWorkspaceSnapshot {
     std::optional<std::filesystem::path> root_folder;
     std::vector<project_fs::FileTreeNode> file_tree;
     std::vector<std::string> tex_files;
     std::vector<std::string> bib_files;
     std::optional<std::string> active_tex_file;
+    std::optional<std::string> selected_relative_path;
+    std::optional<std::filesystem::path> active_image_preview_path;
+    std::optional<std::string> open_error;
+    bool is_binary_file = false;
     std::string source_text;
     bool is_dirty = false;
+    bool autosave_pending = false;
+    std::int64_t autosave_remaining_ms = 0;
     std::vector<LatexSectionEntry> sections;
     std::vector<BibEntry> bibliography;
     bool is_compiling = false;
@@ -118,6 +139,7 @@ public:
     static bool open_pdf_file(const std::filesystem::path& pdf_path);
     static std::string format_cite_command(std::string_view cite_key);
     static std::string format_ref_command(std::string_view label_key);
+    static std::int64_t current_monotonic_ms();
 
     bool load_project_folder(const std::filesystem::path& folder_path);
     bool open_tex_file(const std::string& relative_path);
@@ -141,7 +163,18 @@ public:
     bool insert_snippet_at_end(std::string_view snippet);
 
     void set_source_text(std::string updated_source);
+    void set_source_text_at(std::string updated_source, std::int64_t now_ms);
     bool update_line(std::size_t line_number, std::string_view updated_line);
+
+    // Auto-save debounce helpers (800 ms inactivity delay by default)
+    bool has_pending_autosave() const;
+    bool tick_autosave(std::int64_t now_ms = current_monotonic_ms());
+    bool flush_autosave();
+
+    // Per-file proofreading feedback cache keyed by relative_path
+    void save_file_feedback(const std::string& relative_path, SavedFileFeedback feedback);
+    std::optional<SavedFileFeedback> load_file_feedback(const std::string& relative_path) const;
+    bool has_file_feedback(const std::string& relative_path) const;
 
     bool is_dirty() const;
     std::size_t line_count() const;
@@ -189,9 +222,16 @@ private:
     std::vector<std::string> tex_files_;
     std::vector<std::string> bib_files_;
     std::optional<std::string> active_tex_file_;
+    std::optional<std::string> selected_relative_path_;
+    std::optional<std::filesystem::path> active_image_preview_path_;
+    std::optional<std::string> open_error_;
+    bool is_binary_file_ = false;
     std::string source_text_;
     std::string saved_source_text_;
     bool is_dirty_ = false;
+    bool autosave_pending_ = false;
+    std::int64_t last_edit_ms_ = 0;
+    std::map<std::string, SavedFileFeedback> file_feedback_by_path_;
     std::vector<LatexSectionEntry> sections_;
     std::vector<LatexLabelEntry> labels_;
     std::vector<BibEntry> bibliography_;
