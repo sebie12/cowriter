@@ -1,12 +1,23 @@
 #include "ui/sidebar.hpp"
 
 #include <array>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
 #include <optional>
+#include <spawn.h>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 #include "core/providers.hpp"
+#include "core/text_utils.hpp"
 #include "ui/shell.hpp"
+
+extern char** environ;
 
 namespace cowriter::ui {
 
@@ -68,6 +79,65 @@ struct ModelSummary {
     bool local = false;
     bool no_tools = false;
 };
+
+bool directory_exists(const std::optional<std::string>& raw_path) {
+    if (!raw_path.has_value()) {
+        return false;
+    }
+    const std::string trimmed_path = TextUtils::trim(*raw_path);
+    if (trimmed_path.empty()) {
+        return false;
+    }
+    std::error_code filesystem_error;
+    return std::filesystem::is_directory(trimmed_path, filesystem_error) && !filesystem_error;
+}
+
+void open_directory_in_file_manager(const std::string& raw_path) {
+    const std::string trimmed_path = TextUtils::trim(raw_path);
+    if (trimmed_path.empty()) {
+        return;
+    }
+    std::error_code filesystem_error;
+    if (!std::filesystem::is_directory(trimmed_path, filesystem_error) || filesystem_error) {
+        return;
+    }
+
+    const std::string normalized_path =
+        std::filesystem::path(trimmed_path).lexically_normal().string();
+    constexpr const char* kOpenCommand = "xdg-open";
+    std::vector<char> command_buffer(kOpenCommand, kOpenCommand + std::strlen(kOpenCommand) + 1);
+    std::vector<char> path_buffer(normalized_path.begin(), normalized_path.end());
+    path_buffer.push_back('\0');
+    char* const argv[] = {command_buffer.data(), path_buffer.data(), nullptr};
+
+    posix_spawn_file_actions_t file_actions;
+    const bool file_actions_initialized = (posix_spawn_file_actions_init(&file_actions) == 0);
+    if (file_actions_initialized) {
+        posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&file_actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&file_actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    }
+
+    pid_t child_pid = -1;
+    const int spawn_status = posix_spawnp(
+        &child_pid,
+        kOpenCommand,
+        file_actions_initialized ? &file_actions : nullptr,
+        nullptr,
+        argv,
+        environ);
+    if (file_actions_initialized) {
+        posix_spawn_file_actions_destroy(&file_actions);
+    }
+
+    if (spawn_status == 0 && child_pid > 0) {
+        std::thread([child_pid]() {
+            int child_status = 0;
+            while (waitpid(child_pid, &child_status, 0) < 0 && errno == EINTR) {
+            }
+        }).detach();
+    }
+}
 
 bamboo::Element build_status_dot(const Palette& palette, bamboo::Color dot_color) {
     using namespace bamboo;
@@ -173,7 +243,7 @@ bamboo::Element build_switcher_menu(
     using namespace bamboo;
 
     Element panel = build_menu_panel(palette, 276.0f);
-    panel.max_h(px(320.0f));
+    panel.max_h(px(360.0f));
     panel.child(build_menu_header("Switch project", palette));
 
     ScrollOptions scroll_options;
@@ -235,6 +305,14 @@ bamboo::Element build_switcher_menu(
     }
 
     list.child(div().h(px(1.0f)).my(4.0f).full_width().bg(to_bamboo_color(palette.border_soft)));
+    if (!active_project.path_missing && directory_exists(active_project.path)) {
+        const std::string folder_to_open = *active_project.path;
+        list.child(build_menu_item(icons::kFolder, "Open folder", palette, [&ui, folder_to_open]() {
+            sidebar_ui_state().switcher_open = false;
+            open_directory_in_file_manager(folder_to_open);
+            ui.request_repaint();
+        }));
+    }
     list.child(build_menu_item(icons::kProjects, "All projects", palette, [&state, &ui]() {
         sidebar_ui_state().switcher_open = false;
         open_landing(state, ui);
