@@ -327,6 +327,38 @@ std::string project_url(const std::string& base_url, const std::string& project_
     return base_url + "/api/projects/" + encode_uri_component(project_id);
 }
 
+DocumentEmbeddingStatus parse_embedding_status(const nlohmann::json& payload) {
+    DocumentEmbeddingStatus status;
+    if (payload.contains("state") && payload["state"].is_string()) {
+        const std::string raw_state = payload["state"].get<std::string>();
+        if (raw_state == "embedding") {
+            status.state = EmbeddingState::Embedding;
+        } else if (raw_state == "ready") {
+            status.state = EmbeddingState::Ready;
+        } else if (raw_state == "failed") {
+            status.state = EmbeddingState::Failed;
+        } else {
+            status.state = EmbeddingState::Off;
+        }
+    }
+    if (payload.contains("connection_id") && payload["connection_id"].is_number_integer()) {
+        status.connection_id = payload["connection_id"].get<std::int64_t>();
+    }
+    if (payload.contains("model") && payload["model"].is_string()) {
+        status.model = payload["model"].get<std::string>();
+    }
+    if (payload.contains("embedded") && payload["embedded"].is_number_integer()) {
+        status.embedded = payload["embedded"].get<std::int64_t>();
+    }
+    if (payload.contains("total") && payload["total"].is_number_integer()) {
+        status.total = payload["total"].get<std::int64_t>();
+    }
+    if (payload.contains("error") && payload["error"].is_string()) {
+        status.error = payload["error"].get<std::string>();
+    }
+    return status;
+}
+
 }  // namespace
 
 std::string resolve_api_base_url() {
@@ -410,6 +442,10 @@ ApiResult<Project> CowriterApi::update_project(
         return ApiResult<Project>::failure(502, "Backend returned an invalid project.");
     }
     return ApiResult<Project>::success(normalize::normalize_project(*json_response.value));
+}
+
+EmptyResult CowriterApi::delete_project(const std::string& project_id) const {
+    return request_empty(project_url(base_url_, project_id), "DELETE");
 }
 
 EmptyResult CowriterApi::mark_project_opened(const std::string& project_id) const {
@@ -825,6 +861,47 @@ EmptyResult CowriterApi::delete_document(
     return request_empty(url, "DELETE");
 }
 
+ApiResult<ProjectDocument> CowriterApi::update_document_details(
+    const std::string& project_id,
+    std::int64_t document_id,
+    const DocumentDetailsInput& details) const {
+    nlohmann::json request_body = nlohmann::json::object();
+    if (details.title.has_value()) {
+        request_body["title"] = *details.title;
+    }
+    if (details.authors.has_value()) {
+        request_body["authors"] = *details.authors;
+    }
+    if (details.year.has_value()) {
+        request_body["year"] = details.year->has_value()
+                                   ? nlohmann::json(**details.year)
+                                   : nlohmann::json(nullptr);
+    }
+    if (details.language.has_value()) {
+        request_body["language"] = details.language->has_value()
+                                       ? nlohmann::json(**details.language)
+                                       : nlohmann::json(nullptr);
+    }
+    const std::string url = project_url(base_url_, project_id) + "/documents/" +
+                            std::to_string(document_id) + "/details";
+    auto json_response = request_json(url, "PUT", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<ProjectDocument>::failure(
+            json_response.error->status_code, json_response.error->message);
+    }
+    if (!json_response.value->is_object()) {
+        return ApiResult<ProjectDocument>::failure(502, "Backend returned an invalid document.");
+    }
+    return ApiResult<ProjectDocument>::success(normalize::normalize_document(*json_response.value));
+}
+
+EmptyResult CowriterApi::open_document(
+    const std::string& project_id, std::int64_t document_id) const {
+    const std::string url = project_url(base_url_, project_id) + "/documents/" +
+                            std::to_string(document_id) + "/open";
+    return request_empty(url, "POST");
+}
+
 ApiResult<ProjectDocument> CowriterApi::reindex_document(
     const std::string& project_id, std::int64_t document_id) const {
     const std::string url = base_url_ + "/api/projects/" + encode_uri_component(project_id) +
@@ -924,36 +1001,35 @@ ApiResult<DocumentEmbeddingStatus> CowriterApi::get_document_embedding_status(
         return ApiResult<DocumentEmbeddingStatus>::failure(
             502, "Backend returned an invalid embedding status.");
     }
-    const auto& payload = *json_response.value;
-    DocumentEmbeddingStatus status;
-    if (payload.contains("state") && payload["state"].is_string()) {
-        const std::string raw_state = payload["state"].get<std::string>();
-        if (raw_state == "embedding") {
-            status.state = EmbeddingState::Embedding;
-        } else if (raw_state == "ready") {
-            status.state = EmbeddingState::Ready;
-        } else if (raw_state == "failed") {
-            status.state = EmbeddingState::Failed;
-        } else {
-            status.state = EmbeddingState::Off;
+    return ApiResult<DocumentEmbeddingStatus>::success(
+        parse_embedding_status(*json_response.value));
+}
+
+ApiResult<DocumentEmbeddingStatus> CowriterApi::set_embedding_model(
+    const std::string& project_id,
+    std::optional<std::int64_t> connection_id,
+    const std::optional<std::string>& model_id) const {
+    nlohmann::json request_body = nlohmann::json::object();
+    if (!connection_id.has_value()) {
+        request_body["connection_id"] = nullptr;
+    } else {
+        request_body["connection_id"] = *connection_id;
+        if (model_id.has_value()) {
+            request_body["model"] = *model_id;
         }
     }
-    if (payload.contains("connection_id") && payload["connection_id"].is_number_integer()) {
-        status.connection_id = payload["connection_id"].get<std::int64_t>();
+    const std::string url = project_url(base_url_, project_id) + "/documents/embedding";
+    auto json_response = request_json(url, "PUT", request_body.dump());
+    if (!json_response.ok()) {
+        return ApiResult<DocumentEmbeddingStatus>::failure(
+            json_response.error->status_code, json_response.error->message);
     }
-    if (payload.contains("model") && payload["model"].is_string()) {
-        status.model = payload["model"].get<std::string>();
+    if (!json_response.value->is_object()) {
+        return ApiResult<DocumentEmbeddingStatus>::failure(
+            502, "Backend returned an invalid embedding status.");
     }
-    if (payload.contains("embedded") && payload["embedded"].is_number_integer()) {
-        status.embedded = payload["embedded"].get<std::int64_t>();
-    }
-    if (payload.contains("total") && payload["total"].is_number_integer()) {
-        status.total = payload["total"].get<std::int64_t>();
-    }
-    if (payload.contains("error") && payload["error"].is_string()) {
-        status.error = payload["error"].get<std::string>();
-    }
-    return ApiResult<DocumentEmbeddingStatus>::success(std::move(status));
+    return ApiResult<DocumentEmbeddingStatus>::success(
+        parse_embedding_status(*json_response.value));
 }
 
 ApiResult<Memory> CowriterApi::create_memory(

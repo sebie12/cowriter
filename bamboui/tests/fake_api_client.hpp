@@ -16,6 +16,7 @@ public:
     std::function<ApiResult<std::vector<Project>>()> on_list_projects;
     std::function<ApiResult<Project>(const CreateProjectInput&)> on_create_project;
     std::function<ApiResult<Project>(const std::string&, const ProjectUpdate&)> on_update_project;
+    std::function<EmptyResult(const std::string&)> on_delete_project;
     std::function<ApiResult<ProjectSettingsSuggestion>(const SuggestSettingsRequest&)>
         on_suggest_project_settings;
     std::function<ApiResult<std::vector<PromptSection>>()> on_list_prompt_sections;
@@ -24,6 +25,10 @@ public:
     std::function<ApiResult<ProjectDocument>(const std::string&, const std::string&)>
         on_upload_document;
     std::function<EmptyResult(const std::string&, std::int64_t)> on_delete_document;
+    std::function<ApiResult<ProjectDocument>(
+        const std::string&, std::int64_t, const DocumentDetailsInput&)>
+        on_update_document_details;
+    std::function<EmptyResult(const std::string&, std::int64_t)> on_open_document;
     std::function<ApiResult<ProjectDocument>(const std::string&, std::int64_t)> on_reindex_document;
     std::function<ApiResult<std::vector<DocumentPage>>(const std::string&, std::int64_t)>
         on_list_document_pages;
@@ -32,6 +37,9 @@ public:
         on_search_document;
     std::function<ApiResult<DocumentEmbeddingStatus>(const std::string&)>
         on_get_document_embedding_status;
+    std::function<ApiResult<DocumentEmbeddingStatus>(
+        const std::string&, std::optional<std::int64_t>, const std::optional<std::string>&)>
+        on_set_embedding_model;
 
     std::function<ApiResult<std::vector<Memory>>(const std::string&)> on_list_memories;
     std::function<ApiResult<Memory>(
@@ -82,6 +90,10 @@ public:
         if (on_update_project) return on_update_project(project_id, update);
         return ApiResult<Project>::failure(500, "unconfigured update_project");
     }
+    EmptyResult delete_project(const std::string& project_id) const override {
+        if (on_delete_project) return on_delete_project(project_id);
+        return EmptyResult::success();
+    }
     EmptyResult mark_project_opened(const std::string&) const override {
         return EmptyResult::success();
     }
@@ -126,6 +138,20 @@ public:
         if (on_delete_document) return on_delete_document(project_id, document_id);
         return EmptyResult::success();
     }
+    ApiResult<ProjectDocument> update_document_details(
+        const std::string& project_id,
+        std::int64_t document_id,
+        const DocumentDetailsInput& details) const override {
+        if (on_update_document_details) {
+            return on_update_document_details(project_id, document_id, details);
+        }
+        return ApiResult<ProjectDocument>::failure(500, "unconfigured update_document_details");
+    }
+    EmptyResult open_document(
+        const std::string& project_id, std::int64_t document_id) const override {
+        if (on_open_document) return on_open_document(project_id, document_id);
+        return EmptyResult::success();
+    }
     ApiResult<ProjectDocument> reindex_document(
         const std::string& project_id, std::int64_t document_id) const override {
         if (on_reindex_document) return on_reindex_document(project_id, document_id);
@@ -147,6 +173,15 @@ public:
         const std::string& project_id) const override {
         if (on_get_document_embedding_status) return on_get_document_embedding_status(project_id);
         return ApiResult<DocumentEmbeddingStatus>::success(DocumentEmbeddingStatus{});
+    }
+    ApiResult<DocumentEmbeddingStatus> set_embedding_model(
+        const std::string& project_id,
+        std::optional<std::int64_t> connection_id,
+        const std::optional<std::string>& model_id = std::nullopt) const override {
+        if (on_set_embedding_model) {
+            return on_set_embedding_model(project_id, connection_id, model_id);
+        }
+        return ApiResult<DocumentEmbeddingStatus>::failure(500, "unconfigured set_embedding_model");
     }
     ApiResult<std::vector<Memory>> list_memories(const std::string& project_id) const override {
         if (on_list_memories) return on_list_memories(project_id);
