@@ -54,7 +54,16 @@ struct LatexLayoutConfig {
     const char* show_diagnostics_drawer_key = "cowriter.latex.show_diagnostics_drawer";
     const char* focused_line_key = "cowriter.latex.focused_line";
     const char* diagnostics_scroll_key = "cowriter_latex_diagnostics_scroll";
+    const char* preview_mode_key = "cowriter.latex.preview_mode";
+    const char* preview_scroll_key = "cowriter_latex_preview_scroll";
+    const char* show_cite_strip_key = "cowriter.latex.show_cite_strip";
+    const char* cite_filter_query_key = "cowriter.latex.cite_filter_query";
+    const char* show_ref_strip_key = "cowriter.latex.show_ref_strip";
+    const char* ref_filter_query_key = "cowriter.latex.ref_filter_query";
     float diagnostics_drawer_max_height = 170.0f;
+    float preview_line_number_width = 44.0f;
+    std::size_t max_autocomplete_results = 12;
+    float autocomplete_max_height = 180.0f;
     float default_sidebar_ratio = 0.25f;
     float min_sidebar_width = 210.0f;
     float min_editor_pane_width = 320.0f;
@@ -141,6 +150,71 @@ std::string build_section_indent_prefix(int section_level) {
         return "  ";
     }
     return "    ";
+}
+
+std::vector<bamboo::TextRun> build_syntax_line_runs(
+    std::string_view line_text,
+    const std::vector<LatexSyntaxToken>& tokens,
+    const Palette& palette) {
+    using namespace bamboo;
+
+    std::vector<TextRun> runs;
+    if (line_text.empty()) {
+        runs.push_back(TextRun{.text = " ", .color = to_bamboo_color(palette.text)});
+        return runs;
+    }
+
+    runs.reserve(tokens.size());
+    std::size_t brace_depth = 0;
+
+    for (const LatexSyntaxToken& token : tokens) {
+        if (token.start >= line_text.size() || token.length == 0) {
+            continue;
+        }
+        const std::size_t clamped_length = std::min(token.length, line_text.size() - token.start);
+        const std::string_view slice = line_text.substr(token.start, clamped_length);
+
+        TextRun run;
+        run.text = std::string(slice);
+        run.color = to_bamboo_color(palette.text);
+
+        switch (token.kind) {
+            case LatexTokenKind::Command:
+                run.color = to_bamboo_color(palette.accent);
+                run.weight = FontWeight::Medium;
+                break;
+            case LatexTokenKind::Comment:
+                run.color = to_bamboo_color(palette.text_3);
+                run.italic = true;
+                break;
+            case LatexTokenKind::MathDelimiter:
+                run.color = to_bamboo_color(palette.source.ink);
+                run.weight = FontWeight::SemiBold;
+                break;
+            case LatexTokenKind::Brace:
+                run.color = to_bamboo_color(palette.claim.ink);
+                run.weight = FontWeight::Medium;
+                if (slice == "{" || slice == "[") {
+                    ++brace_depth;
+                } else if ((slice == "}" || slice == "]") && brace_depth > 0) {
+                    --brace_depth;
+                }
+                break;
+            case LatexTokenKind::PlainText:
+                if (brace_depth > 0) {
+                    run.color = to_bamboo_color(palette.grammar.ink);
+                } else {
+                    run.color = to_bamboo_color(palette.text);
+                }
+                break;
+        }
+        runs.push_back(std::move(run));
+    }
+
+    if (runs.empty()) {
+        runs.push_back(TextRun{.text = std::string(line_text), .color = to_bamboo_color(palette.text)});
+    }
+    return runs;
 }
 
 }  // namespace
@@ -289,7 +363,8 @@ bamboo::Element LatexView::render_toolbar(
 
     Element left_cluster = div().flex().items_center().wrap().gap(8.0f);
 
-    // Compact Source | Visual pill matching desktop/src/views/work/mod.rs render_latex_toolbar.
+    // Compact Source | Preview pill matching desktop/src/views/work/mod.rs render_latex_toolbar.
+    const bool is_preview_mode = ui.state().get_bool(kLatexLayoutConfig.preview_mode_key, false);
     Element mode_pill = div()
                             .flex()
                             .items_center()
@@ -305,20 +380,45 @@ bamboo::Element LatexView::render_toolbar(
                              .h(px(22.0f))
                              .px(9.0f)
                              .rounded(metrics::kRadiusSm)
-                             .bg(to_bamboo_color(palette.elevated))
-                             .border(1.0f, to_bamboo_color(palette.border_soft));
-    source_tab.child(
-        ui_label("Source", 11.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-    Element visual_tab = div()
-                             .flex()
-                             .items_center()
-                             .h(px(22.0f))
-                             .px(9.0f)
-                             .rounded(metrics::kRadiusSm);
-    visual_tab.child(
-        ui_label("Visual", 11.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
+                             .bg(to_bamboo_color(is_preview_mode ? palette.sidebar : palette.elevated))
+                             .border(
+                                 1.0f,
+                                 to_bamboo_color(
+                                     is_preview_mode ? palette.sidebar : palette.border_soft))
+                             .cursor(Cursor::Hand);
+    source_tab.child(ui_label(
+        "Source",
+        11.0f,
+        to_bamboo_color(is_preview_mode ? palette.text_3 : palette.text),
+        is_preview_mode ? FontWeight::Medium : FontWeight::SemiBold));
+    source_tab.on_click([&ui]() {
+        ui.state().set_bool(kLatexLayoutConfig.preview_mode_key, false);
+        ui.request_repaint();
+    });
+
+    Element preview_tab = div()
+                              .flex()
+                              .items_center()
+                              .h(px(22.0f))
+                              .px(9.0f)
+                              .rounded(metrics::kRadiusSm)
+                              .bg(to_bamboo_color(is_preview_mode ? palette.elevated : palette.sidebar))
+                              .border(
+                                  1.0f,
+                                  to_bamboo_color(
+                                      is_preview_mode ? palette.border_soft : palette.sidebar))
+                              .cursor(Cursor::Hand);
+    preview_tab.child(ui_label(
+        "Preview",
+        11.0f,
+        to_bamboo_color(is_preview_mode ? palette.text : palette.text_3),
+        is_preview_mode ? FontWeight::SemiBold : FontWeight::Medium));
+    preview_tab.on_click([&ui]() {
+        ui.state().set_bool(kLatexLayoutConfig.preview_mode_key, true);
+        ui.request_repaint();
+    });
     mode_pill.child(source_tab);
-    mode_pill.child(visual_tab);
+    mode_pill.child(preview_tab);
     left_cluster.child(mode_pill);
 
     left_cluster.child(svg_icon(icons::kFile, 13.5f, to_bamboo_color(palette.accent)));
@@ -1041,7 +1141,11 @@ bamboo::Element LatexView::render_sidebar_pane(
                                           .px(8.0f)
                                           .py(4.0f)
                                           .rounded(metrics::kRadiusSm)
+                                          .cursor(Cursor::Hand)
                                           .shrink(0.0f);
+                Style section_hover = section_row.style();
+                section_hover.bg = to_bamboo_color(palette.hover);
+                section_row.hover_style(section_hover);
 
                 const std::string display_title =
                     build_section_indent_prefix(section_entry.level) + section_entry.title;
@@ -1061,9 +1165,9 @@ bamboo::Element LatexView::render_sidebar_pane(
                                        .text_wrap(TextWrap::Wrap));
                 if (section_entry.label.has_value() && !section_entry.label->empty()) {
                     Element label_hint = ui_label(
-                        "#" + *section_entry.label,
+                        "#" + *section_entry.label + "  (\\ref)",
                         10.0f,
-                        to_bamboo_color(palette.text_3));
+                        to_bamboo_color(palette.accent));
                     label_hint.font_family("monospace");
                     title_column.child(label_hint);
                 }
@@ -1076,6 +1180,30 @@ bamboo::Element LatexView::render_sidebar_pane(
                 line_badge.font_family("monospace");
                 line_badge.shrink(0.0f);
                 section_row.child(line_badge);
+
+                const std::optional<std::string> target_label = section_entry.label;
+                const std::size_t target_line = section_entry.line_number;
+                section_row.on_click(
+                    [&ui, latex_controller, target_label, target_line]() {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.focused_line_key,
+                            std::to_string(target_line));
+                        if (target_label.has_value() && !target_label->empty()) {
+                            if (latex_controller->insert_ref_label(*target_label)) {
+                                ui.state().set_string(
+                                    kLatexLayoutConfig.editor_reload_epoch_key,
+                                    std::to_string(latex_controller->source_revision()));
+                                ui.state().set_string(
+                                    kLatexLayoutConfig.diagnostics_notice_key,
+                                    "Inserted \\ref{" + *target_label + "}");
+                            }
+                        } else {
+                            ui.state().set_string(
+                                kLatexLayoutConfig.diagnostics_notice_key,
+                                "Focused line " + std::to_string(target_line));
+                        }
+                        ui.request_repaint();
+                    });
 
                 outline_group.child(section_row);
             }
@@ -1121,7 +1249,12 @@ bamboo::Element LatexView::render_sidebar_pane(
                                          .rounded(metrics::kRadiusSm)
                                          .bg(to_bamboo_color(palette.elevated))
                                          .border(1.0f, to_bamboo_color(palette.border_soft))
+                                         .cursor(Cursor::Hand)
                                          .shrink(0.0f);
+                Style bib_hover = entry_card.style();
+                bib_hover.bg = to_bamboo_color(palette.hover);
+                entry_card.hover_style(bib_hover);
+
                 Element key_row = div().flex().items_center().justify_between().gap(6.0f);
                 Element key_label = ui_label(
                     bib_entry.cite_key,
@@ -1144,6 +1277,19 @@ bamboo::Element LatexView::render_sidebar_pane(
                                          .text_color(to_bamboo_color(palette.text_2))
                                          .text_wrap(TextWrap::Wrap));
                 }
+
+                const std::string cite_key = bib_entry.cite_key;
+                entry_card.on_click([&ui, latex_controller, cite_key]() {
+                    if (latex_controller->insert_cite_key(cite_key)) {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.editor_reload_epoch_key,
+                            std::to_string(latex_controller->source_revision()));
+                        ui.state().set_string(
+                            kLatexLayoutConfig.diagnostics_notice_key,
+                            "Inserted \\cite{" + cite_key + "}");
+                        ui.request_repaint();
+                    }
+                });
                 bib_group.child(entry_card);
             }
         }
@@ -1199,6 +1345,97 @@ bamboo::Element LatexView::render_editor_pane(
     // does not recreate the multiline input and lose focus or caret position.
     const std::string reload_epoch =
         ui.state().get_string(kLatexLayoutConfig.editor_reload_epoch_key, "0");
+    const bool is_preview_mode = ui.state().get_bool(kLatexLayoutConfig.preview_mode_key, false);
+    const bool show_cite_strip =
+        ui.state().get_bool(kLatexLayoutConfig.show_cite_strip_key, false);
+    const bool show_ref_strip =
+        ui.state().get_bool(kLatexLayoutConfig.show_ref_strip_key, false);
+
+    Element editor_header = div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .wrap()
+                                .gap(8.0f)
+                                .full_width()
+                                .px(14.0f)
+                                .py(8.0f)
+                                .shrink(0.0f);
+    Element source_label = ui_label(
+        *workspace_snapshot.active_tex_file,
+        11.5f,
+        to_bamboo_color(palette.text_2),
+        FontWeight::Medium);
+    source_label.font_family("monospace");
+    Element header_left = div().flex().items_center().gap(8.0f);
+    header_left.child(source_label);
+    const std::string focused_line_str =
+        ui.state().get_string(kLatexLayoutConfig.focused_line_key, "");
+    if (!focused_line_str.empty()) {
+        header_left.child(build_count_pill("Line " + focused_line_str, palette, true));
+    }
+    if (is_preview_mode) {
+        header_left.child(build_count_pill("Read-only preview", palette));
+    }
+    editor_header.child(header_left);
+
+    Element header_right = div().flex().items_center().gap(8.0f).shrink(0.0f);
+    Element insert_cite_button = build_latex_button(
+        show_cite_strip ? "Close \\cite" : "Insert \\cite",
+        palette,
+        show_cite_strip,
+        false,
+        kLatexLayoutConfig.compact_button_height);
+    insert_cite_button.on_click([&ui, show_cite_strip]() {
+        ui.state().set_bool(kLatexLayoutConfig.show_cite_strip_key, !show_cite_strip);
+        if (!show_cite_strip) {
+            ui.state().set_bool(kLatexLayoutConfig.show_ref_strip_key, false);
+        }
+        ui.request_repaint();
+    });
+    header_right.child(insert_cite_button);
+
+    Element insert_ref_button = build_latex_button(
+        show_ref_strip ? "Close \\ref" : "Insert \\ref",
+        palette,
+        show_ref_strip,
+        false,
+        kLatexLayoutConfig.compact_button_height);
+    insert_ref_button.on_click([&ui, show_ref_strip]() {
+        ui.state().set_bool(kLatexLayoutConfig.show_ref_strip_key, !show_ref_strip);
+        if (!show_ref_strip) {
+            ui.state().set_bool(kLatexLayoutConfig.show_cite_strip_key, false);
+        }
+        ui.request_repaint();
+    });
+    header_right.child(insert_ref_button);
+
+    header_right.child(ui_label(
+        std::to_string(line_count) + (line_count == 1 ? " line" : " lines") + "  \xE2\x80\xA2  rev " +
+            std::to_string(source_revision),
+        11.0f,
+        to_bamboo_color(palette.text_3)));
+    editor_header.child(header_right);
+    editor_card.child(editor_header);
+    editor_card.child(
+        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+
+    if (show_cite_strip) {
+        editor_card.child(render_autocomplete_strip(ui, latex_controller, true, palette));
+        editor_card.child(
+            div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    } else if (show_ref_strip) {
+        editor_card.child(render_autocomplete_strip(ui, latex_controller, false, palette));
+        editor_card.child(
+            div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    }
+
+    if (is_preview_mode) {
+        editor_card.child(render_syntax_preview(
+            ui, latex_controller, workspace_snapshot.source_text, focused_line_str, palette));
+        editor_pane.child(editor_card);
+        return editor_pane;
+    }
 
     multilineinput::MultilineInputProps source_props;
     source_props.name =
@@ -1217,37 +1454,6 @@ bamboo::Element LatexView::render_editor_pane(
     source_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     source_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
 
-    Element editor_header = div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .full_width()
-                                .px(14.0f)
-                                .py(8.0f)
-                                .shrink(0.0f);
-    Element source_label = ui_label(
-        *workspace_snapshot.active_tex_file,
-        11.5f,
-        to_bamboo_color(palette.text_2),
-        FontWeight::Medium);
-    source_label.font_family("monospace");
-    Element header_left = div().flex().items_center().gap(8.0f);
-    header_left.child(source_label);
-    const std::string focused_line_str =
-        ui.state().get_string(kLatexLayoutConfig.focused_line_key, "");
-    if (!focused_line_str.empty()) {
-        header_left.child(build_count_pill("Line " + focused_line_str, palette, true));
-    }
-    editor_header.child(header_left);
-    editor_header.child(ui_label(
-        std::to_string(line_count) + (line_count == 1 ? " line" : " lines") + "  \xE2\x80\xA2  rev " +
-            std::to_string(source_revision),
-        11.0f,
-        to_bamboo_color(palette.text_3)));
-    editor_card.child(editor_header);
-    editor_card.child(
-        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
-
     Element source_input = multilineinput::build(source_props);
     source_input.full_width().grow(1.0f);
     source_input.on_text_change(
@@ -1259,6 +1465,323 @@ bamboo::Element LatexView::render_editor_pane(
     editor_pane.child(editor_card);
 
     return editor_pane;
+}
+
+bamboo::Element LatexView::render_autocomplete_strip(
+    bamboo::Ui& ui,
+    const std::shared_ptr<LatexController>& latex_controller,
+    bool is_cite_mode,
+    const Palette& palette) const {
+    using namespace bamboo;
+
+    const char* query_key = is_cite_mode
+                                ? kLatexLayoutConfig.cite_filter_query_key
+                                : kLatexLayoutConfig.ref_filter_query_key;
+    const char* strip_key = is_cite_mode
+                                ? kLatexLayoutConfig.show_cite_strip_key
+                                : kLatexLayoutConfig.show_ref_strip_key;
+    const std::string query = ui.state().get_string(query_key, "");
+
+    Element strip = div()
+                        .flex_col()
+                        .gap(6.0f)
+                        .full_width()
+                        .px(14.0f)
+                        .py(8.0f)
+                        .bg(to_bamboo_color(palette.sidebar))
+                        .shrink(0.0f);
+
+    Element top_row = div().flex().items_center().gap(8.0f).full_width();
+    top_row.child(ui_label(
+        is_cite_mode ? "\\cite{...}" : "\\ref{...}",
+        11.5f,
+        to_bamboo_color(palette.accent),
+        FontWeight::SemiBold));
+
+    field::InputProps filter_props;
+    filter_props.name = is_cite_mode ? "cowriter_latex_cite_filter" : "cowriter_latex_ref_filter";
+    filter_props.value = query;
+    filter_props.placeholder = is_cite_mode
+                                   ? "Filter citations by key, author, title, or year..."
+                                   : "Filter labels by key or section title...";
+    filter_props.size = 12.0f;
+    filter_props.height = 28.0f;
+    filter_props.padding_x = 10.0f;
+    filter_props.radius = metrics::kRadiusControl;
+    filter_props.border_width = 1.0f;
+    filter_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+    filter_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
+    filter_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    filter_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+    Element filter_input = field::build(filter_props);
+    filter_input.grow(1.0f).basis(px(0.0f));
+    filter_input.on_text_change([&ui, query_key](const std::string& next_query) {
+        ui.state().set_string(query_key, next_query);
+        ui.request_repaint();
+    });
+    top_row.child(filter_input);
+    strip.child(top_row);
+
+    Element results_box = div()
+                              .flex_col()
+                              .gap(3.0f)
+                              .full_width()
+                              .max_h(px(kLatexLayoutConfig.autocomplete_max_height));
+
+    if (is_cite_mode) {
+        const auto matches =
+            latex_controller->filter_bib_entries(query, kLatexLayoutConfig.max_autocomplete_results);
+        if (matches.empty()) {
+            results_box.child(ui_label(
+                "No matching bibliography entries.",
+                11.0f,
+                to_bamboo_color(palette.text_3)));
+        } else {
+            for (const BibEntry& bib_entry : matches) {
+                Element item_row = div()
+                                       .flex()
+                                       .items_center()
+                                       .justify_between()
+                                       .gap(10.0f)
+                                       .full_width()
+                                       .px(8.0f)
+                                       .py(4.0f)
+                                       .rounded(metrics::kRadiusSm)
+                                       .bg(to_bamboo_color(palette.elevated))
+                                       .border(1.0f, to_bamboo_color(palette.border_soft))
+                                       .cursor(Cursor::Hand)
+                                       .shrink(0.0f);
+                Style item_hover = item_row.style();
+                item_hover.bg = to_bamboo_color(palette.hover);
+                item_row.hover_style(item_hover);
+
+                Element item_left = div().flex().items_center().gap(8.0f).grow(1.0f).basis(px(0.0f));
+                Element key_text = ui_label(
+                    bib_entry.cite_key,
+                    11.0f,
+                    to_bamboo_color(palette.source.ink),
+                    FontWeight::SemiBold);
+                key_text.font_family("monospace");
+                key_text.shrink(0.0f);
+                item_left.child(key_text);
+
+                std::string summary;
+                if (bib_entry.author.has_value() && !bib_entry.author->empty()) {
+                    summary = *bib_entry.author;
+                }
+                if (bib_entry.title.has_value() && !bib_entry.title->empty()) {
+                    if (!summary.empty()) {
+                        summary += " \xE2\x80\x94 ";
+                    }
+                    summary += TextUtils::collapse_and_truncate_utf8(
+                        *bib_entry.title, kLatexLayoutConfig.max_bib_title_chars);
+                }
+                if (!summary.empty()) {
+                    item_left.child(text(summary)
+                                        .text_size(11.0f)
+                                        .text_color(to_bamboo_color(palette.text_2))
+                                        .text_wrap(TextWrap::Wrap)
+                                        .grow(1.0f)
+                                        .basis(px(0.0f)));
+                }
+                item_row.child(item_left);
+
+                if (bib_entry.year.has_value() && !bib_entry.year->empty()) {
+                    item_row.child(ui_label(
+                        *bib_entry.year, 10.0f, to_bamboo_color(palette.text_3)));
+                }
+
+                const std::string cite_key = bib_entry.cite_key;
+                item_row.on_click([&ui, latex_controller, cite_key, strip_key]() {
+                    if (latex_controller->insert_cite_key(cite_key)) {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.editor_reload_epoch_key,
+                            std::to_string(latex_controller->source_revision()));
+                        ui.state().set_string(
+                            kLatexLayoutConfig.diagnostics_notice_key,
+                            "Inserted \\cite{" + cite_key + "}");
+                        ui.state().set_bool(strip_key, false);
+                        ui.request_repaint();
+                    }
+                });
+                results_box.child(item_row);
+            }
+        }
+    } else {
+        const auto matches =
+            latex_controller->filter_labels(query, kLatexLayoutConfig.max_autocomplete_results);
+        if (matches.empty()) {
+            results_box.child(ui_label(
+                "No matching \\label{...} markers found.",
+                11.0f,
+                to_bamboo_color(palette.text_3)));
+        } else {
+            for (const LatexLabelEntry& label_entry : matches) {
+                Element item_row = div()
+                                       .flex()
+                                       .items_center()
+                                       .justify_between()
+                                       .gap(10.0f)
+                                       .full_width()
+                                       .px(8.0f)
+                                       .py(4.0f)
+                                       .rounded(metrics::kRadiusSm)
+                                       .bg(to_bamboo_color(palette.elevated))
+                                       .border(1.0f, to_bamboo_color(palette.border_soft))
+                                       .cursor(Cursor::Hand)
+                                       .shrink(0.0f);
+                Style item_hover = item_row.style();
+                item_hover.bg = to_bamboo_color(palette.hover);
+                item_row.hover_style(item_hover);
+
+                Element item_left = div().flex().items_center().gap(8.0f).grow(1.0f).basis(px(0.0f));
+                Element label_text = ui_label(
+                    label_entry.label,
+                    11.0f,
+                    to_bamboo_color(palette.accent),
+                    FontWeight::SemiBold);
+                label_text.font_family("monospace");
+                label_text.shrink(0.0f);
+                item_left.child(label_text);
+
+                if (label_entry.context_title.has_value() && !label_entry.context_title->empty()) {
+                    item_left.child(text(*label_entry.context_title)
+                                        .text_size(11.0f)
+                                        .text_color(to_bamboo_color(palette.text_2))
+                                        .text_wrap(TextWrap::Wrap)
+                                        .grow(1.0f)
+                                        .basis(px(0.0f)));
+                }
+                item_row.child(item_left);
+
+                Element line_text = ui_label(
+                    "L" + std::to_string(label_entry.line_number),
+                    10.0f,
+                    to_bamboo_color(palette.text_3));
+                line_text.font_family("monospace");
+                line_text.shrink(0.0f);
+                item_row.child(line_text);
+
+                const std::string label_key = label_entry.label;
+                item_row.on_click([&ui, latex_controller, label_key, strip_key]() {
+                    if (latex_controller->insert_ref_label(label_key)) {
+                        ui.state().set_string(
+                            kLatexLayoutConfig.editor_reload_epoch_key,
+                            std::to_string(latex_controller->source_revision()));
+                        ui.state().set_string(
+                            kLatexLayoutConfig.diagnostics_notice_key,
+                            "Inserted \\ref{" + label_key + "}");
+                        ui.state().set_bool(strip_key, false);
+                        ui.request_repaint();
+                    }
+                });
+                results_box.child(item_row);
+            }
+        }
+    }
+
+    strip.child(results_box);
+    return strip;
+}
+
+bamboo::Element LatexView::render_syntax_preview(
+    bamboo::Ui& ui,
+    const std::shared_ptr<LatexController>& latex_controller,
+    const std::string& source_text,
+    const std::string& focused_line_str,
+    const Palette& palette) const {
+    using namespace bamboo;
+    (void)ui;
+
+    ScrollOptions preview_scroll;
+    preview_scroll.enabled = true;
+    preview_scroll.axis = ScrollAxis::Vertical;
+    preview_scroll.mode = ScrollbarMode::Auto;
+
+    Element scroll_area = div()
+                              .flex_col()
+                              .grow(1.0f)
+                              .basis(px(0.0f))
+                              .full_width()
+                              .px(10.0f)
+                              .py(10.0f)
+                              .gap(2.0f)
+                              .bg(to_bamboo_color(palette.bg))
+                              .scroll_enabled(true)
+                              .scroll_options(preview_scroll)
+                              .scroll_key(kLatexLayoutConfig.preview_scroll_key);
+
+    if (source_text.empty()) {
+        scroll_area.child(ui_label(
+            "Nothing to preview.", 12.5f, to_bamboo_color(palette.text_3)));
+        return scroll_area;
+    }
+
+    std::size_t focused_line = 0;
+    if (!focused_line_str.empty()) {
+        try {
+            focused_line = static_cast<std::size_t>(std::stoull(focused_line_str));
+        } catch (...) {
+            focused_line = 0;
+        }
+    }
+
+    const std::string_view source_view(source_text);
+    std::size_t line_start = 0;
+    std::size_t line_number = 1;
+
+    while (line_start <= source_view.size()) {
+        const std::size_t newline_offset = source_view.find('\n', line_start);
+        const std::size_t line_end =
+            (newline_offset == std::string_view::npos) ? source_view.size() : newline_offset;
+        const std::string_view line_slice = source_view.substr(line_start, line_end - line_start);
+
+        // Uses LatexController's cached per-line tokens (zero per-frame re-tokenization).
+        const std::vector<LatexSyntaxToken> cached_tokens =
+            latex_controller->tokenized_line(line_number);
+        const bool is_focused = (focused_line > 0 && focused_line == line_number);
+
+        Element line_row = div()
+                               .flex()
+                               .items_start()
+                               .gap(12.0f)
+                               .full_width()
+                               .px(6.0f)
+                               .py(1.5f)
+                               .rounded(metrics::kRadiusSm)
+                               .bg(to_bamboo_color(is_focused ? palette.accent_surface() : palette.bg))
+                               .shrink(0.0f);
+
+        Element gutter = ui_label(
+            std::to_string(line_number),
+            12.0f,
+            to_bamboo_color(is_focused ? palette.accent : palette.text_3),
+            is_focused ? FontWeight::SemiBold : FontWeight::Regular);
+        gutter.w(px(kLatexLayoutConfig.preview_line_number_width))
+            .text_align(TextAlign::End)
+            .font_family("monospace")
+            .shrink(0.0f);
+        line_row.child(gutter);
+
+        Element code_text = text(std::string(line_slice.empty() ? " " : line_slice))
+                                .text_size(kLatexLayoutConfig.editor_font_size)
+                                .leading(1.45f)
+                                .font_family("monospace")
+                                .text_wrap(TextWrap::Wrap)
+                                .text_runs(build_syntax_line_runs(line_slice, cached_tokens, palette))
+                                .grow(1.0f)
+                                .basis(px(0.0f));
+        line_row.child(code_text);
+        scroll_area.child(line_row);
+
+        if (newline_offset == std::string_view::npos) {
+            break;
+        }
+        line_start = newline_offset + 1;
+        ++line_number;
+    }
+
+    return scroll_area;
 }
 
 bamboo::Element LatexView::render_diagnostics_bar(

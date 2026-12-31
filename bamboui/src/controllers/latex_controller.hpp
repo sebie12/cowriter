@@ -34,6 +34,14 @@ struct LatexSectionEntry {
     bool operator==(const LatexSectionEntry&) const = default;
 };
 
+struct LatexLabelEntry {
+    std::string label;
+    std::optional<std::string> context_title;
+    std::size_t line_number = 1;
+
+    bool operator==(const LatexLabelEntry&) const = default;
+};
+
 struct BibEntry {
     std::string entry_type;
     std::string cite_key;
@@ -108,6 +116,8 @@ public:
     static std::vector<LatexDiagnostic> parse_compile_log(std::string_view log_output);
     static std::optional<std::string> detect_compiler();
     static bool open_pdf_file(const std::filesystem::path& pdf_path);
+    static std::string format_cite_command(std::string_view cite_key);
+    static std::string format_ref_command(std::string_view label_key);
 
     bool load_project_folder(const std::filesystem::path& folder_path);
     bool open_tex_file(const std::string& relative_path);
@@ -119,6 +129,16 @@ public:
     bool delete_entry(const std::string& relative_path);
     std::vector<project_fs::QuickOpenEntry> search_files(
         std::string_view query, std::size_t max_results = 50) const;
+
+    std::vector<BibEntry> filter_bib_entries(
+        std::string_view query, std::size_t max_results = 20) const;
+    std::vector<LatexLabelEntry> collect_labels() const;
+    std::vector<LatexLabelEntry> filter_labels(
+        std::string_view query, std::size_t max_results = 20) const;
+
+    bool insert_cite_key(std::string_view cite_key);
+    bool insert_ref_label(std::string_view label_key);
+    bool insert_snippet_at_end(std::string_view snippet);
 
     void set_source_text(std::string updated_source);
     bool update_line(std::size_t line_number, std::string_view updated_line);
@@ -173,6 +193,7 @@ private:
     std::string saved_source_text_;
     bool is_dirty_ = false;
     std::vector<LatexSectionEntry> sections_;
+    std::vector<LatexLabelEntry> labels_;
     std::vector<BibEntry> bibliography_;
     bool is_compiling_ = false;
     std::optional<bool> last_build_ok_;

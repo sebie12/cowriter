@@ -86,6 +86,7 @@ struct SectionByteSpan {
 
 struct ParsedSectionsDetail {
     std::vector<LatexSectionEntry> sections;
+    std::vector<LatexLabelEntry> labels;
     std::size_t body_start_offset = 0;
     bool has_unclosed_command = false;
     std::vector<SectionByteSpan> section_command_ranges;
@@ -471,10 +472,31 @@ ParsedSectionsDetail parse_sections_detailed(std::string_view latex_source) {
                     latex_source.substr(
                         argument_span->content_start,
                         argument_span->content_end - argument_span->content_start));
-                if (!label_key.empty() && !detail.sections.empty() &&
-                    !detail.sections.back().label.has_value() &&
-                    nested_environment_depth == last_section_environment_depth) {
-                    detail.sections.back().label = label_key;
+                if (!label_key.empty()) {
+                    const std::size_t label_line = line_number_at_offset(
+                        latex_source, command_start, tracked_offset, tracked_line);
+                    std::optional<std::string> context_title;
+                    if (!detail.sections.empty()) {
+                        context_title = detail.sections.back().title;
+                    }
+                    const bool already_recorded = std::any_of(
+                        detail.labels.begin(),
+                        detail.labels.end(),
+                        [&label_key](const LatexLabelEntry& existing) {
+                            return existing.label == label_key;
+                        });
+                    if (!already_recorded) {
+                        detail.labels.push_back(LatexLabelEntry{
+                            .label = label_key,
+                            .context_title = std::move(context_title),
+                            .line_number = label_line,
+                        });
+                    }
+                    if (!detail.sections.empty() &&
+                        !detail.sections.back().label.has_value() &&
+                        nested_environment_depth == last_section_environment_depth) {
+                        detail.sections.back().label = label_key;
+                    }
                 }
                 scan_offset = argument_span->next_offset;
                 continue;
@@ -1998,6 +2020,7 @@ void LatexController::hydrate_source_locked(std::string loaded_source) {
 
     if (source_text_.empty()) {
         sections_.clear();
+        labels_.clear();
         section_metadata_ = SectionParseMetadata{};
         return;
     }
@@ -2039,6 +2062,7 @@ void LatexController::reparse_sections_locked() {
     ParsedSectionsDetail parsed_detail = parse_sections_detailed(source_text_);
     ++section_parse_count_;
     sections_ = std::move(parsed_detail.sections);
+    labels_ = std::move(parsed_detail.labels);
     section_metadata_.body_start_offset = parsed_detail.body_start_offset;
     section_metadata_.has_unclosed_command = parsed_detail.has_unclosed_command;
 
@@ -2195,6 +2219,10 @@ void LatexController::apply_source_update_locked(std::string updated_source) {
     const std::ptrdiff_t line_delta =
         static_cast<std::ptrdiff_t>(count_newlines_in_span(new_lines_span)) -
         static_cast<std::ptrdiff_t>(count_newlines_in_span(old_lines_span));
+    const std::size_t old_edit_end_line =
+        (line_delta != 0)
+            ? (1U + count_newlines_in_span(std::string_view(source_text_).substr(0, old_line_end)))
+            : 0U;
 
     bool overlaps_multiline_structural_span = false;
     for (const ByteRange& structural_range : section_metadata_.multiline_structural_ranges) {
@@ -2237,6 +2265,14 @@ void LatexController::apply_source_update_locked(std::string updated_source) {
                     apply_signed_delta(structural_range.start_offset, byte_delta);
                 structural_range.end_offset =
                     apply_signed_delta(structural_range.end_offset, byte_delta);
+            }
+        }
+        if (line_delta != 0) {
+            for (LatexLabelEntry& label_entry : labels_) {
+                if (label_entry.line_number > old_edit_end_line) {
+                    label_entry.line_number =
+                        apply_signed_delta(label_entry.line_number, line_delta);
+                }
             }
         }
         return;
@@ -2609,6 +2645,203 @@ std::vector<project_fs::QuickOpenEntry> LatexController::search_files(
     std::string_view query, std::size_t max_results) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return file_index_.search(query, max_results);
+}
+
+std::string LatexController::format_cite_command(std::string_view cite_key) {
+    const std::string_view trimmed_key = TextUtils::trim_view(cite_key);
+    if (trimmed_key.empty()) {
+        return {};
+    }
+    std::string command = "\\cite{";
+    command.append(trimmed_key);
+    command.push_back('}');
+    return command;
+}
+
+std::string LatexController::format_ref_command(std::string_view label_key) {
+    const std::string_view trimmed_label = TextUtils::trim_view(label_key);
+    if (trimmed_label.empty()) {
+        return {};
+    }
+    std::string command = "\\ref{";
+    command.append(trimmed_label);
+    command.push_back('}');
+    return command;
+}
+
+std::vector<BibEntry> LatexController::filter_bib_entries(
+    std::string_view query, std::size_t max_results) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (max_results == 0 || bibliography_.empty()) {
+        return {};
+    }
+
+    const std::string_view trimmed_query = TextUtils::trim_view(query);
+    if (trimmed_query.empty()) {
+        const std::size_t count = std::min(max_results, bibliography_.size());
+        return std::vector<BibEntry>(
+            bibliography_.begin(), bibliography_.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+
+    const std::string lowered_query = TextUtils::to_lower_ascii(trimmed_query);
+
+    struct RankedBibMatch {
+        int rank = 3;
+        std::size_t original_index = 0;
+    };
+
+    std::vector<RankedBibMatch> ranked_matches;
+    ranked_matches.reserve(bibliography_.size());
+    for (std::size_t entry_index = 0; entry_index < bibliography_.size(); ++entry_index) {
+        const BibEntry& bib_entry = bibliography_[entry_index];
+        const std::string lowered_key = TextUtils::to_lower_ascii(bib_entry.cite_key);
+        int match_rank = -1;
+
+        if (lowered_key == lowered_query) {
+            match_rank = 0;
+        } else if (lowered_key.find(lowered_query) == 0) {
+            match_rank = 1;
+        } else if (lowered_key.find(lowered_query) != std::string::npos) {
+            match_rank = 2;
+        } else if (
+            (bib_entry.author.has_value() &&
+             TextUtils::contains_ignore_case_ascii(*bib_entry.author, lowered_query)) ||
+            (bib_entry.title.has_value() &&
+             TextUtils::contains_ignore_case_ascii(*bib_entry.title, lowered_query)) ||
+            (bib_entry.year.has_value() &&
+             TextUtils::contains_ignore_case_ascii(*bib_entry.year, lowered_query))) {
+            match_rank = 3;
+        }
+
+        if (match_rank >= 0) {
+            ranked_matches.push_back(RankedBibMatch{
+                .rank = match_rank,
+                .original_index = entry_index,
+            });
+        }
+    }
+
+    std::stable_sort(
+        ranked_matches.begin(),
+        ranked_matches.end(),
+        [](const RankedBibMatch& left, const RankedBibMatch& right) {
+            if (left.rank != right.rank) {
+                return left.rank < right.rank;
+            }
+            return left.original_index < right.original_index;
+        });
+
+    const std::size_t result_count = std::min(max_results, ranked_matches.size());
+    std::vector<BibEntry> results;
+    results.reserve(result_count);
+    for (std::size_t match_index = 0; match_index < result_count; ++match_index) {
+        results.push_back(bibliography_[ranked_matches[match_index].original_index]);
+    }
+    return results;
+}
+
+std::vector<LatexLabelEntry> LatexController::collect_labels() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return labels_;
+}
+
+std::vector<LatexLabelEntry> LatexController::filter_labels(
+    std::string_view query, std::size_t max_results) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (max_results == 0 || labels_.empty()) {
+        return {};
+    }
+
+    const std::string_view trimmed_query = TextUtils::trim_view(query);
+    if (trimmed_query.empty()) {
+        const std::size_t count = std::min(max_results, labels_.size());
+        return std::vector<LatexLabelEntry>(
+            labels_.begin(), labels_.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+
+    const std::string lowered_query = TextUtils::to_lower_ascii(trimmed_query);
+
+    struct RankedLabelMatch {
+        int rank = 3;
+        std::size_t original_index = 0;
+    };
+
+    std::vector<RankedLabelMatch> ranked_matches;
+    ranked_matches.reserve(labels_.size());
+    for (std::size_t entry_index = 0; entry_index < labels_.size(); ++entry_index) {
+        const LatexLabelEntry& label_entry = labels_[entry_index];
+        const std::string lowered_label = TextUtils::to_lower_ascii(label_entry.label);
+        int match_rank = -1;
+
+        if (lowered_label == lowered_query) {
+            match_rank = 0;
+        } else if (lowered_label.find(lowered_query) == 0) {
+            match_rank = 1;
+        } else if (lowered_label.find(lowered_query) != std::string::npos) {
+            match_rank = 2;
+        } else if (
+            label_entry.context_title.has_value() &&
+            TextUtils::contains_ignore_case_ascii(*label_entry.context_title, lowered_query)) {
+            match_rank = 3;
+        }
+
+        if (match_rank >= 0) {
+            ranked_matches.push_back(RankedLabelMatch{
+                .rank = match_rank,
+                .original_index = entry_index,
+            });
+        }
+    }
+
+    std::stable_sort(
+        ranked_matches.begin(),
+        ranked_matches.end(),
+        [](const RankedLabelMatch& left, const RankedLabelMatch& right) {
+            if (left.rank != right.rank) {
+                return left.rank < right.rank;
+            }
+            return left.original_index < right.original_index;
+        });
+
+    const std::size_t result_count = std::min(max_results, ranked_matches.size());
+    std::vector<LatexLabelEntry> results;
+    results.reserve(result_count);
+    for (std::size_t match_index = 0; match_index < result_count; ++match_index) {
+        results.push_back(labels_[ranked_matches[match_index].original_index]);
+    }
+    return results;
+}
+
+bool LatexController::insert_cite_key(std::string_view cite_key) {
+    const std::string command = format_cite_command(cite_key);
+    if (command.empty()) {
+        return false;
+    }
+    return insert_snippet_at_end(command);
+}
+
+bool LatexController::insert_ref_label(std::string_view label_key) {
+    const std::string command = format_ref_command(label_key);
+    if (command.empty()) {
+        return false;
+    }
+    return insert_snippet_at_end(command);
+}
+
+bool LatexController::insert_snippet_at_end(std::string_view snippet) {
+    const std::string_view trimmed_snippet = TextUtils::trim_view(snippet);
+    if (trimmed_snippet.empty()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string updated_source = source_text_;
+    if (!updated_source.empty() && !TextUtils::is_ascii_whitespace(updated_source.back())) {
+        updated_source.push_back(' ');
+    }
+    updated_source.append(trimmed_snippet);
+    apply_source_update_locked(std::move(updated_source));
+    return true;
 }
 
 void LatexController::set_source_text(std::string updated_source) {
