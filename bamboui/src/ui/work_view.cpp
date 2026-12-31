@@ -6,18 +6,15 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <vector>
 
 #include "core/providers.hpp"
+#include "core/text_utils.hpp"
 #include "ui/latex_view.hpp"
 #include "ui/shell.hpp"
 
@@ -29,34 +26,35 @@ struct WorkLayoutConfig {
     float default_window_width = 1280.0f;
     float default_window_height = 800.0f;
     float side_by_side_min_width = 820.0f;
-    float toolbar_min_height = 50.0f;
+    float toolbar_min_height = 44.0f;
     float toolbar_padding_x = 18.0f;
     float toolbar_padding_y = 8.0f;
-    float pane_padding = 16.0f;
+    float pane_gap = 8.0f;
+    float feedback_header_padding_x = 16.0f;
     float feedback_stacked_min_height = 220.0f;
     float feedback_card_accent_width = 3.0f;
     float poll_interval_seconds = 0.05f;
     std::size_t max_quote_preview_chars = 160;
-    std::size_t max_passage_preview_chars = 260;
+    std::size_t max_passage_preview_chars = 280;
 };
 
 struct WorkSplitConfig {
     const char* split_key = "cowriter_work_editor_feedback_split";
-    float default_editor_ratio = 0.65f;
+    float default_editor_ratio = 0.72f;
     float min_editor_width = 360.0f;
-    float min_feedback_width = 280.0f;
+    float min_feedback_width = 300.0f;
     float handle_thickness = 6.0f;
     float line_thickness = 1.0f;
 };
 
 struct WorkEditorConfig {
     float font_size = 14.5f;
-    float padding_x = 14.0f;
+    float padding_x = 18.0f;
     float min_width = 220.0f;
     float min_height_wide = 260.0f;
     float min_height_stacked = 220.0f;
-    float chrome_vertical_overhead = 170.0f;
-    float stacked_editor_height_ratio = 0.52f;
+    float chrome_vertical_overhead = 156.0f;
+    float stacked_editor_height_ratio = 0.54f;
 };
 
 inline constexpr WorkLayoutConfig kWorkLayoutConfig{};
@@ -79,32 +77,70 @@ struct SelectedModelTarget {
 };
 
 struct IssueCategoryMeta {
-    const char* label = "";
+    const char* singular_label = "";
+    const char* lowercase_label = "";
+    const char* uppercase_label = "";
+    const char* plural_label = "";
     const char* badge_mark = "";
     const char* legend_description = "";
 };
 
-std::string format_hex_color(RgbHex color_value) {
-    char hex_buffer[16];
-    std::snprintf(hex_buffer, sizeof(hex_buffer), "#%06x", color_value.rgb & 0xFFFFFFu);
-    return std::string(hex_buffer);
-}
-
 IssueCategoryMeta issue_category_meta(IssueType issue_type) {
     switch (issue_type) {
         case IssueType::Spelling:
-            return IssueCategoryMeta{"Spelling", "Aa", "Misspelled words"};
+            return IssueCategoryMeta{
+                "Spelling",
+                "spelling",
+                "SPELLING",
+                "Spelling",
+                "Aa",
+                "Misspelled words",
+            };
         case IssueType::Grammar:
-            return IssueCategoryMeta{"Grammar", "G", "Grammatical errors"};
+            return IssueCategoryMeta{
+                "Grammar",
+                "grammar",
+                "GRAMMAR",
+                "Grammar",
+                "G",
+                "Grammatical errors",
+            };
         case IssueType::Claim:
             return IssueCategoryMeta{
-                "Claim", "!", "False or unsupported claims, or ones that contradict your essay"};
+                "Claim",
+                "claim",
+                "CLAIM",
+                "Claims",
+                "!",
+                "False or unsupported claims, or ones that contradict your essay",
+            };
         case IssueType::Style:
-            return IssueCategoryMeta{"Style", "S", "Unclear or off-tone wording"};
+            return IssueCategoryMeta{
+                "Style",
+                "style",
+                "STYLE",
+                "Style",
+                "S",
+                "Unclear or off-tone wording",
+            };
         case IssueType::Source:
-            return IssueCategoryMeta{"Source", "[]", "Claims backed up by your sources"};
+            return IssueCategoryMeta{
+                "Source",
+                "source",
+                "SOURCE",
+                "Sources",
+                "[ ]",
+                "Claims your sources back up, ready to cite (Check sources)",
+            };
     }
-    return IssueCategoryMeta{"Style", "S", "Unclear or off-tone wording"};
+    return IssueCategoryMeta{
+        "Style",
+        "style",
+        "STYLE",
+        "Style",
+        "S",
+        "Unclear or off-tone wording",
+    };
 }
 
 IssuePalette issue_palette_for(const Palette& palette, IssueType issue_type) {
@@ -116,54 +152,6 @@ IssuePalette issue_palette_for(const Palette& palette, IssueType issue_type) {
         case IssueType::Source: return palette.source;
     }
     return palette.style;
-}
-
-std::string collapse_and_truncate(std::string_view raw_text, std::size_t max_chars) {
-    std::string single_line;
-    single_line.reserve(raw_text.size());
-    bool previous_was_space = true;
-    for (unsigned char byte : raw_text) {
-        if (std::isspace(byte) != 0) {
-            if (!previous_was_space) {
-                single_line.push_back(' ');
-                previous_was_space = true;
-            }
-        } else {
-            single_line.push_back(static_cast<char>(byte));
-            previous_was_space = false;
-        }
-    }
-    if (!single_line.empty() && single_line.back() == ' ') {
-        single_line.pop_back();
-    }
-
-    // Count UTF-8 codepoints so truncation never splits a multi-byte sequence.
-    std::size_t codepoint_count = 0;
-    std::size_t cut_byte_offset = single_line.size();
-    for (std::size_t byte_index = 0; byte_index < single_line.size();) {
-        const unsigned char leading_byte = static_cast<unsigned char>(single_line[byte_index]);
-        std::size_t sequence_length = 1;
-        if ((leading_byte & 0x80u) == 0x00u) {
-            sequence_length = 1;
-        } else if ((leading_byte & 0xE0u) == 0xC0u) {
-            sequence_length = 2;
-        } else if ((leading_byte & 0xF0u) == 0xE0u) {
-            sequence_length = 3;
-        } else if ((leading_byte & 0xF8u) == 0xF0u) {
-            sequence_length = 4;
-        }
-        ++codepoint_count;
-        if (codepoint_count == max_chars && byte_index + sequence_length < single_line.size()) {
-            cut_byte_offset = byte_index;
-            break;
-        }
-        byte_index = std::min(single_line.size(), byte_index + sequence_length);
-    }
-
-    if (cut_byte_offset < single_line.size()) {
-        return single_line.substr(0, cut_byte_offset) + "...";
-    }
-    return single_line;
 }
 
 float compute_available_content_width(bamboo::Ui& ui, bool sidebar_collapsed) {
@@ -278,39 +266,41 @@ bamboo::Element build_toolbar_button(
     bool primary,
     bool active,
     bool disabled,
-    float height = 30.0f) {
+    float height = 28.0f,
+    float radius = 6.0f,
+    float font_size = 12.0f) {
     using namespace bamboo;
     button::ButtonProps button_props;
     button_props.value = label;
-    button_props.size = 12.5f;
+    button_props.size = font_size;
     button_props.weight = primary ? "semibold" : "medium";
     button_props.fit_content = true;
     button_props.height = height;
-    button_props.padding_x = 11.0f;
-    button_props.radius = metrics::kRadiusControl;
+    button_props.padding_x = 10.0f;
+    button_props.radius = radius;
     button_props.border = !primary;
     button_props.border_width = 1.0f;
 
     if (disabled) {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border_soft);
-        button_props.text_color = format_hex_color(palette.text_3);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border_soft.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
         button_props.hover = false;
     } else if (primary) {
-        button_props.background = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.accent_ink);
-        button_props.hover_background = format_hex_color(palette.focus);
+        button_props.background = TextUtils::format_hex_rgb(palette.accent.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.accent_ink.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.focus.rgb);
     } else if (active) {
-        button_props.background = format_hex_color(palette.active);
-        button_props.border_color = format_hex_color(palette.accent);
-        button_props.text_color = format_hex_color(palette.text);
-        button_props.hover_background = format_hex_color(palette.hover);
+        button_props.background = TextUtils::format_hex_rgb(palette.active.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
     } else {
-        button_props.background = format_hex_color(palette.elevated);
-        button_props.border_color = format_hex_color(palette.border);
-        button_props.text_color = format_hex_color(palette.text_2);
-        button_props.hover_background = format_hex_color(palette.hover);
-        button_props.hover_text_color = format_hex_color(palette.text);
+        button_props.background = TextUtils::format_hex_rgb(palette.elevated.rgb);
+        button_props.border_color = TextUtils::format_hex_rgb(palette.border.rgb);
+        button_props.text_color = TextUtils::format_hex_rgb(palette.text_2.rgb);
+        button_props.hover_background = TextUtils::format_hex_rgb(palette.hover.rgb);
+        button_props.hover_text_color = TextUtils::format_hex_rgb(palette.text.rgb);
     }
 
     Element button_element = button::build(button_props);
@@ -319,6 +309,99 @@ bamboo::Element build_toolbar_button(
         button_element.cursor(Cursor::Hand);
     }
     return button_element;
+}
+
+bamboo::Element build_segmented_mode_tab(
+    const std::string& label,
+    const Palette& palette,
+    bool active) {
+    using namespace bamboo;
+    Element tab = div()
+                      .flex()
+                      .items_center()
+                      .justify_center()
+                      .h(px(24.0f))
+                      .px(10.0f)
+                      .rounded(metrics::kRadiusSm)
+                      .cursor(Cursor::Hand)
+                      .shrink(0.0f);
+    if (active) {
+        tab.bg(to_bamboo_color(palette.elevated))
+            .border(1.0f, to_bamboo_color(palette.border_soft));
+    } else {
+        Style hover_style = tab.style();
+        hover_style.bg = to_bamboo_color(palette.hover);
+        tab.hover_style(hover_style);
+    }
+    tab.child(ui_label(
+        label,
+        11.5f,
+        to_bamboo_color(active ? palette.text : palette.text_2),
+        active ? FontWeight::SemiBold : FontWeight::Medium));
+    return tab;
+}
+
+bamboo::Element build_pill_action_button(
+    const std::string& label,
+    const Palette& palette,
+    bool primary,
+    bool disabled,
+    const char* icon_markup = nullptr) {
+    using namespace bamboo;
+
+    Element pill = div()
+                       .flex()
+                       .items_center()
+                       .justify_center()
+                       .grow(1.0f)
+                       .basis(px(0.0f))
+                       .gap(6.0f)
+                       .h(px(30.0f))
+                       .px(10.0f)
+                       .rounded_full();
+
+    if (primary) {
+        pill.bg(to_bamboo_color(disabled ? with_alpha(palette.accent, 50) : palette.accent));
+        if (!disabled) {
+            pill.cursor(Cursor::Hand);
+            Style hover_style = pill.style();
+            hover_style.bg = to_bamboo_color(palette.focus);
+            pill.hover_style(hover_style);
+        }
+        if (icon_markup != nullptr) {
+            pill.child(svg_icon(
+                icon_markup,
+                13.0f,
+                to_bamboo_color(disabled ? with_alpha(palette.accent_ink, 65) : palette.accent_ink)));
+        }
+        pill.child(ui_label(
+            label,
+            12.0f,
+            to_bamboo_color(disabled ? with_alpha(palette.accent_ink, 65) : palette.accent_ink),
+            FontWeight::SemiBold));
+    } else {
+        pill.bg(to_bamboo_color(palette.sidebar))
+            .border(1.0f, to_bamboo_color(disabled ? palette.border_soft : palette.border));
+        if (!disabled) {
+            pill.cursor(Cursor::Hand);
+            Style hover_style = pill.style();
+            hover_style.bg = to_bamboo_color(palette.hover);
+            pill.hover_style(hover_style);
+        }
+        if (icon_markup != nullptr) {
+            pill.child(svg_icon(
+                icon_markup,
+                13.0f,
+                to_bamboo_color(disabled ? palette.text_3 : palette.text_2)));
+        }
+        pill.child(ui_label(
+            label,
+            12.0f,
+            to_bamboo_color(disabled ? palette.text_3 : palette.text),
+            FontWeight::Medium));
+    }
+
+    return pill;
 }
 
 bamboo::Element build_save_status_badge(
@@ -339,7 +422,7 @@ bamboo::Element build_save_status_badge(
         border_color = with_alpha(palette.status_running, 45);
         background_color = with_alpha(palette.status_running, palette.dark ? 12 : 10);
     } else if (work_snapshot.dirty) {
-        badge_label = "Unsaved changes";
+        badge_label = "Unsaved";
         dot_color = palette.status_warning;
         text_color = palette.status_warning;
         border_color = palette.warning_border();
@@ -350,8 +433,8 @@ bamboo::Element build_save_status_badge(
                                .flex()
                                .items_center()
                                .gap(6.0f)
-                               .h(px(24.0f))
-                               .px(9.0f)
+                               .h(px(22.0f))
+                               .px(8.0f)
                                .rounded_full()
                                .bg(to_bamboo_color(background_color))
                                .border(1.0f, to_bamboo_color(border_color))
@@ -359,7 +442,7 @@ bamboo::Element build_save_status_badge(
     status_badge.child(
         div().size(px(6.0f), px(6.0f)).rounded_full().bg(to_bamboo_color(dot_color)));
     status_badge.child(
-        ui_label(badge_label, 11.5f, to_bamboo_color(text_color), FontWeight::Medium));
+        ui_label(badge_label, 11.0f, to_bamboo_color(text_color), FontWeight::Medium));
     return status_badge;
 }
 
@@ -375,24 +458,24 @@ bamboo::Element build_off_topic_banner(
 
     Element warning_banner = div()
                                  .flex_col()
-                                 .gap(4.0f)
+                                 .gap(2.0f)
                                  .full_width()
-                                 .px(12.0f)
-                                 .py(10.0f)
+                                 .px(10.0f)
+                                 .py(8.0f)
                                  .rounded(metrics::kRadiusMd)
                                  .bg(to_bamboo_color(palette.claim.background))
                                  .border(1.0f, to_bamboo_color(palette.claim.ink))
                                  .shrink(0.0f);
 
     Element heading_row = div().flex().items_center().gap(6.0f);
-    heading_row.child(svg_icon(icons::kWarning, 14.0f, to_bamboo_color(palette.claim.ink)));
+    heading_row.child(svg_icon(icons::kWarning, 13.0f, to_bamboo_color(palette.claim.ink)));
     heading_row.child(
-        ui_label("Off topic", 12.5f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+        ui_label("Off topic", 12.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
     warning_banner.child(heading_row);
 
     warning_banner.child(text(explanation)
                              .text_size(12.0f)
-                             .leading(1.45f)
+                             .leading(1.42f)
                              .text_color(to_bamboo_color(palette.text_2))
                              .text_wrap(TextWrap::Wrap));
     return warning_banner;
@@ -415,12 +498,15 @@ bamboo::Element build_issue_card(
                        .full_width()
                        .rounded(metrics::kRadiusMd)
                        .bg(to_bamboo_color(is_selected ? palette.hover : palette.elevated))
-                       .border(1.0f, to_bamboo_color(is_selected ? palette.border : palette.border_soft))
+                       .border(
+                           1.0f,
+                           to_bamboo_color(is_selected ? palette.border : palette.border_soft))
                        .cursor(Cursor::Hand)
                        .shrink(0.0f);
 
     Style card_hover_style = card.style();
     card_hover_style.bg = to_bamboo_color(palette.hover);
+    card_hover_style.border_color = to_bamboo_color(palette.border);
     card.hover_style(card_hover_style);
 
     card.on_click([work_controller, project_id = active_project.id, issue_id = issue.id, &ui]() {
@@ -428,7 +514,7 @@ bamboo::Element build_issue_card(
         ui.request_repaint();
     });
 
-    // Left color-coded accent bar matching Cowriter's issue palette.
+    // Left 3px issue-color bar matching desktop/src/views/work/mod.rs.
     card.child(div()
                    .w(px(kWorkLayoutConfig.feedback_card_accent_width))
                    .h(pct(100.0f))
@@ -438,14 +524,14 @@ bamboo::Element build_issue_card(
                    .shrink(0.0f));
 
     Element card_body =
-        div().flex_col().grow(1.0f).basis(px(0.0f)).gap(7.0f).px(12.0f).py(10.0f);
+        div().flex_col().grow(1.0f).basis(px(0.0f)).gap(6.0f).pl(11.0f).pr(12.0f).pt(11.0f).pb(10.0f);
 
-    // Category badge row
-    Element category_row = div().flex().items_center().gap(6.0f);
+    // Category badge row: 17x17 mark + UPPERCASE label (matching desktop/).
+    Element category_row = div().flex().items_center().gap(5.0f);
     Element mark_badge = div()
-                             .min_w(px(19.0f))
-                             .h(px(18.0f))
-                             .px(4.0f)
+                             .min_w(px(17.0f))
+                             .h(px(17.0f))
+                             .px(3.0f)
                              .flex()
                              .items_center()
                              .justify_center()
@@ -453,20 +539,22 @@ bamboo::Element build_issue_card(
                              .bg(to_bamboo_color(category_colors.background))
                              .shrink(0.0f);
     mark_badge.child(ui_label(
-        category_meta.badge_mark, 10.0f, to_bamboo_color(category_colors.ink), FontWeight::Bold));
+        category_meta.badge_mark, 9.5f, to_bamboo_color(category_colors.ink), FontWeight::Bold));
     category_row.child(mark_badge);
     category_row.child(ui_label(
-        category_meta.label, 11.5f, to_bamboo_color(category_colors.ink), FontWeight::SemiBold));
+        category_meta.uppercase_label,
+        10.5f,
+        to_bamboo_color(category_colors.ink),
+        FontWeight::Bold));
     card_body.child(category_row);
 
-    // Quote preview
+    // Quote preview with curly quotes, truncated to 160 codepoints.
     if (!issue.quote.empty()) {
-        const std::string truncated_quote =
-            collapse_and_truncate(issue.quote, kWorkLayoutConfig.max_quote_preview_chars);
-        card_body.child(text("\"" + truncated_quote + "\"")
+        const std::string truncated_quote = TextUtils::collapse_and_truncate_utf8(
+            issue.quote, kWorkLayoutConfig.max_quote_preview_chars);
+        card_body.child(text("\xE2\x80\x9C" + truncated_quote + "\xE2\x80\x9D")
                             .text_size(12.5f)
-                            .leading(1.45f)
-                            .font_weight(FontWeight::Medium)
+                            .leading(1.44f)
                             .text_color(to_bamboo_color(palette.text))
                             .text_wrap(TextWrap::Wrap));
     }
@@ -475,7 +563,7 @@ bamboo::Element build_issue_card(
     if (!issue.explanation.empty()) {
         card_body.child(text(issue.explanation)
                             .text_size(12.0f)
-                            .leading(1.45f)
+                            .leading(1.5f)
                             .text_color(to_bamboo_color(palette.text_2))
                             .text_wrap(TextWrap::Wrap));
     }
@@ -494,23 +582,22 @@ bamboo::Element build_issue_card(
                                  .flex_col()
                                  .gap(3.0f)
                                  .full_width()
-                                 .px(9.0f)
-                                 .py(7.0f)
-                                 .rounded(metrics::kRadiusSm)
-                                 .bg(to_bamboo_color(palette.bg))
-                                 .border(1.0f, to_bamboo_color(palette.border_soft));
+                                 .px(8.0f)
+                                 .py(6.0f)
+                                 .rounded(6.0f)
+                                 .bg(to_bamboo_color(palette.bg));
         source_box.child(ui_label(
-            verdict_heading, 10.0f, to_bamboo_color(palette.text_3), FontWeight::SemiBold));
+            verdict_heading, 10.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
         if (!source_heading.empty()) {
             source_box.child(ui_label(
                 source_heading, 12.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
         }
         if (!source_info.passage.empty()) {
             source_box.child(
-                text(collapse_and_truncate(
+                text(TextUtils::collapse_and_truncate_utf8(
                          source_info.passage, kWorkLayoutConfig.max_passage_preview_chars))
-                    .text_size(11.5f)
-                    .leading(1.4f)
+                    .text_size(12.0f)
+                    .leading(1.42f)
                     .text_color(to_bamboo_color(palette.text_2))
                     .text_wrap(TextWrap::Wrap));
         }
@@ -523,28 +610,28 @@ bamboo::Element build_issue_card(
                                      .flex_col()
                                      .gap(2.0f)
                                      .full_width()
-                                     .px(9.0f)
-                                     .py(7.0f)
-                                     .rounded(metrics::kRadiusSm)
-                                     .bg(to_bamboo_color(palette.bg))
-                                     .border(1.0f, to_bamboo_color(palette.border_soft));
+                                     .px(8.0f)
+                                     .py(6.0f)
+                                     .rounded(6.0f)
+                                     .bg(to_bamboo_color(palette.bg));
         suggestion_box.child(ui_label(
-            "SUGGESTION", 10.0f, to_bamboo_color(palette.text_3), FontWeight::SemiBold));
+            "SUGGESTION", 10.0f, to_bamboo_color(palette.text_3), FontWeight::Medium));
         const std::string suggestion_display =
             issue.suggestion->empty() ? "Remove this text" : *issue.suggestion;
         suggestion_box.child(text(suggestion_display)
                                  .text_size(12.0f)
-                                 .leading(1.4f)
-                                 .text_color(to_bamboo_color(palette.text))
+                                 .leading(1.42f)
+                                 .text_color(to_bamboo_color(
+                                     issue.suggestion->empty() ? palette.text_2 : palette.text))
                                  .text_wrap(TextWrap::Wrap));
         card_body.child(suggestion_box);
     }
 
-    // Action buttons: Apply Suggestion + Dismiss
+    // Action buttons: Apply + Dismiss (matching desktop/ height 24px, radius 6px).
     Element actions_row = div().flex().items_center().justify_end().gap(6.0f).full_width();
     if (issue.suggestion.has_value()) {
         Element apply_button =
-            build_toolbar_button("Apply Suggestion", palette, true, false, false, 26.0f);
+            build_toolbar_button("Apply", palette, true, false, false, 24.0f, 6.0f, 11.5f);
         apply_button.on_click(
             [work_controller, active_project, issue_id = issue.id, &ui]() {
                 if (work_controller->apply_issue_suggestion(active_project, issue_id)) {
@@ -554,7 +641,8 @@ bamboo::Element build_issue_card(
         actions_row.child(apply_button);
     }
 
-    Element dismiss_button = build_toolbar_button("Dismiss", palette, false, false, false, 26.0f);
+    Element dismiss_button =
+        build_toolbar_button("Dismiss", palette, false, false, false, 24.0f, 6.0f, 11.5f);
     dismiss_button.on_click(
         [work_controller, project_id = active_project.id, issue_id = issue.id, &ui]() {
             work_controller->dismiss_issue(project_id, issue_id);
@@ -575,55 +663,88 @@ bamboo::Element build_category_filter_row(
     const Palette& palette) {
     using namespace bamboo;
 
-    Element filter_row = div().flex().items_center().wrap().gap(5.0f).full_width().shrink(0.0f);
+    Element filter_row = div()
+                             .flex()
+                             .items_center()
+                             .wrap()
+                             .gap(6.0f)
+                             .full_width()
+                             .px(kWorkLayoutConfig.feedback_header_padding_x)
+                             .pb(10.0f)
+                             .shrink(0.0f);
 
-    auto build_filter_pill = [&](const std::string& pill_label,
+    auto build_filter_chip = [&](const std::string& chip_label,
+                                 std::size_t chip_count,
                                  bool selected,
+                                 std::optional<RgbHex> swatch_color,
                                  std::optional<IssueType> target_filter) {
-        Element pill = div()
+        Element chip = div()
                            .flex()
                            .items_center()
-                           .h(px(22.0f))
-                           .px(8.0f)
+                           .h(px(24.0f))
+                           .px(9.0f)
+                           .gap(5.0f)
                            .rounded_full()
-                           .bg(to_bamboo_color(selected ? palette.active : palette.bg))
+                           .bg(to_bamboo_color(selected ? palette.active : palette.sidebar))
                            .border(
                                1.0f,
-                               to_bamboo_color(selected ? palette.accent : palette.border_soft))
+                               to_bamboo_color(selected ? palette.text_3 : palette.border_soft))
                            .cursor(Cursor::Hand)
                            .shrink(0.0f);
-        pill.child(ui_label(
-            pill_label,
+        if (swatch_color.has_value()) {
+            chip.child(div()
+                           .size(px(8.0f), px(8.0f))
+                           .rounded_full()
+                           .bg(to_bamboo_color(*swatch_color))
+                           .shrink(0.0f));
+        }
+        chip.child(ui_label(
+            chip_label,
             11.0f,
             to_bamboo_color(selected ? palette.text : palette.text_2),
-            selected ? FontWeight::SemiBold : FontWeight::Regular));
-        pill.on_click([work_controller, project_id, target_filter, &ui]() {
-            work_controller->set_issue_filter(project_id, target_filter);
+            selected ? FontWeight::Medium : FontWeight::Regular));
+        chip.child(ui_label(
+            std::to_string(chip_count),
+            11.0f,
+            to_bamboo_color(palette.text_3)));
+        chip.on_click([work_controller, project_id, target_filter, &ui]() {
+            const bool toggle_off = target_filter.has_value();
+            if (toggle_off) {
+                work_controller->set_issue_filter(project_id, target_filter);
+            } else {
+                work_controller->set_issue_filter(project_id, std::nullopt);
+            }
             ui.request_repaint();
         });
-        return pill;
+        return chip;
     };
 
-    filter_row.child(build_filter_pill(
-        "All (" + std::to_string(work_snapshot.issues.size()) + ")",
+    filter_row.child(build_filter_chip(
+        "All",
+        work_snapshot.issues.size(),
         !work_snapshot.issue_filter.has_value(),
+        std::nullopt,
         std::nullopt));
 
+    // Show all 5 category chips with color swatches, matching desktop/src/views/work/mod.rs.
     for (IssueType issue_type : kAllIssueTypes) {
         const std::size_t category_count = static_cast<std::size_t>(std::count_if(
             work_snapshot.issues.begin(),
             work_snapshot.issues.end(),
             [issue_type](const ProofreadIssue& issue) { return issue.kind == issue_type; }));
-        if (category_count == 0) {
-            continue;
-        }
         const IssueCategoryMeta meta = issue_category_meta(issue_type);
+        const IssuePalette category_colors = issue_palette_for(palette, issue_type);
         const bool is_selected =
             work_snapshot.issue_filter.has_value() && *work_snapshot.issue_filter == issue_type;
-        filter_row.child(build_filter_pill(
-            std::string(meta.label) + " (" + std::to_string(category_count) + ")",
+        const std::optional<IssueType> next_filter =
+            is_selected ? std::nullopt : std::optional<IssueType>(issue_type);
+        Element chip = build_filter_chip(
+            meta.plural_label,
+            category_count,
             is_selected,
-            issue_type));
+            category_colors.ink,
+            next_filter);
+        filter_row.child(chip);
     }
 
     return filter_row;
@@ -634,6 +755,7 @@ bamboo::Element build_feedback_pane(
     const std::shared_ptr<WorkController>& work_controller,
     const Project& active_project,
     const WorkDraftSnapshot& work_snapshot,
+    const std::optional<SelectedModelTarget>& selected_model,
     const Palette& palette,
     bool side_by_side) {
     using namespace bamboo;
@@ -649,26 +771,106 @@ bamboo::Element build_feedback_pane(
         pane.full_width().min_h(px(kWorkLayoutConfig.feedback_stacked_min_height));
     }
 
-    // Feedback header
+    // Feedback header matching desktop/: px(16), pt(10), pb(8), 13px semibold.
     Element header = div()
                          .flex()
                          .items_center()
                          .justify_between()
                          .full_width()
-                         .px(kWorkLayoutConfig.pane_padding)
-                         .py(12.0f)
+                         .px(kWorkLayoutConfig.feedback_header_padding_x)
+                         .pt(10.0f)
+                         .pb(8.0f)
                          .shrink(0.0f);
-    header.child(ui_label("Feedback", 13.5f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+    header.child(ui_label("Feedback", 13.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
 
     if (work_snapshot.has_reviewed || !work_snapshot.issues.empty()) {
         const std::size_t open_count = work_snapshot.issues.size();
         const std::string count_label = std::to_string(open_count) + " open";
-        header.child(ui_label(count_label, 11.5f, to_bamboo_color(palette.text_3)));
+        header.child(ui_label(count_label, 11.0f, to_bamboo_color(palette.text_3)));
     }
     pane.child(header);
-    pane.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
 
-    // Scrollable feedback body
+    // Primary action row inside Feedback pane (Check sources + Review draft pills), matching desktop/.
+    Element action_row = div()
+                             .flex()
+                             .items_center()
+                             .gap(8.0f)
+                             .full_width()
+                             .px(kWorkLayoutConfig.feedback_header_padding_x)
+                             .pb(10.0f)
+                             .shrink(0.0f);
+
+    Element check_sources_button = build_pill_action_button(
+        "Check sources",
+        palette,
+        false,
+        true,
+        icons::kCite);
+    action_row.child(check_sources_button);
+
+    const bool can_review =
+        selected_model.has_value() && !work_snapshot.reviewing && work_snapshot.word_count > 0;
+    Element review_button = build_pill_action_button(
+        work_snapshot.reviewing ? "Reviewing\xE2\x80\xA6" : "Review draft",
+        palette,
+        true,
+        !can_review);
+    if (can_review) {
+        review_button.on_click([work_controller,
+                                project_copy = active_project,
+                                model_target = *selected_model,
+                                &ui]() {
+            arm_work_poll(ui);
+            work_controller->run_proofread_async(
+                project_copy,
+                model_target.connection_id,
+                model_target.provider_id,
+                model_target.model_id);
+            ui.request_repaint();
+        });
+    }
+    action_row.child(review_button);
+    pane.child(action_row);
+
+    // Filter chips (always shown with swatch dots, matching desktop/).
+    pane.child(build_category_filter_row(
+        ui, work_controller, active_project.id, work_snapshot, palette));
+
+    // Essay comparison context line & off-topic banner.
+    if (work_snapshot.essay_file.has_value() && !work_snapshot.essay_file->empty()) {
+        Element context_row = div()
+                                  .flex()
+                                  .wrap()
+                                  .gap(3.0f)
+                                  .full_width()
+                                  .px(kWorkLayoutConfig.feedback_header_padding_x)
+                                  .pb(10.0f)
+                                  .shrink(0.0f);
+        context_row.child(ui_label("Compared with", 11.0f, to_bamboo_color(palette.text_3)));
+        Element file_label = ui_label(
+            *work_snapshot.essay_file, 10.5f, to_bamboo_color(palette.text_2));
+        file_label.font_family("monospace");
+        context_row.child(file_label);
+        if (work_snapshot.essay_truncated) {
+            context_row.child(ui_label(
+                "(only the first part fit; the rest was not checked)",
+                11.0f,
+                to_bamboo_color(palette.text_3)));
+        }
+        pane.child(context_row);
+    }
+
+    if (work_snapshot.topic.has_value() && !work_snapshot.topic->on_topic) {
+        Element banner_wrap = div()
+                                  .full_width()
+                                  .px(kWorkLayoutConfig.feedback_header_padding_x)
+                                  .pb(10.0f)
+                                  .shrink(0.0f);
+        banner_wrap.child(build_off_topic_banner(*work_snapshot.topic, palette));
+        pane.child(banner_wrap);
+    }
+
+    // Scrollable feedback list body.
     ScrollOptions feedback_scroll;
     feedback_scroll.enabled = true;
     feedback_scroll.axis = ScrollAxis::Vertical;
@@ -679,89 +881,69 @@ bamboo::Element build_feedback_pane(
                        .grow(1.0f)
                        .basis(px(0.0f))
                        .full_width()
-                       .p(12.0f)
-                       .gap(10.0f)
+                       .px(12.0f)
+                       .pt(4.0f)
+                       .pb(24.0f)
+                       .gap(8.0f)
                        .scroll_enabled(true)
                        .scroll_options(feedback_scroll)
                        .scroll_key("cowriter_work_feedback_scroll");
 
-    // Off-topic warning banner
-    if (work_snapshot.topic.has_value() && !work_snapshot.topic->on_topic) {
-        body.child(build_off_topic_banner(*work_snapshot.topic, palette));
-    }
-
-    // Essay comparison context line
-    if (work_snapshot.essay_file.has_value() && !work_snapshot.essay_file->empty()) {
-        std::string comparison_note = "Compared with " + *work_snapshot.essay_file;
-        if (work_snapshot.essay_truncated) {
-            comparison_note += " (only the first part fit; the rest was not checked)";
-        }
-        body.child(text(comparison_note)
-                       .text_size(11.5f)
-                       .leading(1.4f)
-                       .text_color(to_bamboo_color(palette.text_3))
-                       .text_wrap(TextWrap::Wrap)
-                       .shrink(0.0f));
-    }
-
-    // Filter pills when issues are present
-    if (!work_snapshot.issues.empty()) {
-        body.child(build_category_filter_row(
-            ui, work_controller, active_project.id, work_snapshot, palette));
-    }
-
-    // Reviewing state / issue list / empty states
     if (work_snapshot.reviewing) {
-        Element reviewing_card = div()
-                                     .flex()
-                                     .items_center()
-                                     .gap(8.0f)
-                                     .full_width()
-                                     .p(12.0f)
-                                     .rounded(metrics::kRadiusMd)
-                                     .bg(to_bamboo_color(palette.elevated))
-                                     .border(1.0f, to_bamboo_color(palette.border_soft))
-                                     .shrink(0.0f);
-        reviewing_card.child(div()
-                                 .size(px(8.0f), px(8.0f))
-                                 .rounded_full()
-                                 .bg(to_bamboo_color(palette.status_running)));
-        reviewing_card.child(
-            ui_label("Reviewing your draft...", 12.5f, to_bamboo_color(palette.text_2)));
-        body.child(reviewing_card);
+        Element reviewing_box = div()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(10.0f)
+                                    .full_width()
+                                    .px(8.0f)
+                                    .py(28.0f)
+                                    .shrink(0.0f);
+        reviewing_box.child(div()
+                                .size(px(10.0f), px(10.0f))
+                                .rounded_full()
+                                .bg(to_bamboo_color(palette.status_running)));
+        reviewing_box.child(
+            ui_label("Reviewing your draft\xE2\x80\xA6", 12.0f, to_bamboo_color(palette.text_3)));
+        body.child(reviewing_box);
     } else if (!work_snapshot.has_reviewed && work_snapshot.issues.empty()) {
         Element empty_guide = div()
                                   .flex_col()
-                                  .gap(12.0f)
+                                  .items_center()
+                                  .gap(10.0f)
                                   .full_width()
-                                  .px(6.0f)
-                                  .py(12.0f)
+                                  .px(8.0f)
+                                  .py(24.0f)
                                   .shrink(0.0f);
         empty_guide.child(
-            text("Click Proofread in the toolbar to check spelling, grammar, claims, style, and source alignment.")
-                .text_size(12.5f)
+            text("Select Review draft to proofread your writing, or Check sources to find the claims your sources back up.")
+                .text_size(12.0f)
                 .leading(1.5f)
                 .text_color(to_bamboo_color(palette.text_3))
+                .text_align(TextAlign::Center)
                 .text_wrap(TextWrap::Wrap));
 
-        Element legend_list = div().flex_col().gap(8.0f).full_width();
+        Element legend_list = div().flex_col().gap(8.0f).full_width().pt(6.0f);
         for (IssueType issue_type : kAllIssueTypes) {
             const IssueCategoryMeta meta = issue_category_meta(issue_type);
             const IssuePalette colors = issue_palette_for(palette, issue_type);
             Element legend_row = div().flex().items_start().gap(8.0f).full_width();
             Element chip = div()
-                               .px(6.0f)
-                               .py(2.0f)
-                               .rounded(4.0f)
+                               .flex_col()
                                .bg(to_bamboo_color(colors.background))
-                               .border(1.0f, to_bamboo_color(colors.ink))
                                .shrink(0.0f);
-            chip.child(ui_label(
-                meta.label, 11.0f, to_bamboo_color(colors.ink), FontWeight::SemiBold));
+            chip.child(div()
+                           .px(4.0f)
+                           .py(1.0f)
+                           .child(ui_label(
+                               meta.lowercase_label,
+                               11.5f,
+                               to_bamboo_color(palette.text),
+                               FontWeight::Medium)));
+            chip.child(div().full_width().h(px(2.0f)).bg(to_bamboo_color(colors.ink)));
             legend_row.child(chip);
             legend_row.child(text(meta.legend_description)
                                  .text_size(12.0f)
-                                 .leading(1.4f)
+                                 .leading(1.45f)
                                  .text_color(to_bamboo_color(palette.text_3))
                                  .text_wrap(TextWrap::Wrap)
                                  .grow(1.0f)
@@ -773,11 +955,11 @@ bamboo::Element build_feedback_pane(
     } else if (work_snapshot.issues.empty()) {
         body.child(div()
                        .full_width()
-                       .py(24.0f)
+                       .py(28.0f)
                        .px(8.0f)
-                       .child(text("No open issues. Edit and proofread again any time.")
-                                  .text_size(12.5f)
-                                  .leading(1.45f)
+                       .child(text("No open issues. Edit and check again any time.")
+                                  .text_size(12.0f)
+                                  .leading(1.5f)
                                   .text_color(to_bamboo_color(palette.text_3))
                                   .text_align(TextAlign::Center)
                                   .text_wrap(TextWrap::Wrap)));
@@ -798,10 +980,10 @@ bamboo::Element build_feedback_pane(
         if (rendered_count == 0) {
             body.child(div()
                            .full_width()
-                           .py(20.0f)
+                           .py(28.0f)
                            .px(8.0f)
                            .child(text("No issues of this type.")
-                                      .text_size(12.5f)
+                                      .text_size(12.0f)
                                       .text_color(to_bamboo_color(palette.text_3))
                                       .text_align(TextAlign::Center)));
         }
@@ -813,9 +995,11 @@ bamboo::Element build_feedback_pane(
 
 bamboo::Element build_editor_pane(
     bamboo::Ui& ui,
+    AppState& app_state,
     const std::shared_ptr<WorkController>& work_controller,
     const Project& active_project,
     const WorkDraftSnapshot& work_snapshot,
+    const std::optional<SelectedModelTarget>& selected_model,
     const Palette& palette,
     bool side_by_side) {
     using namespace bamboo;
@@ -832,142 +1016,21 @@ bamboo::Element build_editor_pane(
                   (window_height - kWorkEditorConfig.chrome_vertical_overhead) *
                       kWorkEditorConfig.stacked_editor_height_ratio);
 
-    Element editor_pane = div()
+    // Rounded bordered editor pane card matching desktop/src/views/work/mod.rs (RADIUS_PANE).
+    Element editor_card = div()
                               .flex_col()
                               .grow(1.0f)
                               .basis(px(0.0f))
-                              .p(kWorkLayoutConfig.pane_padding)
-                              .gap(10.0f)
+                              .rounded(metrics::kRadiusPane)
+                              .border(1.0f, to_bamboo_color(palette.border_soft))
                               .bg(to_bamboo_color(palette.bg));
     if (side_by_side) {
-        editor_pane.h(pct(100.0f));
+        editor_card.h(pct(100.0f));
     } else {
-        editor_pane.full_width();
+        editor_card.full_width();
     }
 
-    multilineinput::MultilineInputProps editor_props;
-    editor_props.name = "cowriter_work_draft_" + active_project.id + "_" +
-                        std::to_string(work_snapshot.editor_revision);
-    editor_props.value = work_snapshot.plain_text;
-    editor_props.placeholder =
-        "Start writing your draft here... Separate paragraphs with a blank line.";
-    editor_props.size = kWorkEditorConfig.font_size;
-    editor_props.height = computed_editor_height;
-    editor_props.min_width = kWorkEditorConfig.min_width;
-    editor_props.min_height =
-        side_by_side ? kWorkEditorConfig.min_height_wide : kWorkEditorConfig.min_height_stacked;
-    editor_props.padding_x = kWorkEditorConfig.padding_x;
-    editor_props.radius = metrics::kRadiusMd;
-    editor_props.border_width = 1.0f;
-    editor_props.border_color = format_hex_color(palette.border_soft);
-    editor_props.background = format_hex_color(palette.field_bg);
-    editor_props.text_color = format_hex_color(palette.text);
-    editor_props.placeholder_color = format_hex_color(palette.text_3);
-    editor_props.disabled = work_snapshot.reviewing;
-
-    Element editor_field = multilineinput::build(editor_props);
-    editor_field.full_width().grow(1.0f);
-    editor_field.on_text_change(
-        [work_controller, active_project, &ui](const std::string& updated_text) {
-            work_controller->set_draft_text(active_project, updated_text);
-            ui.request_repaint();
-        });
-    editor_pane.child(editor_field);
-
-    return editor_pane;
-}
-
-}  // namespace
-
-WorkView::WorkView(AppState& app_state) : app_state_(app_state) {}
-
-bamboo::Element WorkView::render(bamboo::Ui& ui) {
-    using namespace bamboo;
-
-    Palette palette;
-    bool sidebar_collapsed = false;
-    std::optional<Project> active_project;
-    std::optional<SelectedModelTarget> selected_model;
-    std::shared_ptr<WorkController> work_controller;
-
-    {
-        std::lock_guard<std::mutex> lock(app_state_.mu);
-        palette = app_state_.palette();
-        sidebar_collapsed = app_state_.sidebar_collapsed;
-        work_controller = app_state_.work_controller;
-        if (const Project* project_pointer = app_state_.selected_project_locked()) {
-            active_project = *project_pointer;
-        }
-        selected_model = resolve_selected_model_locked(app_state_);
-    }
-
-    Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.bg));
-
-    constexpr const char* kWorkEditorModeKey = "cowriter.work.editor_mode";
-    const std::string active_mode = ui.state().get_string(kWorkEditorModeKey, "draft");
-    const bool latex_mode_active = (active_mode == "latex");
-
-    // Compact Draft / LaTeX mode switcher inside the Work tab.
-    Element mode_bar = div()
-                           .flex()
-                           .items_center()
-                           .gap(8.0f)
-                           .full_width()
-                           .px(kWorkLayoutConfig.toolbar_padding_x)
-                           .py(6.0f)
-                           .shrink(0.0f)
-                           .bg(to_bamboo_color(palette.sidebar));
-    Element draft_mode_button =
-        build_toolbar_button("Draft", palette, false, !latex_mode_active, false, 26.0f);
-    draft_mode_button.on_click([&ui]() {
-        ui.state().set_string("cowriter.work.editor_mode", "draft");
-        ui.request_repaint();
-    });
-    Element latex_mode_button =
-        build_toolbar_button("LaTeX", palette, false, latex_mode_active, false, 26.0f);
-    latex_mode_button.on_click([&ui]() {
-        ui.state().set_string("cowriter.work.editor_mode", "latex");
-        ui.request_repaint();
-    });
-    mode_bar.child(draft_mode_button);
-    mode_bar.child(latex_mode_button);
-    root.child(mode_bar);
-    root.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
-
-    if (latex_mode_active) {
-        LatexView latex_view(app_state_);
-        root.child(latex_view.render(ui));
-        return root;
-    }
-
-    if (!active_project.has_value() || !work_controller) {
-        Element empty_state = div()
-                                  .flex_col()
-                                  .items_center()
-                                  .justify_center()
-                                  .size_full()
-                                  .p_8()
-                                  .gap(10.0f);
-        empty_state.child(
-            ui_label("No project selected", 18.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
-        empty_state.child(
-            text("Choose a project from the sidebar or create one to start drafting and proofreading.")
-                .text_size(13.5f)
-                .text_color(to_bamboo_color(palette.text_3))
-                .text_align(TextAlign::Center)
-                .text_wrap(TextWrap::Wrap));
-        root.child(empty_state);
-        return root;
-    }
-
-    work_controller->load_project_draft_if_needed(*active_project);
-    const WorkDraftSnapshot work_snapshot = work_controller->snapshot(*active_project);
-
-    if (work_snapshot.saving || work_snapshot.reviewing) {
-        arm_work_poll(ui);
-    }
-
-    // ── Compact Work toolbar ────────────────────────────────────────────────
+    // ── Draft toolbar inside the editor card ────────────────────────────────
     Element toolbar = div()
                           .flex()
                           .items_center()
@@ -978,8 +1041,7 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
                           .px(kWorkLayoutConfig.toolbar_padding_x)
                           .py(kWorkLayoutConfig.toolbar_padding_y)
                           .gap(10.0f)
-                          .shrink(0.0f)
-                          .bg(to_bamboo_color(palette.elevated));
+                          .shrink(0.0f);
 
     // Left cluster: Undo / Redo + word count + Save status badge
     Element left_controls = div().flex().items_center().gap(8.0f).wrap();
@@ -987,7 +1049,7 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     const bool undo_disabled = !work_snapshot.can_undo || work_snapshot.reviewing;
     Element undo_button = build_toolbar_button("Undo", palette, false, false, undo_disabled);
     if (!undo_disabled) {
-        undo_button.on_click([work_controller, project_id = active_project->id, &ui]() {
+        undo_button.on_click([work_controller, project_id = active_project.id, &ui]() {
             if (work_controller->undo(project_id)) {
                 ui.request_repaint();
             }
@@ -998,7 +1060,7 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     const bool redo_disabled = !work_snapshot.can_redo || work_snapshot.reviewing;
     Element redo_button = build_toolbar_button("Redo", palette, false, false, redo_disabled);
     if (!redo_disabled) {
-        redo_button.on_click([work_controller, project_id = active_project->id, &ui]() {
+        redo_button.on_click([work_controller, project_id = active_project.id, &ui]() {
             if (work_controller->redo(project_id)) {
                 ui.request_repaint();
             }
@@ -1010,21 +1072,21 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
         std::to_string(work_snapshot.word_count) +
         (work_snapshot.word_count == 1 ? " word" : " words");
     left_controls.child(
-        ui_label(word_count_label, 12.5f, to_bamboo_color(palette.text_2), FontWeight::Medium));
+        ui_label(word_count_label, 11.0f, to_bamboo_color(palette.text_3), FontWeight::Regular));
 
     left_controls.child(build_save_status_badge(work_snapshot, palette));
     toolbar.child(left_controls);
 
-    // Right cluster: selected model hint + Save Draft + Proofread
+    // Right cluster: selected model hint + Save Draft
     Element right_controls = div().flex().items_center().gap(8.0f).wrap().shrink(0.0f);
 
     if (selected_model.has_value()) {
         right_controls.child(ui_label(
-            selected_model->display_label, 12.0f, to_bamboo_color(palette.text_3)));
+            selected_model->display_label, 11.5f, to_bamboo_color(palette.text_3)));
     } else {
         Element connect_model_button =
             build_toolbar_button("Connect Model", palette, false, false, false);
-        connect_model_button.on_click([&state = app_state_, &ui]() {
+        connect_model_button.on_click([&state = app_state, &ui]() {
             {
                 std::lock_guard<std::mutex> lock(state.mu);
                 state.settings_open = true;
@@ -1036,14 +1098,14 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
 
     const bool save_disabled = work_snapshot.saving;
     Element save_button = build_toolbar_button(
-        work_snapshot.saving ? "Saving..." : "Save Draft",
+        work_snapshot.saving ? "Saving\xE2\x80\xA6" : "Save Draft",
         palette,
         work_snapshot.dirty,
         false,
         save_disabled);
     if (!save_disabled) {
         save_button.on_click(
-            [&state = app_state_, work_controller, project_copy = *active_project, &ui]() {
+            [&state = app_state, work_controller, project_copy = active_project, &ui]() {
                 arm_work_poll(ui);
                 work_controller->save_draft_async(
                     project_copy,
@@ -1070,33 +1132,161 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
     }
     right_controls.child(save_button);
 
-    const bool can_proofread =
-        selected_model.has_value() && !work_snapshot.reviewing && work_snapshot.word_count > 0;
-    Element proofread_button = build_toolbar_button(
-        work_snapshot.reviewing ? "Reviewing..." : "Proofread",
-        palette,
-        true,
-        false,
-        !can_proofread);
-    if (can_proofread) {
-        proofread_button.on_click([work_controller,
-                                   project_copy = *active_project,
-                                   model_target = *selected_model,
-                                   &ui]() {
-            arm_work_poll(ui);
-            work_controller->run_proofread_async(
-                project_copy,
-                model_target.connection_id,
-                model_target.provider_id,
-                model_target.model_id);
+    toolbar.child(right_controls);
+    editor_card.child(toolbar);
+    editor_card.child(
+        div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+
+    // ── Seamless draft body input ───────────────────────────────────────────
+    multilineinput::MultilineInputProps editor_props;
+    editor_props.name = "cowriter_work_draft_" + active_project.id + "_" +
+                        std::to_string(work_snapshot.editor_revision);
+    editor_props.value = work_snapshot.plain_text;
+    editor_props.placeholder =
+        "Start writing your draft here... Separate paragraphs with a blank line.";
+    editor_props.size = kWorkEditorConfig.font_size;
+    editor_props.height = computed_editor_height;
+    editor_props.min_width = kWorkEditorConfig.min_width;
+    editor_props.min_height =
+        side_by_side ? kWorkEditorConfig.min_height_wide : kWorkEditorConfig.min_height_stacked;
+    editor_props.padding_x = kWorkEditorConfig.padding_x;
+    editor_props.radius = 0.0f;
+    editor_props.border_width = 0.0f;
+    editor_props.border_color = TextUtils::format_hex_rgb(palette.bg.rgb);
+    editor_props.background = TextUtils::format_hex_rgb(palette.bg.rgb);
+    editor_props.text_color = TextUtils::format_hex_rgb(palette.text.rgb);
+    editor_props.placeholder_color = TextUtils::format_hex_rgb(palette.text_3.rgb);
+    editor_props.disabled = work_snapshot.reviewing;
+
+    Element editor_field = multilineinput::build(editor_props);
+    editor_field.full_width().grow(1.0f);
+    editor_field.on_text_change(
+        [work_controller, active_project, &ui](const std::string& updated_text) {
+            work_controller->set_draft_text(active_project, updated_text);
             ui.request_repaint();
         });
-    }
-    right_controls.child(proofread_button);
+    editor_card.child(editor_field);
 
-    toolbar.child(right_controls);
-    root.child(toolbar);
-    root.child(div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+    return editor_card;
+}
+
+}  // namespace
+
+WorkView::WorkView(AppState& app_state) : app_state_(app_state) {}
+
+bamboo::Element WorkView::render(bamboo::Ui& ui) {
+    using namespace bamboo;
+
+    Palette palette;
+    bool sidebar_collapsed = false;
+    std::optional<Project> active_project;
+    std::optional<SelectedModelTarget> selected_model;
+    std::shared_ptr<WorkController> work_controller;
+
+    {
+        std::lock_guard<std::mutex> lock(app_state_.mu);
+        palette = app_state_.palette();
+        sidebar_collapsed = app_state_.sidebar_collapsed;
+        work_controller = app_state_.work_controller;
+        if (const Project* project_pointer = app_state_.selected_project_locked()) {
+            active_project = *project_pointer;
+        }
+        selected_model = resolve_selected_model_locked(app_state_);
+    }
+
+    Element root = div().flex_col().size_full().bg(to_bamboo_color(palette.sidebar));
+
+    constexpr const char* kWorkEditorModeKey = "cowriter.work.editor_mode";
+    const std::string active_mode = ui.state().get_string(kWorkEditorModeKey, "draft");
+    const bool latex_mode_active = (active_mode == "latex");
+
+    // Compact segmented Draft / LaTeX mode switcher matching desktop/ pill toggle styling.
+    Element mode_bar = div()
+                           .flex()
+                           .items_center()
+                           .justify_between()
+                           .full_width()
+                           .px(12.0f)
+                           .py(6.0f)
+                           .shrink(0.0f)
+                           .bg(to_bamboo_color(palette.sidebar));
+
+    Element mode_toggle = div()
+                              .flex()
+                              .items_center()
+                              .gap(2.0f)
+                              .p(2.0f)
+                              .rounded(metrics::kRadiusMd)
+                              .border(1.0f, to_bamboo_color(palette.border_soft))
+                              .bg(to_bamboo_color(palette.sidebar))
+                              .shrink(0.0f);
+
+    Element draft_mode_tab = build_segmented_mode_tab("Draft", palette, !latex_mode_active);
+    draft_mode_tab.on_click([&ui]() {
+        ui.state().set_string("cowriter.work.editor_mode", "draft");
+        ui.request_repaint();
+    });
+    Element latex_mode_tab = build_segmented_mode_tab("LaTeX", palette, latex_mode_active);
+    latex_mode_tab.on_click([&ui]() {
+        ui.state().set_string("cowriter.work.editor_mode", "latex");
+        ui.request_repaint();
+    });
+    mode_toggle.child(draft_mode_tab);
+    mode_toggle.child(latex_mode_tab);
+    mode_bar.child(mode_toggle);
+
+    if (active_project.has_value()) {
+        mode_bar.child(ui_label(
+            latex_mode_active ? "Manuscript" : "Draft editor",
+            11.0f,
+            to_bamboo_color(palette.text_3)));
+    }
+    root.child(mode_bar);
+
+    if (latex_mode_active) {
+        LatexView latex_view(app_state_);
+        root.child(latex_view.render(ui));
+        return root;
+    }
+
+    if (!active_project.has_value() || !work_controller) {
+        Element empty_card = div()
+                                 .flex_col()
+                                 .items_center()
+                                 .justify_center()
+                                 .grow(1.0f)
+                                 .basis(px(0.0f))
+                                 .full_width()
+                                 .p_8()
+                                 .gap(10.0f)
+                                 .rounded(metrics::kRadiusPane)
+                                 .border(1.0f, to_bamboo_color(palette.border_soft))
+                                 .bg(to_bamboo_color(palette.bg));
+        empty_card.child(ui_label(
+            "No project selected", 18.0f, to_bamboo_color(palette.text), FontWeight::SemiBold));
+        empty_card.child(
+            text("Choose a project from the sidebar or create one to start drafting and proofreading.")
+                .text_size(13.5f)
+                .text_color(to_bamboo_color(palette.text_3))
+                .text_align(TextAlign::Center)
+                .text_wrap(TextWrap::Wrap));
+        root.child(div()
+                       .flex_col()
+                       .grow(1.0f)
+                       .basis(px(0.0f))
+                       .full_width()
+                       .px(8.0f)
+                       .pb(8.0f)
+                       .child(empty_card));
+        return root;
+    }
+
+    work_controller->load_project_draft_if_needed(*active_project);
+    const WorkDraftSnapshot work_snapshot = work_controller->snapshot(*active_project);
+
+    if (work_snapshot.saving || work_snapshot.reviewing) {
+        arm_work_poll(ui);
+    }
 
     // ── Error & status banners ──────────────────────────────────────────────
     if (work_snapshot.error_message.has_value() && !work_snapshot.error_message->empty()) {
@@ -1106,24 +1296,25 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
                                    .justify_between()
                                    .gap(12.0f)
                                    .full_width()
-                                   .px(18.0f)
-                                   .py(9.0f)
+                                   .px(14.0f)
+                                   .py(8.0f)
+                                   .rounded(metrics::kRadiusMd)
                                    .shrink(0.0f)
                                    .bg(to_bamboo_color(palette.danger_surface))
                                    .border(1.0f, to_bamboo_color(palette.danger_border));
         error_banner.child(text(*work_snapshot.error_message)
-                               .text_size(12.5f)
+                               .text_size(12.0f)
                                .text_color(to_bamboo_color(palette.danger))
                                .text_wrap(TextWrap::Wrap)
                                .grow(1.0f));
         Element dismiss_error_button =
-            build_toolbar_button("Dismiss", palette, false, false, false, 26.0f);
+            build_toolbar_button("Dismiss", palette, false, false, false, 24.0f, 6.0f, 11.5f);
         dismiss_error_button.on_click([work_controller, &ui]() {
             work_controller->clear_messages();
             ui.request_repaint();
         });
         error_banner.child(dismiss_error_button);
-        root.child(error_banner);
+        root.child(div().full_width().px(8.0f).pb(6.0f).shrink(0.0f).child(error_banner));
     } else if (work_snapshot.status_message.has_value() && !work_snapshot.status_message->empty()) {
         Element status_banner = div()
                                     .flex()
@@ -1131,41 +1322,47 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
                                     .justify_between()
                                     .gap(12.0f)
                                     .full_width()
-                                    .px(18.0f)
+                                    .px(14.0f)
                                     .py(7.0f)
+                                    .rounded(metrics::kRadiusMd)
                                     .shrink(0.0f)
-                                    .bg(to_bamboo_color(palette.elevated));
+                                    .bg(to_bamboo_color(palette.elevated))
+                                    .border(1.0f, to_bamboo_color(palette.border_soft));
         status_banner.child(text(*work_snapshot.status_message)
                                 .text_size(12.0f)
                                 .text_color(to_bamboo_color(palette.text_2))
                                 .grow(1.0f));
         Element dismiss_status_button =
-            build_toolbar_button("Dismiss", palette, false, false, false, 24.0f);
+            build_toolbar_button("Dismiss", palette, false, false, false, 24.0f, 6.0f, 11.5f);
         dismiss_status_button.on_click([work_controller, &ui]() {
             work_controller->clear_messages();
             ui.request_repaint();
         });
         status_banner.child(dismiss_status_button);
-        root.child(status_banner);
-        root.child(
-            div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+        root.child(div().full_width().px(8.0f).pb(6.0f).shrink(0.0f).child(status_banner));
     }
 
-    // ── Responsive Editor + Feedback split layout ───────────────────────────
+    // ── Responsive Editor card + Feedback sidebar split ─────────────────────
     const float available_width = compute_available_content_width(ui, sidebar_collapsed);
     const bool side_by_side = available_width >= kWorkLayoutConfig.side_by_side_min_width;
 
     if (side_by_side) {
-        Element split_row = div().flex().grow(1.0f).basis(px(0.0f)).full_width();
+        Element split_row = div()
+                                .flex()
+                                .grow(1.0f)
+                                .basis(px(0.0f))
+                                .full_width()
+                                .pl(kWorkLayoutConfig.pane_gap)
+                                .pb(kWorkLayoutConfig.pane_gap);
         split_row.child(build_editor_pane(
-            ui, work_controller, *active_project, work_snapshot, palette, true));
+            ui, app_state_, work_controller, *active_project, work_snapshot, selected_model, palette, true));
 
         resize::ResizeProps splitter_props;
         splitter_props.axis = resize::ResizeAxis::Horizontal;
         splitter_props.handle = resize::ResizeHandle::Hairline;
         splitter_props.thickness = kWorkSplitConfig.handle_thickness;
         splitter_props.line_thickness = kWorkSplitConfig.line_thickness;
-        splitter_props.line_color = "border";
+        splitter_props.line_color = "transparent";
         splitter_props.ratio = kWorkSplitConfig.default_editor_ratio;
         splitter_props.min_a = kWorkSplitConfig.min_editor_width;
         splitter_props.min_b = kWorkSplitConfig.min_feedback_width;
@@ -1174,16 +1371,21 @@ bamboo::Element WorkView::render(bamboo::Ui& ui) {
         split_row.child(resize::build(splitter_props, ui));
 
         split_row.child(build_feedback_pane(
-            ui, work_controller, *active_project, work_snapshot, palette, true));
+            ui, work_controller, *active_project, work_snapshot, selected_model, palette, true));
         root.child(split_row);
     } else {
-        Element stacked_column = div().flex_col().grow(1.0f).basis(px(0.0f)).full_width();
+        Element stacked_column = div()
+                                     .flex_col()
+                                     .grow(1.0f)
+                                     .basis(px(0.0f))
+                                     .full_width()
+                                     .px(kWorkLayoutConfig.pane_gap)
+                                     .pb(kWorkLayoutConfig.pane_gap)
+                                     .gap(kWorkLayoutConfig.pane_gap);
         stacked_column.child(build_editor_pane(
-            ui, work_controller, *active_project, work_snapshot, palette, false));
-        stacked_column.child(
-            div().full_width().h(px(1.0f)).bg(to_bamboo_color(palette.border_soft)).shrink(0.0f));
+            ui, app_state_, work_controller, *active_project, work_snapshot, selected_model, palette, false));
         stacked_column.child(build_feedback_pane(
-            ui, work_controller, *active_project, work_snapshot, palette, false));
+            ui, work_controller, *active_project, work_snapshot, selected_model, palette, false));
         root.child(stacked_column);
     }
 
